@@ -1,0 +1,17 @@
+%% title: Ingestion & Verification Pipeline
+%% phase: ingest=blue:Ingest, norm=blue:Ingest, verify=teal:Verify, ok=teal:Publish, review=orange:Review, reject=pink:Quarantine
+%% tag: reject=GATE
+%% start: ingest
+%% end: ok, reject
+flowchart LR
+  subgraph Ingress
+    ingest[Receive payload] --> norm(Normalize schema)
+  end
+  subgraph Validation
+    norm ==>|valid| verify{Policy check}
+    norm -.->|malformed| reject([Dead-letter queue])
+    verify ==>|pass| ok[Commit record]
+    verify -->|ambiguous| review[Manual triage]
+    review -->|approve| ok
+    review -.->|reject| reject
+  end

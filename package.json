@@ -1,0 +1,17 @@
+{
+  "name": "eleganchart",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Programmatic editorial SVG and interactive HTML diagram engine for Mermaid, JSON, TLA+, and Lean 4",
+  "bin": {
+    "eleganchart": "./bin/eleganchart"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts",
+    "check": "node --disable-warning=ExperimentalWarning --test test/*.test.ts"
+  }
+}

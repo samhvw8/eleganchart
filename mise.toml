@@ -1,0 +1,13 @@
+[tools]
+node = "26"
+
+[tasks.test]
+description = "Run unit, geometric invariant, and CLI tests"
+run = "node --disable-warning=ExperimentalWarning --test test/*.test.ts"
+
+[tasks.check]
+description = "Run tests and strict OKF validation"
+run = [
+  "node --disable-warning=ExperimentalWarning --test test/*.test.ts",
+  "okf validate .okf --strict",
+]

@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+const ROOT = path.resolve(import.meta.dirname, "..");
+const CLI = path.join(ROOT, "bin/eleganchart");
+const EXAMPLES = path.join(ROOT, "examples");
+
+test("CLI renders Mermaid file to SVG stdout and HTML file with profile & theme", () => {
+  const svgRes = spawnSync(CLI, ["mermaid", path.join(EXAMPLES, "checkout.mmd")], {
+    encoding: "utf8",
+  });
+  assert.equal(svgRes.status, 0, svgRes.stderr);
+  assert.ok(svgRes.stdout.startsWith("<?xml version=\"1.0\""));
+  assert.ok(svgRes.stdout.includes("Checkout &amp; Attribution State Machine") || svgRes.stdout.includes("No referral"));
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "eleganchart-cli-"));
+  try {
+    const outHtml = path.join(tmp, "checkout.html");
+    const htmlRes = spawnSync(
+      CLI,
+      [
+        "render",
+        path.join(EXAMPLES, "pipeline.mmd"),
+        "--format",
+        "html",
+        "--theme",
+        "dark",
+        "--profile",
+        "editorial-warm",
+        "--out",
+        outHtml,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(htmlRes.status, 0, htmlRes.stderr);
+    const html = fs.readFileSync(outHtml, "utf8");
+    assert.ok(html.includes('<html lang="en" data-theme="dark">'));
+    assert.ok(html.includes("--color-paper: #14151a;"));
+    assert.ok(html.includes("Download SVG"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("CLI renders JSON page and stdin pipe cleanly, and rejects invalid input with non-zero exit", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "eleganchart-json-"));
+  try {
+    const outHtml = path.join(tmp, "service.html");
+    const res = spawnSync(
+      CLI,
+      ["json", path.join(EXAMPLES, "service.json"), "--format", "html", "--out", outHtml],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const html = fs.readFileSync(outHtml, "utf8");
+    assert.ok(html.includes('data-rule="DisputeHold"'));
+    assert.ok(html.includes('data-rule="IdempotentLock"'));
+
+    const pipeRes = spawnSync(CLI, ["mermaid", "-"], {
+      input: "flowchart LR\n  A[Start] --> B[End]",
+      encoding: "utf8",
+    });
+    assert.equal(pipeRes.status, 0, pipeRes.stderr);
+    assert.ok(pipeRes.stdout.includes("<svg "));
+
+    const badRes = spawnSync(CLI, ["mermaid", "-"], {
+      input: "sequenceDiagram\n  A->>B: hi",
+      encoding: "utf8",
+    });
+    assert.notEqual(badRes.status, 0);
+    assert.match(badRes.stderr, /not yet supported/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("CLI tla subcommand checks Affiliate.tla via everystate and writes chart.svg + chart.html", () => {
+  const spec = "/Users/samhv/workspace/work/growtrics/research/261209-affiliate-attribution/statechart/Affiliate.tla";
+  const cfg = "/Users/samhv/workspace/work/growtrics/research/261209-affiliate-attribution/statechart/Affiliate.cfg";
+  const view = "/Users/samhv/workspace/work/growtrics/research/261209-affiliate-attribution/statechart/affiliate-view.mjs";
+  if (!fs.existsSync(spec)) return;
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "eleganchart-tla-"));
+  const outDir = path.join(tmp, "affiliate-out");
+  try {
+    const res = spawnSync(CLI, ["tla", spec, "--config", cfg, "--view", view, "--out", outDir], {
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.ok(fs.existsSync(path.join(outDir, "chart.svg")));
+    assert.ok(fs.existsSync(path.join(outDir, "chart.html")));
+    assert.ok(fs.existsSync(path.join(outDir, "report.md")));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

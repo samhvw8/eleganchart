@@ -1,0 +1,243 @@
+import fs from "node:fs";
+import path from "node:path";
+import { parseArgs } from "node:util";
+import {
+  renderEditorialHtml,
+  renderEditorialSvg,
+  type EditorialPage,
+  type EditorialSection,
+} from "./core/editorial-svg.ts";
+import {
+  BUILTIN_PROFILES,
+  resolveThemeProfile,
+  type ThemeMode,
+} from "./core/profiles.ts";
+import { runFormalCommand } from "./formal/runner.ts";
+import { parseJsonInput } from "./frontends/json.ts";
+import { parseMermaid } from "./frontends/mermaid.ts";
+
+const VERSION = "0.1.0";
+
+const USAGE = `eleganchart ${VERSION} — editorial SVG & interactive HTML diagram engine
+
+Usage:
+  eleganchart render <file|-> [options]     Auto-detect input format (.mmd or .json)
+  eleganchart mermaid <file|-> [options]    Render Mermaid (stateDiagram-v2, flowchart LR|TD)
+  eleganchart json <file|-> [options]       Render typed Editorial IR JSON
+  eleganchart tla <Spec.tla> [options]      Check TLA+ spec with everystate & draw statechart
+  eleganchart lean <File.lean> <THM>        Audit Lean 4 theorem & draw proof tree
+
+Render options:
+  --from <auto|mermaid|json>   Input format override (default: auto)
+  --format <svg|html>          Output format (default: svg)
+  --theme <auto|light|dark>    Color scheme (default: auto)
+  --profile <name|file.json>   Built-in (${Object.keys(BUILTIN_PROFILES).join(", ")}) or custom JSON profile
+  --direction <LR|TD>          Layout direction override
+  --title <text>               Diagram or HTML title override
+  --out <file>                 Write output to file instead of stdout
+
+Formal options (tla / lean):
+  --config <file>              TLC config (tla only; default: SPEC.cfg)
+  --view <file>                View module for plain-English labels & colors
+  --tactics                    Show Lean tactic lines (lean only)
+  --out <dir>                  Output folder (must be new or empty)
+
+Other:
+  -h, --help                   Show help
+  -v, --version                Print version`;
+
+function readInput(source: string): string {
+  if (source === "-") {
+    return fs.readFileSync(0, "utf8");
+  }
+  const abs = path.resolve(source);
+  if (!fs.existsSync(abs)) {
+    throw new Error(`Input file not found: ${source}`);
+  }
+  return fs.readFileSync(abs, "utf8");
+}
+
+function detectFormat(source: string, content: string, explicit: string): "mermaid" | "json" {
+  if (explicit === "mermaid" || explicit === "json") return explicit;
+  if (explicit !== "auto") {
+    throw new Error(`Unsupported --from "${explicit}". Use auto, mermaid, or json.`);
+  }
+  if (source !== "-") {
+    const ext = path.extname(source).toLowerCase();
+    if (ext === ".json") return "json";
+    if (ext === ".mmd" || ext === ".mermaid" || ext === ".md") return "mermaid";
+  }
+  const trimmed = content.trimStart();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) return "json";
+  return "mermaid";
+}
+
+function runRenderCommand(forcedFrom: "auto" | "mermaid" | "json", argv: string[]): number {
+  const args = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    options: {
+      from: { type: "string", default: forcedFrom },
+      format: { type: "string", default: "svg" },
+      theme: { type: "string", default: "auto" },
+      profile: { type: "string", default: "default" },
+      direction: { type: "string" },
+      title: { type: "string" },
+      out: { type: "string", short: "o" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+
+  if (args.values.help) {
+    console.log(USAGE);
+    return 0;
+  }
+  const source = args.positionals[0];
+  if (!source) {
+    throw new Error("Missing input path (or pass '-' to read stdin). Run with --help for usage.");
+  }
+
+  const format = args.values.format ?? "svg";
+  if (format !== "svg" && format !== "html") {
+    throw new Error(`Unsupported --format "${format}". Use svg or html.`);
+  }
+
+  const themeRaw = args.values.theme ?? "auto";
+  if (themeRaw !== "auto" && themeRaw !== "light" && themeRaw !== "dark") {
+    throw new Error(`Unsupported --theme "${themeRaw}". Use auto, light, or dark.`);
+  }
+  const theme = themeRaw as ThemeMode;
+  const profile = resolveThemeProfile(args.values.profile);
+
+  let dirOverride: "LR" | "TD" | undefined;
+  if (args.values.direction !== undefined) {
+    const up = args.values.direction.toUpperCase();
+    if (up !== "LR" && up !== "TD") {
+      throw new Error(`Unsupported --direction "${args.values.direction}". Use LR or TD.`);
+    }
+    dirOverride = up;
+  }
+
+  const raw = readInput(source);
+  const inputFormat = detectFormat(
+    source,
+    raw,
+    forcedFrom === "auto" ? (args.values.from ?? "auto") : forcedFrom,
+  );
+
+  let output: string;
+  if (inputFormat === "mermaid") {
+    const section = parseMermaid(raw, {
+      direction: dirOverride,
+      title: args.values.title,
+    });
+    if (format === "svg") {
+      output = renderEditorialSvg([section], section.id, { theme, profile }).svg;
+    } else {
+      const page: EditorialPage = {
+        title: section.title || "Editorial Diagram",
+        eyebrow: "ELEGANCHART · MERMAID",
+        subtitle: section.subtitle || "",
+        metrics: [
+          { label: "Nodes", value: String(section.nodes.length) },
+          { label: "Edges", value: String(section.edges.length) },
+          { label: "Layout", value: section.direction },
+        ],
+        sections: [section],
+        footerLeft: source === "-" ? "Source: stdin" : `Source: ${path.basename(source)}`,
+        footerRight: `Profile: ${profile?.name ?? "default"}`,
+      };
+      output = renderEditorialHtml(page, { theme, profile });
+    }
+  } else {
+    const parsed = parseJsonInput(raw);
+    if (parsed.kind === "section") {
+      const section: EditorialSection = {
+        ...parsed.section,
+        direction: dirOverride ?? parsed.section.direction,
+        title: args.values.title ?? parsed.section.title,
+      };
+      if (format === "svg") {
+        output = renderEditorialSvg([section], section.id, { theme, profile }).svg;
+      } else {
+        const page: EditorialPage = {
+          title: section.title || "Editorial Diagram",
+          eyebrow: "ELEGANCHART · JSON IR",
+          subtitle: section.subtitle || `${section.nodes.length} nodes · ${section.edges.length} edges`,
+          metrics: [
+            { label: "Nodes", value: String(section.nodes.length) },
+            { label: "Edges", value: String(section.edges.length) },
+            { label: "Layout", value: section.direction },
+          ],
+          sections: [section],
+          footerLeft: source === "-" ? "Source: stdin" : `Source: ${path.basename(source)}`,
+          footerRight: `Profile: ${profile?.name ?? "default"}`,
+        };
+        output = renderEditorialHtml(page, { theme, profile });
+      }
+    } else {
+      const page: EditorialPage = {
+        ...parsed.page,
+        title: args.values.title ?? parsed.page.title,
+        sections: parsed.page.sections.map((s) => ({
+          ...s,
+          direction: dirOverride ?? s.direction,
+        })),
+      };
+      if (format === "svg") {
+        output = renderEditorialSvg(page.sections, "eleganchart", { theme, profile }).svg;
+      } else {
+        output = renderEditorialHtml(page, { theme, profile });
+      }
+    }
+  }
+
+  if (args.values.out) {
+    const outPath = path.resolve(args.values.out);
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, `${output}\n`, "utf8");
+    console.error(`Wrote ${args.values.out}`);
+  } else {
+    process.stdout.write(`${output}\n`);
+  }
+  return 0;
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  if (!argv.length || argv[0] === "-h" || argv[0] === "--help") {
+    console.log(USAGE);
+    process.exit(0);
+  }
+  if (argv[0] === "-v" || argv[0] === "--version") {
+    console.log(VERSION);
+    process.exit(0);
+  }
+
+  const [cmd, ...rest] = argv;
+  if (cmd === "tla" || cmd === "lean") {
+    process.exit(await runFormalCommand(cmd, rest));
+  }
+  if (cmd === "render" || cmd === "mermaid" || cmd === "json") {
+    const forced = cmd === "render" ? "auto" : cmd;
+    process.exit(runRenderCommand(forced, rest));
+  }
+  // Smart extension fallback: `eleganchart file.mmd ...` / `file.json` / `Spec.tla` / `File.lean`
+  if (cmd.endsWith(".tla")) {
+    process.exit(await runFormalCommand("tla", argv));
+  }
+  if (cmd.endsWith(".lean")) {
+    process.exit(await runFormalCommand("lean", argv));
+  }
+  if (cmd === "-" || cmd.endsWith(".mmd") || cmd.endsWith(".mermaid") || cmd.endsWith(".json")) {
+    process.exit(runRenderCommand("auto", argv));
+  }
+
+  console.error(`Unknown subcommand "${cmd}".\n\n${USAGE}`);
+  process.exit(2);
+}
+
+main().catch((error) => {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(2);
+});

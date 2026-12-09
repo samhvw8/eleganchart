@@ -1,0 +1,23 @@
+%% title: Checkout & Attribution State Machine
+%% phase: idle=tan:Referral, fresh=tan:Referral, expired=tan:Referral, checkout=blue:Checkout, settled=teal:Settled, refunded=teal:Settled
+stateDiagram-v2
+  direction LR
+  state "No referral" as idle
+  state "Fresh referral captured" as fresh
+  state "Checkout session open" as checkout
+  state "Reward locked" as settled
+  state "Referral expired" as expired
+  state "Settled without reward" as refunded
+
+  [*] --> idle
+  idle --> fresh : Record link
+  idle --> checkout : Open checkout
+  fresh --> checkout : Open checkout
+  fresh --> expired : Link expires
+  expired --> fresh : Record link
+  checkout --> checkout : Refresh quote
+  checkout --> idle : Reject code
+  checkout --> settled : Qualify & settle
+  checkout --> refunded : Settle unattributed
+  settled --> [*]
+  refunded --> [*]

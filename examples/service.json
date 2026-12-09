@@ -1,0 +1,52 @@
+{
+  "title": "Payment Webhook Reconciliation",
+  "eyebrow": "ELEGANCHART · ARCHITECTURE & INVARIANTS",
+  "subtitle": "Idempotent webhook ingestion, verification boundary, and dispute recovery states.",
+  "metrics": [
+    { "label": "States", "value": "6", "note": "2 terminal sinks" },
+    { "label": "Invariant R1", "value": "IdempotentLock", "note": "Zero duplicate ledger entries" },
+    { "label": "Rule R2", "value": "DisputeHold", "note": "Checked on reversal", "focal": true }
+  ],
+  "sections": [
+    {
+      "id": "webhook",
+      "title": "Reconciliation Flow",
+      "direction": "LR",
+      "nodes": [
+        { "id": "recv", "label": "Webhook received", "phaseColor": "blue", "sublabel": "Ingress", "start": true },
+        { "id": "sig", "label": "Signature verified", "phaseColor": "blue", "sublabel": "Ingress", "zone": "Core Boundary" },
+        { "id": "posted", "label": "Ledger posted", "phaseColor": "teal", "sublabel": "Settled", "badges": ["R1"], "end": true },
+        { "id": "dup", "label": "Duplicate ignored", "phaseColor": "teal", "sublabel": "Settled", "end": true },
+        { "id": "hold", "label": "Manual dispute hold", "phaseColor": "orange", "tone": "warn", "tag": "MAY BREAK", "badges": ["R2"], "rules": ["DisputeHold"], "zone": "Core Boundary" }
+      ],
+      "edges": [
+        { "from": "recv", "to": "sig", "label": "Verify HMAC" },
+        { "from": "sig", "to": "posted", "label": "First settlement", "badges": ["R1"], "thick": true },
+        { "from": "sig", "to": "dup", "label": "Replay seen", "dashed": true },
+        { "from": "sig", "to": "hold", "label": "Amount mismatch", "tone": "link", "thick": true, "badges": ["R2"], "rules": ["DisputeHold"] },
+        { "from": "hold", "to": "posted", "label": "Resolve match" },
+        { "from": "hold", "to": "dup", "label": "Void stale", "dashed": true }
+      ]
+    }
+  ],
+  "cardsHeading": "Checked Invariants & Rules",
+  "cardsMeta": "Click any rule card to focus its graph path",
+  "cards": [
+    {
+      "title": "R1 · IdempotentLock",
+      "tone": "closed",
+      "summary": "Replay deliveries never double-credit the ledger.",
+      "steps": ["Webhook received", "Verify HMAC", "Duplicate ignored"],
+      "ruleName": "IdempotentLock"
+    },
+    {
+      "title": "R2 · DisputeHold",
+      "tone": "warn",
+      "summary": "Amount mismatch routes settlement to Manual dispute hold before ledger post.",
+      "steps": ["Webhook received", "Signature verified", "Manual dispute hold"],
+      "ruleName": "DisputeHold"
+    }
+  ],
+  "footerLeft": "eleganchart service.json",
+  "footerRight": "Offline self-contained"
+}
