@@ -197,7 +197,7 @@ type PaletteEntry = {
   cssClass: string;
 };
 
-const TONES: Record<EditorialTone, PaletteEntry> = {
+export const TONES: Record<EditorialTone, PaletteEntry> = {
   default: {
     fill: "var(--sc-tone-default-fill)",
     stroke: "var(--sc-tone-default-stroke)",
@@ -333,7 +333,7 @@ export const PHASE_PALETTE: Record<EditorialPhaseColor, PaletteEntry> = {
   },
 };
 
-function svgThemeStyle(rootId: string, profile?: ThemeProfile): string {
+export function svgThemeStyle(rootId: string, profile?: ThemeProfile): string {
   const lightVars = `
     --sc-paper: #f8fafc;
     --sc-paper-border: #e2e8f0;
@@ -520,11 +520,11 @@ function svgThemeStyle(rootId: string, profile?: ThemeProfile): string {
   return `#${rootId} {${lightVars}\n}\n@media (prefers-color-scheme: dark) {\n  #${rootId} {${darkVars}\n  }\n}\n#${rootId}[data-theme="light"] {${lightVars}\n}\n#${rootId}[data-theme="dark"] {${darkVars}\n}${profileCss ? `\n${profileCss}` : ""}`;
 }
 
-const FONT_SANS = "'Inter', 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
-const FONT_MONO = "'JetBrains Mono', 'Geist Mono', ui-monospace, Menlo, monospace";
+export const FONT_SANS = "'Inter', 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+export const FONT_MONO = "'JetBrains Mono', 'Geist Mono', ui-monospace, Menlo, monospace";
 
-const ceil4 = (n: number) => Math.ceil(n / 4) * 4;
-const round4 = (n: number) => Math.round(n / 4) * 4;
+export const ceil4 = (n: number) => Math.ceil(n / 4) * 4;
+export const round4 = (n: number) => Math.round(n / 4) * 4;
 
 export function escXml(s: string): string {
   return s
@@ -553,7 +553,7 @@ function charAdvance(ch: string, mono: boolean): number {
   return 0.56;
 }
 
-function textWidth(text: string, fontSize: number, mono: boolean, letterSpacingEm = 0): number {
+export function textWidth(text: string, fontSize: number, mono: boolean, letterSpacingEm = 0): number {
   let em = 0;
   let chars = 0;
   for (const ch of text) {
@@ -563,7 +563,7 @@ function textWidth(text: string, fontSize: number, mono: boolean, letterSpacingE
   return em * fontSize + Math.max(0, chars - 1) * letterSpacingEm * fontSize;
 }
 
-function wrapText(text: string, maxChars: number, maxLines: number): string[] {
+export function wrapText(text: string, maxChars: number, maxLines: number): string[] {
   const clean = text.replace(/\s+/g, " ").trim();
   if (!clean) return [""];
   const words = clean.split(" ");
@@ -626,7 +626,7 @@ function formatEdgeParts(
   return { shortLabel, labelText, badgeList, pillW, pillH: 22 };
 }
 
-function rectsOverlap(a: Rect, b: Rect, pad = 0): boolean {
+export function rectsOverlap(a: Rect, b: Rect, pad = 0): boolean {
   return (
     a.x < b.x + b.w + pad &&
     a.x + a.w + pad > b.x &&
@@ -635,7 +635,7 @@ function rectsOverlap(a: Rect, b: Rect, pad = 0): boolean {
   );
 }
 
-function segIntersectsRect(s: Seg, r: Rect, pad = 2): boolean {
+export function segIntersectsRect(s: Seg, r: Rect, pad = 2): boolean {
   const minX = Math.min(s.x1, s.x2);
   const maxX = Math.max(s.x1, s.x2);
   const minY = Math.min(s.y1, s.y2);
@@ -648,7 +648,7 @@ function segIntersectsRect(s: Seg, r: Rect, pad = 2): boolean {
   );
 }
 
-function orthoPath(points: { x: number; y: number }[], radius = 10): string {
+export function orthoPath(points: { x: number; y: number }[], radius = 10): string {
   const pts: { x: number; y: number }[] = [];
   for (const p of points) {
     const prev = pts.at(-1);
@@ -2763,20 +2763,36 @@ export function renderEditorialSvg(
   return { svg, width: maxW, height: totalH };
 }
 
-export function renderEditorialHtml(page: EditorialPage, options?: RenderOptions): string {
+export type HtmlDiagramBlock = {
+  title: string;
+  meta: string;
+  svg: string;
+};
+
+export type HtmlShellPage = {
+  title: string;
+  eyebrow: string;
+  subtitle: string;
+  metrics: EditorialMetric[];
+  blocks: HtmlDiagramBlock[];
+  cardsHeading?: string;
+  cardsMeta?: string;
+  cards?: EditorialCard[];
+  ledgerHeading?: string;
+  ledgerMeta?: string;
+  ledger?: EditorialLedgerEntry[];
+  notesHeading?: string;
+  notes?: string[];
+  tableHeading?: string;
+  tableHeaders?: string[];
+  tableRows?: string[][];
+  footerLeft: string;
+  footerRight: string;
+};
+
+export function renderHtmlShell(page: HtmlShellPage, options?: RenderOptions): string {
   const resolvedProfile = resolveThemeProfile(options?.profile);
   const themeMode = options?.theme ?? "auto";
-  const resolvedOpts = { theme: themeMode, profile: resolvedProfile };
-  const slug =
-    page.title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/(^-|-$)/g, "") || "statechart";
-  const svgs = page.sections.map((sec, i) => ({
-    section: sec,
-    ...buildSectionSvg(sec, i, slug, resolvedOpts),
-  }));
-
   const htmlThemeAttr = themeMode === "light" || themeMode === "dark" ? ` data-theme="${themeMode}"` : "";
   const themeLabel = `Theme: ${themeMode[0].toUpperCase()}${themeMode.slice(1)}`;
   const profileHtmlCss = themeProfileHtmlCss(resolvedProfile);
@@ -3254,13 +3270,13 @@ export function renderEditorialHtml(page: EditorialPage, options?: RenderOptions
       </div>
     </header>
 
-    ${svgs
+    ${page.blocks
       .map(
-        ({ section, svg, width, height }, si) => `<section data-section="${si}">
+        ({ title, meta, svg }, si) => `<section data-section="${si}">
       <div class="section-head">
         <div>
-          <h2>${escXml(section.title || page.title)}</h2>
-          <span class="section-meta">${escXml(section.subtitle || `${section.nodes.length} nodes · ${section.edges.length} edges · ${width}×${height}`)}</span>
+          <h2>${escXml(title || page.title)}</h2>
+          <span class="section-meta">${escXml(meta)}</span>
         </div>
         <div class="toolbar">
           <button type="button" class="tool-btn" data-clear-focus hidden>Clear focus</button>
@@ -3369,25 +3385,23 @@ export function renderEditorialHtml(page: EditorialPage, options?: RenderOptions
         : ""
     }
 
-    <details>
-      <summary>${escXml(page.transitionsHeading || "Full edge labels & node index")}</summary>
+    ${
+      page.tableRows?.length
+        ? `<details>
+      <summary>${escXml(page.tableHeading || "Full diagram items")}</summary>
       <table>
         <thead>
-          <tr><th>Section</th><th>From</th><th>Edge / Relation</th><th>To</th></tr>
+          <tr>${(page.tableHeaders ?? ["Item", "Details"]).map((h) => `<th>${escXml(h)}</th>`).join("")}</tr>
         </thead>
         <tbody>
-          ${page.sections
-            .flatMap((sec) => {
-              const nameOf = new Map(sec.nodes.map((n) => [n.id, n.label]));
-              return sec.edges.map(
-                (e) =>
-                  `<tr><td>${escXml(sec.title || sec.id)}</td><td>${escXml(nameOf.get(e.from) ?? e.from)}</td><td><code>${escXml(e.label || "→")}</code></td><td>${escXml(nameOf.get(e.to) ?? e.to)}</td></tr>`,
-              );
-            })
+          ${page.tableRows
+            .map((row) => `<tr>${row.map((cell, ci) => (ci === 2 ? `<td><code>${escXml(cell)}</code></td>` : `<td>${escXml(cell)}</td>`)).join("")}</tr>`)
             .join("\n          ")}
         </tbody>
       </table>
-    </details>
+    </details>`
+        : ""
+    }
 
     <footer class="footer">
       <span>${escXml(page.footerLeft)}</span>
@@ -3550,4 +3564,55 @@ export function renderEditorialHtml(page: EditorialPage, options?: RenderOptions
 </body>
 </html>
 `;
+}
+
+export function renderEditorialHtml(page: EditorialPage, options?: RenderOptions): string {
+  const resolvedProfile = resolveThemeProfile(options?.profile);
+  const themeMode = options?.theme ?? "auto";
+  const resolvedOpts = { theme: themeMode, profile: resolvedProfile };
+  const slug =
+    page.title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/(^-|-$)/g, "") || "statechart";
+  const blocks = page.sections.map((section, i) => {
+    const { svg, width, height } = buildSectionSvg(section, i, slug, resolvedOpts);
+    return {
+      title: section.title || page.title,
+      meta: section.subtitle || `${section.nodes.length} nodes · ${section.edges.length} edges · ${width}×${height}`,
+      svg,
+    };
+  });
+  const tableRows = page.sections.flatMap((sec) => {
+    const nameOf = new Map(sec.nodes.map((n) => [n.id, n.label]));
+    return sec.edges.map((e) => [
+      sec.title || sec.id,
+      nameOf.get(e.from) ?? e.from,
+      e.label || "→",
+      nameOf.get(e.to) ?? e.to,
+    ]);
+  });
+  return renderHtmlShell(
+    {
+      title: page.title,
+      eyebrow: page.eyebrow,
+      subtitle: page.subtitle,
+      metrics: page.metrics,
+      blocks,
+      cardsHeading: page.cardsHeading,
+      cardsMeta: page.cardsMeta,
+      cards: page.cards,
+      ledgerHeading: page.ledgerHeading,
+      ledgerMeta: page.ledgerMeta,
+      ledger: page.ledger,
+      notesHeading: page.notesHeading,
+      notes: page.notes,
+      tableHeading: page.transitionsHeading || "Full edge labels & node index",
+      tableHeaders: ["Section", "From", "Edge / Relation", "To"],
+      tableRows,
+      footerLeft: page.footerLeft,
+      footerRight: page.footerRight,
+    },
+    options,
+  );
 }

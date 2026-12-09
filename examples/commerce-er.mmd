@@ -1,0 +1,28 @@
+%% title: Commerce Core Schema
+%% phase: CUSTOMER=tan:Identity, ORDER=blue:Checkout, LINE_ITEM=blue:Checkout, PRODUCT=teal:Catalog
+erDiagram
+  CUSTOMER {
+    uuid id PK
+    string email UK
+    timestamp created_at
+  }
+  ORDER {
+    uuid id PK
+    uuid customer_id FK
+    string currency
+    int total_cents
+  }
+  LINE_ITEM {
+    uuid id PK
+    uuid order_id FK
+    uuid product_id FK
+    int quantity
+  }
+  PRODUCT {
+    uuid id PK
+    string sku UK
+    int unit_price
+  }
+  CUSTOMER ||--o{ ORDER : "places"
+  ORDER ||--|{ LINE_ITEM : "contains"
+  PRODUCT ||--o{ LINE_ITEM : "referenced by"

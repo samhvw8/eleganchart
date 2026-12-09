@@ -32,7 +32,7 @@ function hasMarkInBlock(block: Drawn, mark: "open" | "sorry" | "error" | "restsO
 }
 
 export function compileLean(facts: Facts, options: LeanCompileOptions = {}): CompileOutput {
-  const { view, tactics = false } = options;
+  const { view, tactics = false, renderOptions } = options;
 
   const contracted = contract(facts);
   checkAxioms({ facts, graph: contracted });
@@ -151,8 +151,8 @@ export function compileLean(facts: Facts, options: LeanCompileOptions = {}): Com
     budgetedLemmas,
     trust,
   };
-  files.set("lemmas.html", renderLeanHtml(lemmaFlow, lemmaMeta));
-  files.set("lemmas.svg", renderLeanSvg(lemmaFlow, lemmaMeta));
+  files.set("lemmas.html", renderLeanHtml(lemmaFlow, lemmaMeta, renderOptions));
+  files.set("lemmas.svg", renderLeanSvg(lemmaFlow, lemmaMeta, renderOptions));
   if (proofMmd !== undefined && proofFlow !== undefined) {
     files.set("proof.mmd", proofMmd);
     const proofMeta = {
@@ -167,8 +167,8 @@ export function compileLean(facts: Facts, options: LeanCompileOptions = {}): Com
       budgetedProof,
       trust,
     };
-    files.set("proof.html", renderLeanHtml(proofFlow, proofMeta));
-    files.set("proof.svg", renderLeanSvg(proofFlow, proofMeta));
+    files.set("proof.html", renderLeanHtml(proofFlow, proofMeta, renderOptions));
+    files.set("proof.svg", renderLeanSvg(proofFlow, proofMeta, renderOptions));
   }
   files.set("facts.json", JSON.stringify(facts, null, 2));
 

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { inspect } from "node:util";
+import { resolveThemeProfile, type ThemeMode } from "../core/profiles.ts";
 import { checkView } from "./frontends/view.ts";
 import { checkLeanView } from "./lean/frontends/view.ts";
 import { compileLean } from "./lean/pipeline.ts";
@@ -10,7 +11,10 @@ import { extractFacts } from "./lean/run.ts";
 import { compile } from "./pipeline.ts";
 import { check, messageOf } from "./run.ts";
 
-const [mode, stage, ...rest] = process.argv.slice(2);
+const [mode, stage, themeArg, profileArg, ...rest] = process.argv.slice(2);
+const theme = (themeArg || "auto") as ThemeMode;
+const profile = resolveThemeProfile(profileArg || undefined);
+const renderOptions = { theme, profile };
 
 try {
   const draft = path.join(stage, "draft");
@@ -23,7 +27,7 @@ try {
       inspect,
     );
     const facts = await extractFacts({ file: leanFile, theorem });
-    const compiled = compileLean(facts, { view, tactics: tacticsFlag === "1" });
+    const compiled = compileLean(facts, { view, tactics: tacticsFlag === "1", renderOptions });
     exit = compiled.exit;
     fs.mkdirSync(draft);
     for (const [name, content] of compiled.files) {
@@ -41,7 +45,7 @@ try {
       viewFile ? await import(pathToFileURL(path.resolve(viewFile)).href) : {},
       inspect,
     );
-    const compiled = compile(await check(specFile, configFile), view);
+    const compiled = compile(await check(specFile, configFile), view, renderOptions);
     exit = compiled.exit;
     fs.mkdirSync(draft);
     for (const [name, parts] of compiled.files) {

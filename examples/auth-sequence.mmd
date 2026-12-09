@@ -1,0 +1,16 @@
+%% title: OAuth & Token Exchange Sequence
+%% phase: client=tan:Client, auth=blue:Identity, api=teal:Resource
+sequenceDiagram
+  actor client as Browser Client
+  participant auth as Auth Server
+  participant api as API Gateway
+  client->>auth: Authorization code + PKCE
+  alt code valid
+    auth-->>client: Access token + refresh
+    client->>api: Request /v1/orders (Bearer)
+    api->>api: Verify JWT signature
+    api-->>client: 200 OK JSON payload
+  else code expired
+    auth-->>client: 401 invalid_grant
+    Note right of client: User restarts PKCE sign-in
+  end

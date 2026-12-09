@@ -9,15 +9,18 @@ Project knowledge lives in `.okf/`. Update it in the same change as the code it 
 | Path | What it holds |
 |------|---------------|
 | `bin/eleganchart` | Portable CLI entrypoint (`Node >= 22.18 / 23.6+`, `Bun`, `Deno`) |
-| `src/index.ts` | Public library exports (`renderEditorialSvg`, `renderEditorialHtml`, `parseMermaid`, `parseJsonInput`, profiles) |
+| `src/index.ts` | Public library exports (all 4 diagram families, parsers, profiles) |
 | `src/cli.ts` | Unified CLI dispatcher (`render`, `mermaid`, `json`, `tla`, `lean`) |
-| `src/core/editorial-svg.ts` | Deterministic Sugiyama layout, routing, pill placement, SVG & HTML renderer |
+| `src/core/editorial-svg.ts` | Deterministic Sugiyama graph layout, shared CSS theming, and `renderHtmlShell` |
+| `src/core/sequence-svg.ts` | Sequence diagram layout engine (lifelines, messages, loop/alt/opt blocks) |
+| `src/core/er-svg.ts` | ER & UML class card layout engine (PK/FK/methods, cardinality routing) |
+| `src/core/timeline-svg.ts` | Timeline spine & architecture layer-stack layout engines |
 | `src/core/profiles.ts` | Built-in (`default`, `editorial-warm`, `blueprint`) and custom JSON CSS-variable profiles |
-| `src/frontends/mermaid.ts` | Strict `stateDiagram-v2` & `flowchart LR|TD` parser + `%%` semantic directives |
-| `src/frontends/json.ts` | Typed `EditorialSection` & `EditorialPage` JSON validator + legend inference |
-| `src/formal/` | Adopted TLA+ (`everystate`) and Lean 4 analysis pipelines calling `src/core/editorial-svg.ts` |
-| `examples/` | Sample `.mmd` and `.json` inputs verified in tests |
-| `test/` | Geometric invariant tests, 40-graph property fuzz suite, parser, profile, and subprocess CLI E2E tests |
+| `src/frontends/mermaid.ts` | Multi-family Mermaid parser (`stateDiagram-v2`, `flowchart`, `sequenceDiagram`, `erDiagram`, `classDiagram`, `timeline`) |
+| `src/frontends/json.ts` | Typed JSON validator (`section`, `page`, `sequence`, `er`, `timeline`, `layers`) |
+| `src/formal/` | TLA+ (`everystate`) and Lean 4 (`v4.34.1`) analysis & themed proof rendering |
+| `examples/` | Sample `.mmd`, `.json`, and `examples/formal/` TLA+ / Lean 4 specs verified in tests |
+| `test/` | Geometric invariant tests, 40-graph property fuzz suite, family renderers, live formal E2E, and CLI tests |
 
 ## Commands
 

@@ -1,0 +1,43 @@
+{
+  "kind": "layers",
+  "id": "eleganchart-stack",
+  "title": "Eleganchart Multi-Family Architecture",
+  "subtitle": "Frontends normalize into a typed IR, then dispatch to shared SVG/HTML layout families",
+  "layers": [
+    {
+      "id": "frontends",
+      "label": "Input Frontends",
+      "subtitle": "Parsers & Verifiers",
+      "phaseColor": "tan",
+      "items": [
+        { "badge": "MMD", "label": "Mermaid Subset", "detail": "state, flow, seq, er, class, timeline" },
+        { "badge": "IR", "label": "Typed JSON", "detail": "Sections, pages, cards & stacks" },
+        { "badge": "TLA+", "label": "Everystate Runner", "detail": "State graphs & counterexamples" },
+        { "badge": "LEAN", "label": "Lean 4 Extractor", "detail": "Lemmas & proof trees" }
+      ]
+    },
+    {
+      "id": "engines",
+      "label": "Layout Engines",
+      "subtitle": "Zero Runtime Deps",
+      "phaseColor": "blue",
+      "items": [
+        { "label": "Layered Directed Graph", "detail": "Sugiyama, 2-bend bus, 0 pill hits" },
+        { "label": "Sequence Lifelines", "detail": "Alt/loop blocks, notes & self calls" },
+        { "label": "ER & Class Cards", "detail": "PK/FK rows & inheritance arrows" },
+        { "label": "Timeline & Layer Stack", "detail": "Phase bands & stacked modules" }
+      ]
+    },
+    {
+      "id": "output",
+      "label": "Output & Themes",
+      "subtitle": "CSS Variables",
+      "phaseColor": "teal",
+      "items": [
+        { "badge": "SVG", "label": "Standalone Vector", "detail": "Light, Dark & prefers-color-scheme" },
+        { "badge": "HTML", "label": "Interactive Inspector", "detail": "Toolbar, SVG export & click-to-pin" },
+        { "badge": "CSS", "label": "Theme Profiles", "detail": "default, editorial-warm, blueprint, JSON" }
+      ]
+    }
+  ]
+}

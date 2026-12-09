@@ -68,11 +68,19 @@ test("CLI renders JSON page and stdin pipe cleanly, and rejects invalid input wi
     assert.ok(pipeRes.stdout.includes("<svg "));
 
     const badRes = spawnSync(CLI, ["mermaid", "-"], {
-      input: "sequenceDiagram\n  A->>B: hi",
+      input: "pie\n  \"A\" : 10",
       encoding: "utf8",
     });
     assert.notEqual(badRes.status, 0);
     assert.match(badRes.stderr, /not yet supported/);
+
+    for (const sample of ["auth-sequence.mmd", "commerce-er.mmd", "shapes-class.mmd", "release-timeline.mmd", "arch-layers.json"]) {
+      const r = spawnSync(CLI, ["render", path.join(EXAMPLES, sample), "--format", "svg"], {
+        encoding: "utf8",
+      });
+      assert.equal(r.status, 0, `${sample}: ${r.stderr}`);
+      assert.ok(r.stdout.includes("<svg "), `${sample}: expected SVG`);
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

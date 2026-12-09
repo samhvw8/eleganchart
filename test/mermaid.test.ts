@@ -85,7 +85,11 @@ stateDiagram-v2
 test("Mermaid parser fails loudly on unsupported diagram headers or malformed syntax", () => {
   assert.throws(
     () => parseMermaid("sequenceDiagram\n  A->>B: hello"),
-    /not yet supported in Phase 1/,
+    /parseMermaidAny/,
+  );
+  assert.throws(
+    () => parseMermaid("pie\n  \"A\" : 10"),
+    /not yet supported/,
   );
   assert.throws(
     () => parseMermaid("stateDiagram-v2\n  A --> "),

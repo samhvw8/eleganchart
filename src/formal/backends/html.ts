@@ -17,6 +17,7 @@ import {
   type EditorialPhaseColor,
   type EditorialSection,
   type EditorialTone,
+  type RenderOptions,
   PHASE_PALETTE,
   renderEditorialHtml,
   renderEditorialSvg,
@@ -390,8 +391,9 @@ export function renderTlaHtml(
   found: Bug[],
   chart: Chart,
   stories: Map<Bug, Story>,
+  options?: RenderOptions,
 ): string {
-  return renderEditorialHtml(buildTlaPage(result, found, chart, stories));
+  return renderEditorialHtml(buildTlaPage(result, found, chart, stories), options);
 }
 
 export function renderTlaSvg(
@@ -399,6 +401,7 @@ export function renderTlaSvg(
   found: Bug[],
   chart: Chart,
   stories: Map<Bug, Story>,
+  options?: RenderOptions,
 ): string {
   const page = buildTlaPage(result, found, chart, stories);
   const slug =
@@ -406,5 +409,5 @@ export function renderTlaSvg(
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/(^-|-$)/g, "") || "statechart";
-  return renderEditorialSvg(page.sections, slug).svg;
+  return renderEditorialSvg(page.sections, slug, options).svg;
 }

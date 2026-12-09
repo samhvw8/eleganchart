@@ -1,0 +1,23 @@
+%% title: Shape Rendering Hierarchy
+%% phase: Renderer=purple:Core, GraphRenderer=blue:Layered, SequenceRenderer=teal:Lifeline, ErRenderer=orange:Schema
+classDiagram
+  class Renderer {
+    <<interface>>
+    +renderSvg(opts)
+    +renderHtml(opts)
+  }
+  class GraphRenderer {
+    +assignRanks()
+    +routeBuses()
+  }
+  class SequenceRenderer {
+    +measureLifelines()
+    +placeMessages()
+  }
+  class ErRenderer {
+    +layoutCards()
+    +placeCardinality()
+  }
+  Renderer <|.. GraphRenderer : implements
+  Renderer <|.. SequenceRenderer : implements
+  Renderer <|.. ErRenderer : implements

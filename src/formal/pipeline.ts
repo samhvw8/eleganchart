@@ -1,3 +1,4 @@
+import type { RenderOptions } from "../core/profiles.ts";
 import { renderTlaHtml, renderTlaSvg } from "./backends/html.ts";
 import { mermaidLines } from "./backends/mermaid.ts";
 import { plainText } from "./backends/plain-text.ts";
@@ -55,7 +56,7 @@ export function project(graph: Graph, walked: Walk, view: View, found: Bug[]) {
   };
 }
 
-export function compile(result: CheckResult, view: CheckedView) {
+export function compile(result: CheckResult, view: CheckedView, renderOptions?: RenderOptions) {
   const walked = walk(result.graph);
   const found = [...(result.paths ?? bugs(result.graph, walked))].sort(shortestFirst);
   for (const p of result.properties) if (p.bug) found.push({ rule: p.rule, ...p.bug });
@@ -67,8 +68,8 @@ export function compile(result: CheckResult, view: CheckedView) {
   const files = new Map<string, Iterable<string | Uint8Array>>();
   if (chart) {
     files.set("chart.mmd", inParts(mermaidLines(chart)));
-    files.set("chart.html", [renderTlaHtml(result, found, chart, stories)]);
-    files.set("chart.svg", [renderTlaSvg(result, found, chart, stories)]);
+    files.set("chart.html", [renderTlaHtml(result, found, chart, stories, renderOptions)]);
+    files.set("chart.svg", [renderTlaSvg(result, found, chart, stories, renderOptions)]);
   }
   files.set("report.md", [text]);
   files.set("tlc.out", plainText(result.messages));

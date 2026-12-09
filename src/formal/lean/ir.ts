@@ -1,4 +1,6 @@
 export const FORMAT_VERSION = 1 as const;
+import type { RenderOptions } from "../../core/profiles.ts";
+
 export const SUPPORTED_LEAN = "v4.34.1" as const;
 export const STANDARD_AXIOMS = ["propext", "Classical.choice", "Quot.sound"] as const;
 export const COMPILER_AXIOMS = [
@@ -292,6 +294,7 @@ export type LemmaViewApplied = {
 export type LeanCompileOptions = {
   view?: CheckedLeanView;
   tactics?: boolean;
+  renderOptions?: RenderOptions;
 };
 
 export type FlowShape = "box" | "round" | "hexagon" | "circle" | "stub";

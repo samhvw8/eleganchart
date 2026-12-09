@@ -8,9 +8,17 @@ import type {
   EditorialTone,
 } from "../core/editorial-svg.ts";
 
+import type { ErDiagram } from "../core/er-svg.ts";
+import type { SequenceDiagram } from "../core/sequence-svg.ts";
+import type { LayerStackDiagram, TimelineDiagram } from "../core/timeline-svg.ts";
+
 export type ParsedJsonInput =
   | { kind: "section"; section: EditorialSection }
-  | { kind: "page"; page: EditorialPage };
+  | { kind: "page"; page: EditorialPage }
+  | { kind: "sequence"; diagram: SequenceDiagram }
+  | { kind: "er"; diagram: ErDiagram }
+  | { kind: "timeline"; diagram: TimelineDiagram }
+  | { kind: "layers"; diagram: LayerStackDiagram };
 
 const PHASE_LABEL_FALLBACK: Record<EditorialPhaseColor, string> = {
   tan: "Phase A",
@@ -131,6 +139,33 @@ export function parseJsonInput(raw: string): ParsedJsonInput {
     throw new Error("JSON input must be an object describing either a section ({ nodes, edges }) or a page ({ sections, metrics, ... }).");
   }
   const obj = parsed as Record<string, unknown>;
+  if (obj.kind === "sequence") {
+    if (!Array.isArray(obj.participants) || !Array.isArray(obj.events)) {
+      throw new Error('JSON sequence diagram requires "participants" and "events" arrays.');
+    }
+    return { kind: "sequence", diagram: obj as unknown as SequenceDiagram };
+  }
+  if (obj.kind === "er" || obj.kind === "class") {
+    if (!Array.isArray(obj.entities) || !Array.isArray(obj.relations)) {
+      throw new Error('JSON ER/Class diagram requires "entities" and "relations" arrays.');
+    }
+    return {
+      kind: "er",
+      diagram: { ...(obj as unknown as ErDiagram), kind: "er", mode: obj.kind === "class" ? "class" : (obj.mode as "er" | "class" | undefined) },
+    };
+  }
+  if (obj.kind === "timeline") {
+    if (!Array.isArray(obj.sections)) {
+      throw new Error('JSON timeline diagram requires a "sections" array.');
+    }
+    return { kind: "timeline", diagram: obj as unknown as TimelineDiagram };
+  }
+  if (obj.kind === "layers") {
+    if (!Array.isArray(obj.layers)) {
+      throw new Error('JSON layer stack diagram requires a "layers" array.');
+    }
+    return { kind: "layers", diagram: obj as unknown as LayerStackDiagram };
+  }
   if (Array.isArray(obj.sections)) {
     if (!obj.sections.length) {
       throw new Error('JSON page input: "sections" array must not be empty.');

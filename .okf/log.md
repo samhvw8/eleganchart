@@ -1,5 +1,6 @@
 # Update Log
 
 ## 2026-12-09
+* 23:16 **Update**: Completed Phases 2-3: added Sequence, ER/Class, Timeline, Layer Stack engines, TLA+/Lean 4 formal theme/profile support with live examples, and expanded roadmap
 * 23:00 **Update**: Authored getting-started, architecture, and Decision 001; verified 16/16 test suites and Chrome visual renders
 * **Creation**: Scaffolded the Eleganchart bundle with `okf init` — see [getting started](getting-started.md).

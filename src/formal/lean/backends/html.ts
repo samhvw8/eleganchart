@@ -24,6 +24,7 @@ import {
   type EditorialPage,
   type EditorialSection,
   type EditorialTone,
+  type RenderOptions,
   renderEditorialHtml,
   renderEditorialSvg,
 } from "../../../core/editorial-svg.ts";
@@ -448,16 +449,16 @@ export function buildLeanPage(flow: Flow, meta: LeanMeta): EditorialPage {
   };
 }
 
-export function renderLeanHtml(flow: Flow, meta: LeanMeta): string {
-  return renderEditorialHtml(buildLeanPage(flow, meta));
+export function renderLeanHtml(flow: Flow, meta: LeanMeta, options?: RenderOptions): string {
+  return renderEditorialHtml(buildLeanPage(flow, meta), options);
 }
 
-export function renderLeanSvg(flow: Flow, meta: LeanMeta): string {
+export function renderLeanSvg(flow: Flow, meta: LeanMeta, options?: RenderOptions): string {
   const page = buildLeanPage(flow, meta);
   const slug =
     page.title
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/(^-|-$)/g, "") || "lean";
-  return renderEditorialSvg(page.sections, slug).svg;
+  return renderEditorialSvg(page.sections, slug, options).svg;
 }

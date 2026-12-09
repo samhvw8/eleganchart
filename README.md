@@ -1,48 +1,90 @@
 # eleganchart
 
-Programmatic editorial SVG and interactive HTML diagram engine for **Mermaid** (`stateDiagram-v2`, `flowchart`), **JSON**, **TLA+** (`everystate`), and **Lean 4** — with zero runtime dependencies and no browser required.
+Programmatic editorial SVG and interactive HTML diagram engine for **Mermaid**, **typed JSON**, **TLA+** (`everystate`), and **Lean 4** — with zero runtime dependencies and no browser required.
 
 ## Highlights
 
-- **Readable orthographic routing**: Sugiyama cycle-breaking & crossing minimization, direct 2-bend top/bottom outer-face bus arches, opposing-port straight alignment (`0`-bend arrows), and subtle dashed back-edges.
-- **Zero dropped labels & zero label collisions**: Collision-free edge pill placement keeps every transition label centered cleanly without crossing unrelated lines.
-- **Rich visual semantics**: Tinted phase pills, crimson inline rule chips (`R1`, `R2`), terminal bullseye markers, zone frames, and wrapped legends.
-- **Pluggable light/dark themes**: Built-in `default`, `editorial-warm`, and `blueprint` profiles plus custom JSON token overrides, responding to `prefers-color-scheme` or explicit `--theme light|dark`.
-- **Interactive HTML inspector**: Toolbar to toggle Auto/Light/Dark, download clean standalone `.svg`, and click-to-pin states or rule cards.
+- **Four diagram families**:
+  1. **Layered Graphs & Statecharts**: `stateDiagram-v2`, `flowchart LR|TD`, JSON `section` / `page`.
+  2. **Sequence Diagrams**: `sequenceDiagram`, JSON `sequence` (actors, lifelines, sync/dashed/async arrows, `loop`/`alt`/`opt` blocks).
+  3. **ER & UML Class Cards**: `erDiagram`, `classDiagram`, JSON `er` (`PK`/`FK` fields, methods, cardinality edges).
+  4. **Timelines & Layer Stacks**: `timeline`, JSON `timeline` & `layers` (staggered milestone spine and stacked architectural bands).
+- **Readable orthographic routing**: Sugiyama cycle-breaking & crossing minimization, direct 2-bend outer-face bus arches, opposing-port straight alignment (`0`-bend arrows), subtle dashed back-edges, and collision-free edge labels.
+- **Pluggable light/dark themes**: Built-in `default`, `editorial-warm`, and `blueprint` profiles plus custom JSON token overrides (`--theme auto|light|dark`).
+- **Interactive HTML inspector**: Shared toolbar across all families to toggle theme, zoom/search, and download standalone `.svg`.
+- **First-class Formal Verification**: Run TLA+ model checking (`everystate`) and Lean 4 theorem auditing directly into the same themed SVG/HTML design system.
 
 ## Quick start
 
 ```bash
-# Mermaid state machine -> standalone light SVG
-./bin/eleganchart mermaid examples/checkout.mmd --theme light --out checkout.svg
+# Mermaid diagrams (statechart, flowchart, sequence, er, class, timeline)
+eleganchart mermaid examples/checkout.mmd --theme light --out checkout.svg
+eleganchart mermaid examples/auth-sequence.mmd --profile editorial-warm --format html --out auth.html
+eleganchart mermaid examples/commerce-er.mmd --theme light --out commerce-er.svg
+eleganchart mermaid examples/release-timeline.mmd --format html --out timeline.html
 
-# Mermaid flowchart + subgraph zones -> warm editorial profile
-./bin/eleganchart mermaid examples/pipeline.mmd --profile editorial-warm --out pipeline.svg
+# Typed JSON IR (page, section, sequence, er, timeline, layers)
+eleganchart json examples/service.json --format html --theme dark --out service.html
+eleganchart json examples/arch-layers.json --profile blueprint --theme dark --out arch-layers.svg
+```
 
-# Typed JSON IR page -> interactive dark HTML report
-./bin/eleganchart json examples/service.json --format html --theme dark --out service.html
+## Formal verification (TLA+ & Lean 4)
 
-# TLA+ model check -> verified SVG + HTML + report
-./bin/eleganchart tla path/to/Spec.tla --config path/to/Spec.cfg --out out-dir
+`eleganchart tla` and `eleganchart lean` verify real specifications and proof obligations, then render interactive themed diagrams alongside verification reports:
+
+```bash
+# TLA+ model check via everystate (TLC) -> checked statechart SVG, HTML, Mermaid & report.md
+eleganchart tla examples/formal/TrafficLight.tla \
+  --config examples/formal/TrafficLight.cfg \
+  --view examples/formal/traffic-view.mjs \
+  --profile editorial-warm \
+  --theme dark \
+  --out /tmp/traffic-out
+
+# Lean 4 proof audit (tested on leanprover/lean4:v4.34.1) -> lemma graph, proof tree & report.md
+eleganchart lean examples/formal/lean-demo/Proof.lean EleganchartDemo.add_zero_roundtrip \
+  --tactics \
+  --profile blueprint \
+  --theme dark \
+  --out /tmp/lean-out
 ```
 
 ## Library usage
 
 ```ts
-import { parseMermaid, renderEditorialSvg, renderEditorialHtml } from "./src/index.ts";
+import {
+  parseMermaidAny,
+  renderEditorialSvg,
+  renderSequenceSvg,
+  renderErSvg,
+  renderTimelineSvg,
+  renderLayerStackSvg,
+} from "./src/index.ts";
 
-const section = parseMermaid(`
-  stateDiagram-v2
-    [*] --> Idle
-    Idle --> Active : Start
-    Active --> [*]
+const parsed = parseMermaidAny(`
+  sequenceDiagram
+    participant C as Client
+    participant A as Auth
+    C->>A: POST /token
+    A-->>C: 200 JWT
 `);
 
-const { svg } = renderEditorialSvg([section], "workflow", {
-  theme: "auto",
-  profile: "editorial-warm",
-});
+if (parsed.kind === "sequence") {
+  const { svg } = renderSequenceSvg(parsed.diagram, {
+    theme: "light",
+    profile: "editorial-warm",
+  });
+}
 ```
+
+## Roadmap
+
+| Phase | Scope | Status |
+|-------|-------|--------|
+| **Phase 1** | Layered Sugiyama graph engine, `stateDiagram-v2` & `flowchart`, JSON `section`/`page`, theme profiles, TLA+ & Lean 4 base pipelines | Shipped |
+| **Phase 2** | Sequence diagrams (`sequenceDiagram`), ER & UML Class cards (`erDiagram`, `classDiagram`), `--theme`/`--profile` on `tla` & `lean`, runnable TLA+ & Lean 4 examples | Shipped |
+| **Phase 3** | Timeline spine (`timeline`), Architecture Layer Stack (JSON `layers`), unified `renderHtmlShell` inspector across all 4 families | Shipped |
+| **Phase 4** | Swimlane & Gantt, Tree/Org/Block decomposition, Architecture Delta diff ledger, TLA+ trace replay & Lean lake caching, dotfiles skill migration | Planned |
 
 ## Testing
 

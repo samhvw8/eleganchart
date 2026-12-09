@@ -7,14 +7,22 @@ import {
   type EditorialPage,
   type EditorialSection,
 } from "./core/editorial-svg.ts";
+import { renderErHtml, renderErSvg } from "./core/er-svg.ts";
 import {
   BUILTIN_PROFILES,
   resolveThemeProfile,
   type ThemeMode,
 } from "./core/profiles.ts";
+import { renderSequenceHtml, renderSequenceSvg } from "./core/sequence-svg.ts";
+import {
+  renderLayerStackHtml,
+  renderLayerStackSvg,
+  renderTimelineHtml,
+  renderTimelineSvg,
+} from "./core/timeline-svg.ts";
 import { runFormalCommand } from "./formal/runner.ts";
 import { parseJsonInput } from "./frontends/json.ts";
-import { parseMermaid } from "./frontends/mermaid.ts";
+import { parseMermaidAny } from "./frontends/mermaid.ts";
 
 const VERSION = "0.1.0";
 
@@ -22,8 +30,8 @@ const USAGE = `eleganchart ${VERSION} — editorial SVG & interactive HTML diagr
 
 Usage:
   eleganchart render <file|-> [options]     Auto-detect input format (.mmd or .json)
-  eleganchart mermaid <file|-> [options]    Render Mermaid (stateDiagram-v2, flowchart LR|TD)
-  eleganchart json <file|-> [options]       Render typed Editorial IR JSON
+  eleganchart mermaid <file|-> [options]    Render Mermaid (stateDiagram-v2, flowchart, sequence, er, class, timeline)
+  eleganchart json <file|-> [options]       Render typed IR JSON (graph, page, sequence, er, timeline, layers)
   eleganchart tla <Spec.tla> [options]      Check TLA+ spec with everystate & draw statechart
   eleganchart lean <File.lean> <THM>        Audit Lean 4 theorem & draw proof tree
 
@@ -32,7 +40,7 @@ Render options:
   --format <svg|html>          Output format (default: svg)
   --theme <auto|light|dark>    Color scheme (default: auto)
   --profile <name|file.json>   Built-in (${Object.keys(BUILTIN_PROFILES).join(", ")}) or custom JSON profile
-  --direction <LR|TD>          Layout direction override
+  --direction <LR|TD>          Layout direction override (graph / er)
   --title <text>               Diagram or HTML title override
   --out <file>                 Write output to file instead of stdout
 
@@ -40,6 +48,8 @@ Formal options (tla / lean):
   --config <file>              TLC config (tla only; default: SPEC.cfg)
   --view <file>                View module for plain-English labels & colors
   --tactics                    Show Lean tactic lines (lean only)
+  --theme <auto|light|dark>    Color scheme for generated SVG & HTML
+  --profile <name|file.json>   Theme profile for generated SVG & HTML
   --out <dir>                  Output folder (must be new or empty)
 
 Other:
@@ -108,6 +118,7 @@ function runRenderCommand(forcedFrom: "auto" | "mermaid" | "json", argv: string[
   }
   const theme = themeRaw as ThemeMode;
   const profile = resolveThemeProfile(args.values.profile);
+  const renderOpts = { theme, profile };
 
   let dirOverride: "LR" | "TD" | undefined;
   if (args.values.direction !== undefined) {
@@ -124,41 +135,88 @@ function runRenderCommand(forcedFrom: "auto" | "mermaid" | "json", argv: string[
     raw,
     forcedFrom === "auto" ? (args.values.from ?? "auto") : forcedFrom,
   );
+  const sourceLabel = source === "-" ? "stdin" : path.basename(source);
 
   let output: string;
   if (inputFormat === "mermaid") {
-    const section = parseMermaid(raw, {
+    const parsed = parseMermaidAny(raw, {
       direction: dirOverride,
       title: args.values.title,
     });
-    if (format === "svg") {
-      output = renderEditorialSvg([section], section.id, { theme, profile }).svg;
+    if (parsed.family === "sequence") {
+      output =
+        format === "svg"
+          ? renderSequenceSvg(parsed.diagram, parsed.diagram.id || "sequence", renderOpts).svg
+          : renderSequenceHtml(parsed.diagram, renderOpts);
+    } else if (parsed.family === "er") {
+      output =
+        format === "svg"
+          ? renderErSvg(parsed.diagram, parsed.diagram.id || "er", renderOpts).svg
+          : renderErHtml(parsed.diagram, renderOpts);
+    } else if (parsed.family === "timeline") {
+      output =
+        format === "svg"
+          ? renderTimelineSvg(parsed.diagram, parsed.diagram.id || "timeline", renderOpts).svg
+          : renderTimelineHtml(parsed.diagram, renderOpts);
     } else {
-      const page: EditorialPage = {
-        title: section.title || "Editorial Diagram",
-        eyebrow: "ELEGANCHART · MERMAID",
-        subtitle: section.subtitle || "",
-        metrics: [
-          { label: "Nodes", value: String(section.nodes.length) },
-          { label: "Edges", value: String(section.edges.length) },
-          { label: "Layout", value: section.direction },
-        ],
-        sections: [section],
-        footerLeft: source === "-" ? "Source: stdin" : `Source: ${path.basename(source)}`,
-        footerRight: `Profile: ${profile?.name ?? "default"}`,
-      };
-      output = renderEditorialHtml(page, { theme, profile });
+      const section = parsed.section;
+      if (format === "svg") {
+        output = renderEditorialSvg([section], section.id, renderOpts).svg;
+      } else {
+        const page: EditorialPage = {
+          title: section.title || "Editorial Diagram",
+          eyebrow: "ELEGANCHART · MERMAID",
+          subtitle: section.subtitle || "",
+          metrics: [
+            { label: "Nodes", value: String(section.nodes.length) },
+            { label: "Edges", value: String(section.edges.length) },
+            { label: "Layout", value: section.direction },
+          ],
+          sections: [section],
+          footerLeft: `Source: ${sourceLabel}`,
+          footerRight: `Profile: ${profile?.name ?? "default"}`,
+        };
+        output = renderEditorialHtml(page, renderOpts);
+      }
     }
   } else {
     const parsed = parseJsonInput(raw);
-    if (parsed.kind === "section") {
+    if (parsed.kind === "sequence") {
+      const d = { ...parsed.diagram, title: args.values.title ?? parsed.diagram.title };
+      output =
+        format === "svg"
+          ? renderSequenceSvg(d, d.id || "sequence", renderOpts).svg
+          : renderSequenceHtml(d, renderOpts);
+    } else if (parsed.kind === "er") {
+      const d = {
+        ...parsed.diagram,
+        direction: dirOverride ?? parsed.diagram.direction,
+        title: args.values.title ?? parsed.diagram.title,
+      };
+      output =
+        format === "svg"
+          ? renderErSvg(d, d.id || "er", renderOpts).svg
+          : renderErHtml(d, renderOpts);
+    } else if (parsed.kind === "timeline") {
+      const d = { ...parsed.diagram, title: args.values.title ?? parsed.diagram.title };
+      output =
+        format === "svg"
+          ? renderTimelineSvg(d, d.id || "timeline", renderOpts).svg
+          : renderTimelineHtml(d, renderOpts);
+    } else if (parsed.kind === "layers") {
+      const d = { ...parsed.diagram, title: args.values.title ?? parsed.diagram.title };
+      output =
+        format === "svg"
+          ? renderLayerStackSvg(d, d.id || "layers", renderOpts).svg
+          : renderLayerStackHtml(d, renderOpts);
+    } else if (parsed.kind === "section") {
       const section: EditorialSection = {
         ...parsed.section,
         direction: dirOverride ?? parsed.section.direction,
         title: args.values.title ?? parsed.section.title,
       };
       if (format === "svg") {
-        output = renderEditorialSvg([section], section.id, { theme, profile }).svg;
+        output = renderEditorialSvg([section], section.id, renderOpts).svg;
       } else {
         const page: EditorialPage = {
           title: section.title || "Editorial Diagram",
@@ -170,10 +228,10 @@ function runRenderCommand(forcedFrom: "auto" | "mermaid" | "json", argv: string[
             { label: "Layout", value: section.direction },
           ],
           sections: [section],
-          footerLeft: source === "-" ? "Source: stdin" : `Source: ${path.basename(source)}`,
+          footerLeft: `Source: ${sourceLabel}`,
           footerRight: `Profile: ${profile?.name ?? "default"}`,
         };
-        output = renderEditorialHtml(page, { theme, profile });
+        output = renderEditorialHtml(page, renderOpts);
       }
     } else {
       const page: EditorialPage = {
@@ -184,11 +242,10 @@ function runRenderCommand(forcedFrom: "auto" | "mermaid" | "json", argv: string[
           direction: dirOverride ?? s.direction,
         })),
       };
-      if (format === "svg") {
-        output = renderEditorialSvg(page.sections, "eleganchart", { theme, profile }).svg;
-      } else {
-        output = renderEditorialHtml(page, { theme, profile });
-      }
+      output =
+        format === "svg"
+          ? renderEditorialSvg(page.sections, "eleganchart", renderOpts).svg
+          : renderEditorialHtml(page, renderOpts);
     }
   }
 
@@ -222,7 +279,6 @@ async function main() {
     const forced = cmd === "render" ? "auto" : cmd;
     process.exit(runRenderCommand(forced, rest));
   }
-  // Smart extension fallback: `eleganchart file.mmd ...` / `file.json` / `Spec.tla` / `File.lean`
   if (cmd.endsWith(".tla")) {
     process.exit(await runFormalCommand("tla", argv));
   }
