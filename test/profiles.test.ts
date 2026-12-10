@@ -154,7 +154,11 @@ test("Built-in 8 profiles, 9 presets, override precedence, and density scaling w
   const layS = renderLayerStackSvg(layerDiagram, "ls", { density: "spacious" });
   assert.ok(layC.width * layC.height < layS.width * layS.height);
 
-  // print preset (paper-mono) keeps bus lane colors strictly monochrome
+  // print preset (paper-mono) keeps bus lane colors, phase cards, tones, and badges strictly monochrome
   const { svg: printSvg } = renderEditorialSvg([sampleSection], "pm", { preset: "print" });
   assert.ok(printSvg.includes("--sc-bus-0: #18181b;"), "paper-mono print must override bus tokens to monochrome ink");
+  assert.ok(printSvg.includes("--sc-phase-blue-stroke: #3f3f46;"), "paper-mono print must override blue phase to monochrome");
+  assert.ok(printSvg.includes("--sc-phase-pink-stroke: #18181b;"), "paper-mono print must override pink phase to monochrome");
+  assert.ok(printSvg.includes("--sc-tone-warn-stroke: #18181b;"), "paper-mono print must override warn tone to monochrome");
+  assert.ok(printSvg.includes("--sc-tone-closed-stroke: #3f3f46;"), "paper-mono print must override closed tone to monochrome");
 });

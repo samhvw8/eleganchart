@@ -478,37 +478,60 @@ function svgVarsBlock(t: ThemeTokens | undefined): string[] {
   return decls;
 }
 
+function monoSvgOverrides(dark: boolean): string[] {
+  const phases = ["tan", "blue", "teal", "purple", "yellow", "orange", "pink"] as const;
+  const ink = dark ? "#f4f4f5" : "#18181b";
+  const mid = dark ? "#d4d4d8" : "#3f3f46";
+  const soft = dark ? "#a1a1aa" : "#52525b";
+  const fill = dark ? "#18181b" : "#ffffff";
+  const pill = dark ? "#27272a" : "#f4f4f5";
+  const tag = dark ? "rgba(244,244,245,0.38)" : "rgba(24,24,27,0.34)";
+  const decls = [
+    `--sc-bus-0: ${ink};`,
+    `--sc-bus-1: ${mid};`,
+    `--sc-bus-2: ${soft};`,
+    `--sc-bus-3: ${ink};`,
+    `--sc-bus-4: ${mid};`,
+    `--sc-bus-5: ${soft};`,
+    `--sc-tone-warn-fill: ${pill};`,
+    `--sc-tone-warn-stroke: ${ink};`,
+    `--sc-tone-warn-text: ${ink};`,
+    `--sc-tone-warn-pill: ${pill};`,
+    `--sc-tone-warn-tag: ${tag};`,
+    `--sc-tone-closed-fill: ${fill};`,
+    `--sc-tone-closed-stroke: ${mid};`,
+    `--sc-tone-closed-text: ${mid};`,
+    `--sc-tone-closed-pill: ${pill};`,
+    `--sc-tone-closed-tag: ${tag};`,
+    `--sc-badge-fill: ${pill};`,
+    `--sc-badge-stroke: ${mid};`,
+    `--sc-badge-text: ${ink};`,
+  ];
+  for (let i = 0; i < phases.length; i++) {
+    const p = phases[i];
+    const stroke = i % 2 === 0 ? ink : mid;
+    const pFill = i % 2 === 0 ? fill : dark ? "#202024" : "#fafafa";
+    decls.push(
+      `--sc-phase-${p}-fill: ${pFill};`,
+      `--sc-phase-${p}-stroke: ${stroke};`,
+      `--sc-phase-${p}-sub: ${soft};`,
+      `--sc-phase-${p}-pill: ${pill};`,
+      `--sc-phase-${p}-tag: ${tag};`,
+    );
+  }
+  return decls;
+}
+
 export function themeProfileSvgCss(rootId: string, profile?: ThemeProfile): string {
   if (!profile || (!profile.light && !profile.dark)) return "";
   const lines: string[] = [];
-  const monoBusLight =
-    profile.name === "paper-mono"
-      ? [
-          "--sc-bus-0: #18181b;",
-          "--sc-bus-1: #3f3f46;",
-          "--sc-bus-2: #52525b;",
-          "--sc-bus-3: #18181b;",
-          "--sc-bus-4: #3f3f46;",
-          "--sc-bus-5: #52525b;",
-        ]
-      : [];
-  const monoBusDark =
-    profile.name === "paper-mono"
-      ? [
-          "--sc-bus-0: #f4f4f5;",
-          "--sc-bus-1: #d4d4d8;",
-          "--sc-bus-2: #a1a1aa;",
-          "--sc-bus-3: #f4f4f5;",
-          "--sc-bus-4: #d4d4d8;",
-          "--sc-bus-5: #a1a1aa;",
-        ]
-      : [];
-  const lightDecls = [...svgVarsBlock(profile.light), ...monoBusLight];
+  const isMono = profile.name === "paper-mono";
+  const lightDecls = [...svgVarsBlock(profile.light), ...(isMono ? monoSvgOverrides(false) : [])];
   if (lightDecls.length) {
     lines.push(`#${rootId} { ${lightDecls.join(" ")} }`);
     lines.push(`#${rootId}[data-theme="light"] { ${lightDecls.join(" ")} }`);
   }
-  const darkDecls = [...svgVarsBlock(profile.dark), ...monoBusDark];
+  const darkDecls = [...svgVarsBlock(profile.dark), ...(isMono ? monoSvgOverrides(true) : [])];
   if (darkDecls.length) {
     lines.push(`@media (prefers-color-scheme: dark) { #${rootId}:not([data-theme="light"]) { ${darkDecls.join(" ")} } }`);
     lines.push(`#${rootId}[data-theme="dark"] { ${darkDecls.join(" ")} }`);
