@@ -25,13 +25,16 @@ generated:
 
 ## CLI workflows
 
-- `eleganchart mermaid <file|-> [--format svg|html] [--theme auto|light|dark] [--profile default|editorial-warm|blueprint|<file.json>] [--direction LR|TD] [--title TEXT] [--out FILE]`
+- `eleganchart presets [--json]` — Lists all 9 built-in presets (`c4`, `c4-dark`, `compact`, `report`, `slides`, `print`, `formal`, `executive`, `neon`) and 8 built-in theme profiles (`default`, `editorial-warm`, `blueprint`, `c4-classic`, `paper-mono`, `nord-frost`, `forest-sage`, `midnight-neon`).
+- `eleganchart mermaid <file|-> [--format svg|html] [--preset NAME] [--theme auto|light|dark] [--profile NAME|<file.json>] [--density compact|balanced|spacious] [--direction LR|TD] [--title TEXT] [--out FILE]`
   - Supports `stateDiagram-v2`, `flowchart LR|TD`, `sequenceDiagram`, `erDiagram`, `classDiagram`, and `timeline`.
-- `eleganchart json <file|-> [--format svg|html] [--theme auto|light|dark] [--profile ...] [--out FILE]`
+- `eleganchart json <file|-> [--format svg|html] [--preset NAME] [--theme auto|light|dark] [--profile ...] [--density compact|balanced|spacious] [--out FILE]`
   - Supports `kind`: `section` (default), `page`, `sequence`, `er`, `timeline`, and `layers`.
 - `eleganchart render <file|-> ...` *(auto-detects `.mmd` or `.json` by extension or stdin content)*
-- `eleganchart tla <Spec.tla> [--config FILE] [--view FILE] [--theme auto|light|dark] [--profile ...] [--out DIR]`
-- `eleganchart lean <File.lean> <THEOREM> [--view FILE] [--tactics] [--theme auto|light|dark] [--profile ...] [--out DIR]`
+- `eleganchart tla <Spec.tla> [--config FILE] [--view FILE] [--preset NAME] [--theme auto|light|dark] [--profile ...] [--density ...] [--out DIR]`
+- `eleganchart lean <File.lean> <THEOREM> [--view FILE] [--tactics] [--preset NAME] [--theme auto|light|dark] [--profile ...] [--density ...] [--out DIR]`
+
+Note: `--preset` sets a coordinated `(profile, theme, density)` triple, and explicit `--theme`, `--profile`, or `--density` flags override individual fields.
 
 ## Supported Mermaid directives & C4 syntax
 

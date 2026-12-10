@@ -13,7 +13,7 @@ import {
   textWidth,
   wrapText,
 } from "./editorial-svg.ts";
-import { type RenderOptions, resolveThemeProfile } from "./profiles.ts";
+import { type RenderOptions, resolveRenderOptions } from "./profiles.ts";
 
 export type TimelinePeriod = {
   period: string;
@@ -72,7 +72,12 @@ export function renderTimelineSvg(
   slugPrefix = "timeline",
   options?: RenderOptions,
 ): { svg: string; width: number; height: number } {
-  const profile = resolveThemeProfile(options?.profile);
+  const { theme, profile, density } = resolveRenderOptions(options);
+  const tlWrap = density === "compact" ? 21 : density === "spacious" ? 26 : 24;
+  const tlMinColW = density === "compact" ? 128 : density === "spacious" ? 176 : 152;
+  const tlMarginX = density === "compact" ? 24 : density === "spacious" ? 48 : 36;
+  const tlColGap = density === "compact" ? 12 : density === "spacious" ? 28 : 20;
+  const tlBottomPad = density === "compact" ? 24 : density === "spacious" ? 48 : 36;
   const allPeriods: Array<{
     sectionLabel: string;
     sectionIdx: number;
@@ -88,12 +93,12 @@ export function renderTimelineSvg(
     const color = sec.phaseColor ?? PHASE_CYCLE[si % PHASE_CYCLE.length];
     const pal = PHASE_PALETTE[color];
     for (const item of sec.items) {
-      const wrappedEvents = item.events.map((ev) => wrapText(ev, 24, 3));
+      const wrappedEvents = item.events.map((ev) => wrapText(ev, tlWrap, 3));
       const periodW = textWidth(item.period, 11.5, true, 0.02) + 28;
       const maxEvW = wrappedEvents.length
         ? Math.max(...wrappedEvents.flat().map((l) => textWidth(l, 11, false, 0) + 28))
         : 0;
-      const colW = ceil4(Math.max(152, periodW, maxEvW));
+      const colW = ceil4(Math.max(tlMinColW, periodW, maxEvW));
       const cardHeights = wrappedEvents.map((lines) => ceil4(16 + lines.length * 15));
       const totalEventsH =
         cardHeights.reduce((s, h) => s + h, 0) + Math.max(0, cardHeights.length - 1) * 10;
@@ -114,8 +119,8 @@ export function renderTimelineSvg(
     throw new Error("Timeline diagram must define at least one period item.");
   }
 
-  const marginX = 36;
-  const colGap = 20;
+  const marginX = tlMarginX;
+  const colGap = tlColGap;
 
   // Ensure each phase section bar can accommodate its label without overflowing neighboring bands
   const secPeriods = new Map<number, typeof allPeriods>();
@@ -145,7 +150,7 @@ export function renderTimelineSvg(
   const spineY = 122;
   const cardsStartY = 148;
   const svgW = Math.max(760, ceil4(xCursor - colGap + marginX));
-  const svgH = Math.max(240, ceil4(cardsStartY + maxEventsH + 36));
+  const svgH = Math.max(240, ceil4(cardsStartY + maxEventsH + tlBottomPad));
 
   // Group contiguous section spans for header bands
   const bands: Array<{
@@ -170,8 +175,7 @@ export function renderTimelineSvg(
   const titleId = `${slugPrefix}-0-title`;
   const descId = `${slugPrefix}-0-desc`;
   const mPrefix = `${slugPrefix}-0-`;
-  const themeAttr =
-    options?.theme === "light" || options?.theme === "dark" ? ` data-theme="${options.theme}"` : "";
+  const themeAttr = theme === "light" || theme === "dark" ? ` data-theme="${theme}"` : "";
 
   const out: string[] = [
     `<?xml version="1.0" encoding="UTF-8"?>`,
@@ -280,22 +284,25 @@ export function renderLayerStackSvg(
   slugPrefix = "layers",
   options?: RenderOptions,
 ): { svg: string; width: number; height: number } {
-  const profile = resolveThemeProfile(options?.profile);
+  const { theme, profile, density } = resolveRenderOptions(options);
   const layers = diagram.layers;
   if (!layers.length) {
     throw new Error("Layer stack diagram must define at least one layer.");
   }
 
+  const minLabelColW = density === "compact" ? 156 : density === "spacious" ? 212 : 184;
   const labelColW = Math.max(
-    184,
+    minLabelColW,
     ...layers.map((l) =>
       ceil4(Math.max(textWidth(l.label, 13, false, 0), l.subtitle ? textWidth(l.subtitle, 10, false, 0) : 0) + 34),
     ),
   );
 
-  const maxRowTarget = 840;
-  const itemGapX = 12;
-  const itemGapY = 12;
+  const maxRowTarget = density === "compact" ? 960 : density === "spacious" ? 760 : 840;
+  const itemGapX = density === "compact" ? 8 : density === "spacious" ? 16 : 12;
+  const itemGapY = density === "compact" ? 8 : density === "spacious" ? 16 : 12;
+  const layerPadY = density === "compact" ? 20 : density === "spacious" ? 36 : 28;
+  const minLayerH = density === "compact" ? 60 : density === "spacious" ? 84 : 72;
 
   // Compute item pill/card widths and wrap dense layers cleanly into balanced rows
   const sizedLayers = layers.map((l, li) => {
@@ -337,14 +344,14 @@ export function renderLayerStackSvg(
     }
     const itemsBlockH = rows.reduce((s, r) => s + r.height, 0) + Math.max(0, rows.length - 1) * itemGapY;
     const maxRowW = rows.length ? Math.max(...rows.map((r) => r.width)) : 0;
-    const layerH = ceil4(Math.max(72, itemsBlockH + 28));
+    const layerH = ceil4(Math.max(minLayerH, itemsBlockH + layerPadY));
     return { layer: l, pal, rows, maxRowW, itemsBlockH, h: layerH, y: 0 };
   });
 
   const maxItemsW = Math.max(360, ...sizedLayers.map((s) => s.maxRowW));
-  const marginX = 36;
-  const marginY = 32;
-  const layerGap = 16;
+  const marginX = density === "compact" ? 24 : density === "spacious" ? 48 : 36;
+  const marginY = density === "compact" ? 22 : density === "spacious" ? 44 : 32;
+  const layerGap = density === "compact" ? 10 : density === "spacious" ? 22 : 16;
   const layerW = ceil4(labelColW + 24 + maxItemsW + 24);
   const svgW = Math.max(760, ceil4(layerW + marginX * 2));
   let lyCursor = marginY;
@@ -358,8 +365,7 @@ export function renderLayerStackSvg(
   const titleId = `${slugPrefix}-0-title`;
   const descId = `${slugPrefix}-0-desc`;
   const mPrefix = `${slugPrefix}-0-`;
-  const themeAttr =
-    options?.theme === "light" || options?.theme === "dark" ? ` data-theme="${options.theme}"` : "";
+  const themeAttr = theme === "light" || theme === "dark" ? ` data-theme="${theme}"` : "";
 
   const out: string[] = [
     `<?xml version="1.0" encoding="UTF-8"?>`,

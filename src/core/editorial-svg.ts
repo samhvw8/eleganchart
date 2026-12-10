@@ -1,7 +1,8 @@
 import {
+  type LayoutDensity,
   type RenderOptions,
   type ThemeProfile,
-  resolveThemeProfile,
+  resolveRenderOptions,
   themeProfileHtmlCss,
   themeProfileSvgCss,
 } from "./profiles.ts";
@@ -1057,17 +1058,22 @@ function nodeSize(
   portsLeftRight: number,
   portsTopBottom: number,
   hasPhasePill: boolean,
+  density: LayoutDensity = "balanced",
 ): { w: number; h: number; titleLines: string[]; subLines: string[] } {
-  const titleLines = wrapText(n.label, dir === "LR" ? 24 : 28, 3);
+  const titleWrap =
+    density === "compact" ? (dir === "LR" ? 20 : 24) : density === "spacious" ? (dir === "LR" ? 26 : 30) : dir === "LR" ? 24 : 28;
+  const subWrap = density === "compact" ? 24 : density === "spacious" ? 30 : 28;
+  const subMultiWrap = density === "compact" ? (dir === "LR" ? 24 : 22) : dir === "LR" ? 28 : 26;
+  const titleLines = wrapText(n.label, titleWrap, 3);
   let subLines: string[] = [];
   if (n.sublabelLines?.length) {
     for (const rawSub of n.sublabelLines) {
-      for (const wl of wrapText(rawSub, dir === "LR" ? 28 : 26, 2)) {
+      for (const wl of wrapText(rawSub, subMultiWrap, 2)) {
         if (subLines.length < 4) subLines.push(wl);
       }
     }
   } else if (n.sublabel) {
-    subLines = wrapText(n.sublabel, dir === "LR" ? 28 : 28, 3);
+    subLines = wrapText(n.sublabel, subWrap, 3);
   }
 
   const maxTitleW = Math.max(...titleLines.map((l) => textWidth(l, 13, false, 0)));
@@ -1090,38 +1096,45 @@ function nodeSize(
     12;
   const endPad = n.end ? 22 : shape === "external" ? 16 : 0;
 
-  let w = ceil4(Math.max(148, maxTitleW + 36 + endPad, maxSubW + 32, headerW + endPad));
+  const minNodeW = density === "compact" ? 128 : density === "spacious" ? 164 : 148;
+  const titlePadX = density === "compact" ? 26 : density === "spacious" ? 42 : 36;
+  const subPadX = density === "compact" ? 24 : density === "spacious" ? 38 : 32;
+  const basePadY = density === "compact" ? 18 : density === "spacious" ? 28 : 24;
+  const minNodeH = density === "compact" ? 48 : density === "spacious" ? 64 : 56;
+
+  const titleSideNeed = n.end ? Math.max(titlePadX + endPad, 58) : titlePadX + endPad;
+  let w = ceil4(Math.max(minNodeW, maxTitleW + titleSideNeed, maxSubW + subPadX, headerW + endPad));
   let h = ceil4(
-    24 +
+    basePadY +
       titleLines.length * 17 +
       (subLines.length ? subLines.length * 14 + (hasPhasePill ? 10 : 4) : 0) +
       (hasHeaderStrip ? 20 : 0),
   );
-  h = Math.max(56, h);
+  h = Math.max(minNodeH, h);
 
   if (shape === "database") {
-    w = Math.max(w, 156);
-    h = ceil4(h + 16);
+    w = Math.max(w, density === "compact" ? 136 : 156);
+    h = ceil4(h + (density === "compact" ? 12 : 16));
   } else if (shape === "queue") {
-    w = ceil4(w + 22);
+    w = ceil4(w + (density === "compact" ? 18 : 22));
   } else if (shape === "diamond") {
-    w = ceil4(Math.max(w + 52, 184));
-    h = ceil4(Math.max(h + 26, 86));
+    w = ceil4(Math.max(w + (density === "compact" ? 42 : 52), density === "compact" ? 160 : 184));
+    h = ceil4(Math.max(h + (density === "compact" ? 20 : 26), density === "compact" ? 76 : 86));
   } else if (shape === "hexagon") {
-    w = ceil4(w + 28);
+    w = ceil4(w + (density === "compact" ? 22 : 28));
   } else if (shape === "subroutine") {
-    w = ceil4(w + 24);
+    w = ceil4(w + (density === "compact" ? 20 : 24));
   } else if (shape === "circle") {
-    w = ceil4(w + 16);
+    w = ceil4(w + (density === "compact" ? 12 : 16));
   } else if (shape === "person") {
     h = ceil4(h + 6);
   }
 
   if (dir === "LR") {
-    const portGap = portsLeftRight >= 2 ? 24 : 14;
+    const portGap = portsLeftRight >= 2 ? (density === "compact" ? 20 : 24) : 14;
     h = Math.max(h, ceil4(28 + Math.max(0, portsLeftRight - 1) * portGap));
   } else {
-    const portGap = portsTopBottom >= 2 ? 24 : 18;
+    const portGap = portsTopBottom >= 2 ? (density === "compact" ? 20 : 24) : 18;
     w = Math.max(w, ceil4(36 + Math.max(0, portsTopBottom - 1) * portGap));
   }
 
@@ -1132,8 +1145,9 @@ function buildSectionSvg(
   section: EditorialSection,
   sectionIndex: number,
   slugPrefix: string,
-  options?: { theme?: "auto" | "light" | "dark"; profile?: ThemeProfile },
+  options?: { theme?: "auto" | "light" | "dark"; profile?: ThemeProfile; density?: LayoutDensity },
 ): { svg: string; width: number; height: number } {
+  const density: LayoutDensity = options?.density ?? "balanced";
   const dir = section.direction;
   const mergedEdges = mergeParallelEdges(section.edges);
   const ranks = assignRanks(section.nodes, mergedEdges, dir);
@@ -1180,7 +1194,7 @@ function buildSectionSvg(
     const isHealthyPhase =
       Boolean(n.phaseColor) &&
       (n.tone === undefined || n.tone === "default" || n.tone === "muted");
-    const sized = nodeSize(n, dir, lrMax, tbMax, isHealthyPhase);
+    const sized = nodeSize(n, dir, lrMax, tbMax, isHealthyPhase, density);
     nodeMap.set(n.id, {
       ...n,
       titleLines: sized.titleLines,
@@ -1474,19 +1488,85 @@ function buildSectionSvg(
 
   const hasZones = [...nodeMap.values()].some((n) => n.zone);
   const useBandZones = hasZones && (distinctZonedPaths.size >= 2 || maxZoneDepth >= 2);
-  const zoneWallPad = useBandZones ? Math.min(48, maxZoneDepth * 16) : 0;
+  const zonePadX = density === "compact" ? 12 : density === "spacious" ? 22 : 18;
+  const zonePadTop = density === "compact" ? 28 : density === "spacious" ? 40 : 34;
+  const zonePadBottom = density === "compact" ? 12 : density === "spacious" ? 22 : 18;
+  const zoneWallGap = density === "compact" ? 10 : density === "spacious" ? 24 : 16;
 
-  // Compute node spacing and gutter sizes
+  // Compute exact rank span of every zone prefix for per-gutter wall sizing & 2D interval packing
+  const prefixRankSpan = new Map<string, { minR: number; maxR: number; parts: string[] }>();
+  if (useBandZones) {
+    for (const n of nodeMap.values()) {
+      const parts = zonePartsOf(n.zone);
+      for (let d = 1; d <= parts.length; d++) {
+        const pk = parts.slice(0, d).join(" / ");
+        const cur = prefixRankSpan.get(pk);
+        if (!cur) {
+          prefixRankSpan.set(pk, { minR: n.rank, maxR: n.rank, parts: parts.slice(0, d) });
+        } else {
+          cur.minR = Math.min(cur.minR, n.rank);
+          cur.maxR = Math.max(cur.maxR, n.rank);
+        }
+      }
+    }
+  }
+
+  const closingChainAt = (r: number): number => {
+    if (!useBandZones || r < 0 || r > maxRank) return 0;
+    let best = 0;
+    for (const [, span] of prefixRankSpan) {
+      if (span.maxR !== r) continue;
+      let chain = 0;
+      for (let d = span.parts.length; d >= 1; d--) {
+        const anc = prefixRankSpan.get(span.parts.slice(0, d).join(" / "));
+        if (anc && anc.maxR === r) chain++;
+        else break;
+      }
+      if (chain > best) best = chain;
+    }
+    return best;
+  };
+
+  const openingChainAt = (r: number): number => {
+    if (!useBandZones || r < 0 || r > maxRank) return 0;
+    let best = 0;
+    for (const [, span] of prefixRankSpan) {
+      if (span.minR !== r) continue;
+      let chain = 0;
+      for (let d = span.parts.length; d >= 1; d--) {
+        const anc = prefixRankSpan.get(span.parts.slice(0, d).join(" / "));
+        if (anc && anc.minR === r) chain++;
+        else break;
+      }
+      if (chain > best) best = chain;
+    }
+    return best;
+  };
+
+  // Compute node spacing and per-gutter sizes (walls added only where frames actually open or close)
+  const minGutterLR = density === "compact" ? 88 : density === "spacious" ? 152 : 128;
+  const minGutterTD = density === "compact" ? 68 : density === "spacious" ? 104 : 88;
+  const labelNeedPad = density === "compact" ? 36 : density === "spacious" ? 68 : 56;
+  const laneStep = density === "compact" ? 13 : density === "spacious" ? 18 : 16;
+  const laneBase = density === "compact" ? 44 : density === "spacious" ? 76 : 64;
+  const laneBaseTD = density === "compact" ? 44 : density === "spacious" ? 72 : 60;
+
   const gutterSize = (r: number) => {
     const lanes = gutterLanes.get(r) ?? 0;
     const labelNeed = gutterMaxLabel.get(r) ?? 0;
+    const closing = closingChainAt(r);
+    const opening = openingChainAt(r + 1);
+    const wallNeed =
+      dir === "LR"
+        ? closing * zonePadX + opening * zonePadX + (closing > 0 || opening > 0 ? zoneWallGap : 0)
+        : closing * zonePadBottom + opening * zonePadTop + (closing > 0 || opening > 0 ? zoneWallGap : 0);
     if (r < 0 || r >= maxRank) {
-      return Math.max(lanes > 0 ? Math.max(52, ceil4(lanes * 14 + 28)) : 28, zoneWallPad > 0 ? zoneWallPad + 16 : 0);
+      return Math.max(lanes > 0 ? Math.max(48, ceil4(lanes * 14 + 24)) : 24, wallNeed > 0 ? wallNeed + 8 : 0);
     }
     if (dir === "LR") {
-      return Math.max(128, ceil4(Math.max(labelNeed + 56, lanes * 16 + 64)) + zoneWallPad);
+      return Math.max(minGutterLR, ceil4(Math.max(labelNeed + labelNeedPad, lanes * laneStep + laneBase)) + wallNeed);
     }
-    return Math.max(88, ceil4(lanes * 16 + 60) + zoneWallPad);
+    return Math.max(minGutterTD, ceil4(lanes * laneStep + laneBaseTD) + wallNeed);
   };
 
   // Check if adjacent nodes in same rank share a direct edge (needs extra breathing room for pill)
@@ -1513,7 +1593,7 @@ function buildSectionSvg(
       if (n.w < minW) n.w = minW;
     }
   }
-  const busSpacing = 26;
+  const busSpacing = density === "compact" ? 20 : density === "spacious" ? 30 : 26;
   const topBusBand =
     dir === "LR" ? Math.max(selfLoopCount ? 64 : 0, busMaxTracks.top * busSpacing + (busMaxTracks.top ? 14 : 0)) : selfLoopCount ? 64 : 0;
   const bottomBusBand = dir === "LR" ? busMaxTracks.bottom * busSpacing + (busMaxTracks.bottom ? 14 : 0) : 0;
@@ -1521,185 +1601,286 @@ function buildSectionSvg(
   const rightBusBand = dir === "TD" ? busMaxTracks.right * busSpacing + (busMaxTracks.right ? 16 : 0) : 0;
 
   const startCount = [...nodeMap.values()].filter((n) => n.start).length;
-  const marginX = 36;
-  const marginTop = 32;
+  const marginX = density === "compact" ? 24 : density === "spacious" ? 44 : 36;
+  const marginTop = density === "compact" ? 22 : density === "spacious" ? 40 : 32;
 
   const contentLeft =
     marginX +
     leftBusBand +
     (dir === "LR" && startCount ? 36 : 0) +
-    (dir === "LR" ? Math.max(0, gutterSize(-1) - 28) : 0) +
-    (hasZones ? Math.max(16, maxZoneDepth * 16) : 0);
+    (dir === "LR" ? Math.max(0, gutterSize(-1) - 24) : 0) +
+    (hasZones ? Math.max(zonePadX, maxZoneDepth * zonePadX) : 0);
   const contentTop =
-    marginTop + topBusBand + (dir === "TD" && startCount ? 28 : 0) + (hasZones ? Math.max(28, maxZoneDepth * 32) : 0);
+    marginTop + topBusBand + (dir === "TD" && startCount ? 28 : 0) + (hasZones ? Math.max(24, maxZoneDepth * zonePadTop) : 0);
+
+  const lrSameEdgeGap = density === "compact" ? 52 : density === "spacious" ? 76 : 68;
+  const lrNodeGap = density === "compact" ? 26 : density === "spacious" ? 50 : 40;
+  const lrZonedSameEdgeGap = density === "compact" ? 48 : density === "spacious" ? 68 : 58;
+  const lrZonedNodeGap = density === "compact" ? 20 : density === "spacious" ? 40 : 32;
+  const lrZoneSep = density === "compact" ? 18 : density === "spacious" ? 34 : 28;
+  const tdSameEdgeGap = density === "compact" ? 104 : density === "spacious" ? 156 : 140;
+  const tdNodeGap = density === "compact" ? 26 : density === "spacious" ? 50 : 40;
+  const tdZonedSameEdgeGap = density === "compact" ? 96 : density === "spacious" ? 136 : 120;
+  const tdZonedNodeGap = density === "compact" ? 22 : density === "spacious" ? 44 : 34;
+  const tdZoneSep = density === "compact" ? 20 : density === "spacious" ? 40 : 32;
+  const trackGapLR = density === "compact" ? 12 : density === "spacious" ? 24 : 16;
+  const trackGapTD = density === "compact" ? 14 : density === "spacious" ? 26 : 18;
 
   if (useBandZones) {
-    const zonedLeaves = [...distinctZonedPaths].sort(
-      (a, b) => (zoneOrder.get(a) ?? 0) - (zoneOrder.get(b) ?? 0),
-    );
-    const commonPrefixLen = (a: string[], b: string[]) => {
-      let i = 0;
-      while (i < a.length && i < b.length && a[i] === b[i]) i++;
-      return i;
+    const isRankInsideZones = (r: number) =>
+      [...prefixRankSpan.values()].some((sp) => sp.minR <= r && r <= sp.maxR);
+
+    const memberSpanLR = (members: LayoutNode[], sameGap: number, normalGap: number) => {
+      let sum = 0;
+      for (let i = 0; i < members.length; i++) {
+        const selfGap = selfLoopNodesSet.has(members[i].id) ? 64 : 0;
+        if (i > 0) sum += Math.max(hasDirectSameAdj(members[i - 1], members[i]) ? sameGap : normalGap, selfGap);
+        else if (selfGap) sum += 56;
+        sum += members[i].h;
+      }
+      return sum;
     };
-    const zonedNodesAll = [...nodeMap.values()].filter((n) => Boolean(n.zone));
-    const zonedMinRank = zonedNodesAll.length ? Math.min(...zonedNodesAll.map((n) => n.rank)) : 0;
-    const zonedMaxRank = zonedNodesAll.length ? Math.max(...zonedNodesAll.map((n) => n.rank)) : -1;
-    const isRankInsideZones = (r: number) => r >= zonedMinRank && r <= zonedMaxRank;
+
+    const placeMembersLR = (members: LayoutNode[], rankX: number, rankW: number, topY: number, sameGap: number, normalGap: number) => {
+      let y = topY;
+      for (let i = 0; i < members.length; i++) {
+        const selfGap = selfLoopNodesSet.has(members[i].id) ? 64 : 0;
+        if (i > 0) y += Math.max(hasDirectSameAdj(members[i - 1], members[i]) ? sameGap : normalGap, selfGap);
+        else if (selfGap) y += 56;
+        const n = members[i];
+        n.x = rankX + ceil4((rankW - n.w) / 2);
+        n.y = y;
+        n.cx = n.x + round4(n.w / 2);
+        n.cy = n.y + round4(n.h / 2);
+        y += n.h;
+      }
+    };
+
+    const memberSpanTD = (members: LayoutNode[], sameGap: number, normalGap: number) => {
+      let sum = 0;
+      for (let i = 0; i < members.length; i++) {
+        if (i > 0) sum += hasDirectSameAdj(members[i - 1], members[i]) ? sameGap : normalGap;
+        sum += members[i].w;
+      }
+      return sum;
+    };
+
+    const placeMembersTD = (members: LayoutNode[], rankY: number, rankH: number, leftX: number, sameGap: number, normalGap: number) => {
+      let x = leftX;
+      for (let i = 0; i < members.length; i++) {
+        if (i > 0) x += hasDirectSameAdj(members[i - 1], members[i]) ? sameGap : normalGap;
+        const n = members[i];
+        n.x = x;
+        n.y = rankY + ceil4((rankH - n.h) / 2);
+        n.cx = n.x + round4(n.w / 2);
+        n.cy = n.y + round4(n.h / 2);
+        x += n.w;
+      }
+    };
+
+    type ZonePackTrack = { lastMaxR: number; items: ZonePackItem[]; size: number };
+    type ZonePackItem =
+      | {
+          kind: "zone";
+          fullPath: string;
+          minR: number;
+          maxR: number;
+          orderKey: number;
+          tracks: ZonePackTrack[];
+          leafMembersByRank?: Map<number, LayoutNode[]>;
+          leafSpan?: number;
+          outerSize: number;
+          trackPos: number;
+          trackSize: number;
+        }
+      | {
+          kind: "direct";
+          rank: number;
+          members: LayoutNode[];
+          minR: number;
+          maxR: number;
+          orderKey: number;
+          outerSize: number;
+          trackPos: number;
+          trackSize: number;
+        };
+
+    const packIntoTracks = (items: ZonePackItem[], gap: number): { tracks: ZonePackTrack[]; innerSize: number } => {
+      const sorted = [...items].sort((a, b) => a.minR - b.minR || a.maxR - b.maxR || a.orderKey - b.orderKey);
+      const tracks: ZonePackTrack[] = [];
+      for (const it of sorted) {
+        let chosen = tracks.find((t) => it.minR > t.lastMaxR);
+        if (!chosen) {
+          chosen = { lastMaxR: -1, items: [], size: 0 };
+          tracks.push(chosen);
+        }
+        chosen.items.push(it);
+        chosen.lastMaxR = Math.max(chosen.lastMaxR, it.maxR);
+        chosen.size = Math.max(chosen.size, it.outerSize);
+      }
+      const innerSize = tracks.reduce((s, t) => s + t.size, 0) + Math.max(0, tracks.length - 1) * gap;
+      return { tracks, innerSize };
+    };
+
+    const axisAxisDir = dir === "LR";
+    const trackGap = axisAxisDir ? trackGapLR : trackGapTD;
+    const padStart = axisAxisDir ? zonePadTop : zonePadX;
+    const padEnd = axisAxisDir ? zonePadBottom : zonePadX;
+
+    const buildZonePackNode = (pk: string): ZonePackItem => {
+      const depth = zonePartsOf(pk).length;
+      const childPrefixes = [...prefixRankSpan.entries()]
+        .filter(([, sp]) => sp.parts.length === depth + 1 && sp.parts.slice(0, depth).join(" / ") === pk)
+        .map(([ck]) => ck);
+      const span = prefixRankSpan.get(pk)!;
+
+      if (!childPrefixes.length) {
+        const leafMembersByRank = new Map<number, LayoutNode[]>();
+        let leafSpan = axisAxisDir ? 48 : 132;
+        for (let r = span.minR; r <= span.maxR; r++) {
+          const members = byRank[r].filter((n) => n.zone === pk);
+          if (!members.length) continue;
+          leafMembersByRank.set(r, members);
+          const s = axisAxisDir
+            ? memberSpanLR(members, lrZonedSameEdgeGap, lrZonedNodeGap)
+            : memberSpanTD(members, tdZonedSameEdgeGap, tdZonedNodeGap);
+          leafSpan = Math.max(leafSpan, s);
+        }
+        return {
+          kind: "zone",
+          fullPath: pk,
+          minR: span.minR,
+          maxR: span.maxR,
+          orderKey: zoneOrder.get(pk) ?? 0,
+          tracks: [],
+          leafMembersByRank,
+          leafSpan,
+          outerSize: padStart + leafSpan + padEnd,
+          trackPos: 0,
+          trackSize: 0,
+        };
+      }
+
+      const subItems: ZonePackItem[] = childPrefixes.map((ck) => buildZonePackNode(ck));
+      for (let r = span.minR; r <= span.maxR; r++) {
+        const directMembers = byRank[r].filter((n) => n.zone === pk);
+        if (!directMembers.length) continue;
+        const ds = axisAxisDir
+          ? memberSpanLR(directMembers, lrZonedSameEdgeGap, lrZonedNodeGap)
+          : memberSpanTD(directMembers, tdZonedSameEdgeGap, tdZonedNodeGap);
+        subItems.push({
+          kind: "direct",
+          rank: r,
+          members: directMembers,
+          minR: r,
+          maxR: r,
+          orderKey: zoneOrder.get(pk) ?? 0,
+          outerSize: ds,
+          trackPos: 0,
+          trackSize: 0,
+        });
+      }
+      const { tracks, innerSize } = packIntoTracks(subItems, trackGap);
+      return {
+        kind: "zone",
+        fullPath: pk,
+        minR: span.minR,
+        maxR: span.maxR,
+        orderKey: zoneOrder.get(pk) ?? 0,
+        tracks,
+        outerSize: padStart + Math.max(axisAxisDir ? 48 : 132, innerSize) + padEnd,
+        trackPos: 0,
+        trackSize: 0,
+      };
+    };
+
+    const topPrefixes = [...prefixRankSpan.entries()]
+      .filter(([, sp]) => sp.parts.length === 1)
+      .map(([pk]) => pk);
+    const rootPack = packIntoTracks(
+      topPrefixes.map((pk) => buildZonePackNode(pk)),
+      trackGap,
+    );
+
+    const leafBands = new Map<string, { start: number; size: number }>();
+    const directPlacements: Array<{ rank: number; members: LayoutNode[]; start: number; size: number }> = [];
+
+    const assignPackCoords = (tracks: ZonePackTrack[], origin: number) => {
+      let cur = origin;
+      for (const tr of tracks) {
+        for (const it of tr.items) {
+          const itemStart = cur + ceil4((tr.size - it.outerSize) / 2);
+          it.trackPos = itemStart;
+          it.trackSize = it.outerSize;
+          if (it.kind === "direct") {
+            directPlacements.push({ rank: it.rank, members: it.members, start: itemStart, size: it.outerSize });
+          } else if (it.leafMembersByRank) {
+            leafBands.set(it.fullPath, { start: itemStart + padStart, size: it.leafSpan ?? it.outerSize - padStart - padEnd });
+          } else {
+            assignPackCoords(it.tracks, itemStart + padStart);
+          }
+        }
+        cur += tr.size + trackGap;
+      }
+    };
 
     if (dir === "LR") {
-      const rankMaxW: number[] = byRank.map((list) => Math.max(148, ...list.map((n) => n.w)));
-      const bandMap = new Map<string, { start: number; size: number }>();
-      let cursor = contentTop;
-      let prevParts: string[] = [];
-
-      const memberSpanLR = (members: LayoutNode[]) => {
-        let sum = 0;
-        for (let i = 0; i < members.length; i++) {
-          const selfGap = selfLoopNodesSet.has(members[i].id) ? 64 : 0;
-          if (i > 0) sum += Math.max(hasDirectSameAdj(members[i - 1], members[i]) ? 58 : 32, selfGap);
-          else if (selfGap) sum += 56;
-          sum += members[i].h;
-        }
-        return sum;
-      };
-
-      for (const zk of zonedLeaves) {
-        let bandH = 64;
-        for (const list of byRank) {
-          const members = list.filter((n) => n.zone === zk);
-          if (!members.length) continue;
-          bandH = Math.max(bandH, memberSpanLR(members));
-        }
-        const parts = zonePartsOf(zk);
-        if (prevParts.length) {
-          const lcp = commonPrefixLen(prevParts, parts);
-          const closing = prevParts.length - lcp;
-          const opening = parts.length - lcp;
-          cursor += closing * 20 + 26 + opening * 38;
-        }
-        bandMap.set(zk, { start: cursor, size: bandH });
-        cursor += bandH;
-        prevParts = parts;
-      }
-      const zonedBottom = cursor + prevParts.length * 20;
+      assignPackCoords(rootPack.tracks, contentTop);
+      const zonedBottom = contentTop + rootPack.innerSize;
+      const rankMaxW: number[] = byRank.map((list) => Math.max(density === "compact" ? 128 : 148, ...list.map((n) => n.w)));
 
       let x = contentLeft;
       for (let r = 0; r <= maxRank; r++) {
         const list = byRank[r];
         const rankHasZoned = isRankInsideZones(r);
-        for (const zk of zonedLeaves) {
+        for (const [zk, band] of leafBands) {
           const members = list.filter((n) => n.zone === zk);
           if (!members.length) continue;
-          const band = bandMap.get(zk)!;
-          const totalH = memberSpanLR(members);
-          let y = ceil4(band.start + Math.max(0, (band.size - totalH) / 2));
-          for (let i = 0; i < members.length; i++) {
-            const selfGap = selfLoopNodesSet.has(members[i].id) ? 64 : 0;
-            if (i > 0) y += Math.max(hasDirectSameAdj(members[i - 1], members[i]) ? 58 : 32, selfGap);
-            else if (selfGap) y += 56;
-            const n = members[i];
-            n.x = x + ceil4((rankMaxW[r] - n.w) / 2);
-            n.y = y;
-            n.cx = n.x + round4(n.w / 2);
-            n.cy = n.y + round4(n.h / 2);
-            y += n.h;
-          }
+          const totalH = memberSpanLR(members, lrZonedSameEdgeGap, lrZonedNodeGap);
+          const y0 = ceil4(band.start + Math.max(0, (band.size - totalH) / 2));
+          placeMembersLR(members, x, rankMaxW[r], y0, lrZonedSameEdgeGap, lrZonedNodeGap);
+        }
+        for (const dp of directPlacements) {
+          if (dp.rank !== r) continue;
+          placeMembersLR(dp.members, x, rankMaxW[r], dp.start, lrZonedSameEdgeGap, lrZonedNodeGap);
         }
         const unzoned = list.filter((n) => !n.zone);
         if (unzoned.length) {
-          const totalH = memberSpanLR(unzoned);
-          let y = rankHasZoned
-            ? ceil4(zonedBottom + 48)
+          const totalH = memberSpanLR(unzoned, lrSameEdgeGap, lrNodeGap);
+          const y0 = rankHasZoned
+            ? ceil4(zonedBottom + (density === "compact" ? 32 : 48))
             : ceil4(contentTop + Math.max(0, (zonedBottom - contentTop - totalH) / 2));
-          for (let i = 0; i < unzoned.length; i++) {
-            const selfGap = selfLoopNodesSet.has(unzoned[i].id) ? 64 : 0;
-            if (i > 0) y += Math.max(hasDirectSameAdj(unzoned[i - 1], unzoned[i]) ? 68 : 40, selfGap);
-            else if (selfGap) y += 56;
-            const n = unzoned[i];
-            n.x = x + ceil4((rankMaxW[r] - n.w) / 2);
-            n.y = y;
-            n.cx = n.x + round4(n.w / 2);
-            n.cy = n.y + round4(n.h / 2);
-            y += n.h;
-          }
+          placeMembersLR(unzoned, x, rankMaxW[r], y0, lrSameEdgeGap, lrNodeGap);
         }
         x += rankMaxW[r] + gutterSize(r);
       }
     } else {
-      const rankMaxH: number[] = byRank.map((list) => Math.max(56, ...list.map((n) => n.h)));
-      const bandMap = new Map<string, { start: number; size: number }>();
-      let cursor = contentLeft;
-      let prevParts: string[] = [];
-
-      for (const zk of zonedLeaves) {
-        let bandW = 148;
-        for (const list of byRank) {
-          const members = list.filter((n) => n.zone === zk);
-          if (!members.length) continue;
-          let sum = 0;
-          for (let i = 0; i < members.length; i++) {
-            if (i > 0) sum += hasDirectSameAdj(members[i - 1], members[i]) ? 120 : 34;
-            sum += members[i].w;
-          }
-          bandW = Math.max(bandW, sum);
-        }
-        const parts = zonePartsOf(zk);
-        if (prevParts.length) {
-          const lcp = commonPrefixLen(prevParts, parts);
-          const closing = prevParts.length - lcp;
-          const opening = parts.length - lcp;
-          cursor += closing * 20 + 28 + opening * 24;
-        }
-        bandMap.set(zk, { start: cursor, size: bandW });
-        cursor += bandW;
-        prevParts = parts;
-      }
-      const zonedRight = cursor + prevParts.length * 20;
+      assignPackCoords(rootPack.tracks, contentLeft);
+      const zonedRight = contentLeft + rootPack.innerSize;
+      const rankMaxH: number[] = byRank.map((list) => Math.max(density === "compact" ? 48 : 56, ...list.map((n) => n.h)));
 
       let y = contentTop;
       for (let r = 0; r <= maxRank; r++) {
         const list = byRank[r];
         const rankHasZoned = isRankInsideZones(r);
-        for (const zk of zonedLeaves) {
+        for (const [zk, band] of leafBands) {
           const members = list.filter((n) => n.zone === zk);
           if (!members.length) continue;
-          const band = bandMap.get(zk)!;
-          let totalW = 0;
-          for (let i = 0; i < members.length; i++) {
-            if (i > 0) totalW += hasDirectSameAdj(members[i - 1], members[i]) ? 120 : 34;
-            totalW += members[i].w;
-          }
-          let x = ceil4(band.start + Math.max(0, (band.size - totalW) / 2));
-          for (let i = 0; i < members.length; i++) {
-            if (i > 0) x += hasDirectSameAdj(members[i - 1], members[i]) ? 120 : 34;
-            const n = members[i];
-            n.x = x;
-            n.y = y + ceil4((rankMaxH[r] - n.h) / 2);
-            n.cx = n.x + round4(n.w / 2);
-            n.cy = n.y + round4(n.h / 2);
-            x += n.w;
-          }
+          const totalW = memberSpanTD(members, tdZonedSameEdgeGap, tdZonedNodeGap);
+          const x0 = ceil4(band.start + Math.max(0, (band.size - totalW) / 2));
+          placeMembersTD(members, y, rankMaxH[r], x0, tdZonedSameEdgeGap, tdZonedNodeGap);
+        }
+        for (const dp of directPlacements) {
+          if (dp.rank !== r) continue;
+          placeMembersTD(dp.members, y, rankMaxH[r], dp.start, tdZonedSameEdgeGap, tdZonedNodeGap);
         }
         const unzoned = list.filter((n) => !n.zone);
         if (unzoned.length) {
-          let totalW = 0;
-          for (let i = 0; i < unzoned.length; i++) {
-            if (i > 0) totalW += hasDirectSameAdj(unzoned[i - 1], unzoned[i]) ? 140 : 40;
-            totalW += unzoned[i].w;
-          }
-          let x = rankHasZoned
-            ? ceil4(zonedRight + 40)
+          const totalW = memberSpanTD(unzoned, tdSameEdgeGap, tdNodeGap);
+          const x0 = rankHasZoned
+            ? ceil4(zonedRight + (density === "compact" ? 28 : 40))
             : ceil4(contentLeft + Math.max(0, (zonedRight - contentLeft - totalW) / 2));
-          for (let i = 0; i < unzoned.length; i++) {
-            if (i > 0) x += hasDirectSameAdj(unzoned[i - 1], unzoned[i]) ? 140 : 40;
-            const n = unzoned[i];
-            n.x = x;
-            n.y = y + ceil4((rankMaxH[r] - n.h) / 2);
-            n.cx = n.x + round4(n.w / 2);
-            n.cy = n.y + round4(n.h / 2);
-            x += n.w;
-          }
+          placeMembersTD(unzoned, y, rankMaxH[r], x0, tdSameEdgeGap, tdNodeGap);
         }
         y += rankMaxH[r] + gutterSize(r);
       }
@@ -1720,14 +1901,14 @@ function buildSectionSvg(
     }
 
     let x = contentLeft;
-    const rankMaxW: number[] = byRank.map((list) => Math.max(148, ...list.map((n) => n.w)));
+    const rankMaxW: number[] = byRank.map((list) => Math.max(density === "compact" ? 128 : 148, ...list.map((n) => n.w)));
     const rankHeights: number[] = byRank.map((list) => {
       let total = 0;
       for (let i = 0; i < list.length; i++) {
         if (i > 0) {
           const sameEdge = hasDirectSameAdj(list[i - 1], list[i]);
-          const extraZone = list[i].zone !== list[i - 1].zone ? 28 : 0;
-          total += (sameEdge ? 68 : 40) + extraZone;
+          const extraZone = list[i].zone !== list[i - 1].zone ? lrZoneSep : 0;
+          total += (sameEdge ? lrSameEdgeGap : lrNodeGap) + extraZone;
         }
         total += list[i].h;
       }
@@ -1741,8 +1922,8 @@ function buildSectionSvg(
       for (let i = 0; i < list.length; i++) {
         if (i > 0) {
           const sameEdge = hasDirectSameAdj(list[i - 1], list[i]);
-          const extraZone = list[i].zone !== list[i - 1].zone ? 28 : 0;
-          y += (sameEdge ? 68 : 40) + extraZone;
+          const extraZone = list[i].zone !== list[i - 1].zone ? lrZoneSep : 0;
+          y += (sameEdge ? lrSameEdgeGap : lrNodeGap) + extraZone;
         }
         const n = list[i];
         n.x = x + ceil4((rankMaxW[r] - n.w) / 2);
@@ -1782,14 +1963,14 @@ function buildSectionSvg(
     }
   } else {
     let y = contentTop;
-    const rankMaxH: number[] = byRank.map((list) => Math.max(56, ...list.map((n) => n.h)));
+    const rankMaxH: number[] = byRank.map((list) => Math.max(density === "compact" ? 48 : 56, ...list.map((n) => n.h)));
     const rankWidths: number[] = byRank.map((list) => {
       let total = 0;
       for (let i = 0; i < list.length; i++) {
         if (i > 0) {
           const sameEdge = hasDirectSameAdj(list[i - 1], list[i]);
-          const extraZone = list[i].zone !== list[i - 1].zone ? 32 : 0;
-          total += (sameEdge ? 140 : 40) + extraZone;
+          const extraZone = list[i].zone !== list[i - 1].zone ? tdZoneSep : 0;
+          total += (sameEdge ? tdSameEdgeGap : tdNodeGap) + extraZone;
         }
         total += list[i].w;
       }
@@ -1803,8 +1984,8 @@ function buildSectionSvg(
       for (let i = 0; i < list.length; i++) {
         if (i > 0) {
           const sameEdge = hasDirectSameAdj(list[i - 1], list[i]);
-          const extraZone = list[i].zone !== list[i - 1].zone ? 32 : 0;
-          x += (sameEdge ? 140 : 40) + extraZone;
+          const extraZone = list[i].zone !== list[i - 1].zone ? tdZoneSep : 0;
+          x += (sameEdge ? tdSameEdgeGap : tdNodeGap) + extraZone;
         }
         const n = list[i];
         n.x = x;
@@ -1839,10 +2020,10 @@ function buildSectionSvg(
       const childFrames = zoneFrames.filter(
         (zf) => zf.depth === parts.length && isUnderPrefix(zf.fullPath, pk),
       );
-      const minX = Math.min(...members.map((m) => m.x), ...childFrames.map((cf) => cf.rect.x)) - 18;
-      const minY = Math.min(...members.map((m) => m.y), ...childFrames.map((cf) => cf.rect.y)) - 34;
-      const maxX = Math.max(...members.map((m) => m.x + m.w), ...childFrames.map((cf) => cf.rect.x + cf.rect.w)) + 18;
-      const maxY = Math.max(...members.map((m) => m.y + m.h), ...childFrames.map((cf) => cf.rect.y + cf.rect.h)) + 18;
+      const minX = Math.min(...members.map((m) => m.x), ...childFrames.map((cf) => cf.rect.x)) - zonePadX;
+      const minY = Math.min(...members.map((m) => m.y), ...childFrames.map((cf) => cf.rect.y)) - zonePadTop;
+      const maxX = Math.max(...members.map((m) => m.x + m.w), ...childFrames.map((cf) => cf.rect.x + cf.rect.w)) + zonePadX;
+      const maxY = Math.max(...members.map((m) => m.y + m.h), ...childFrames.map((cf) => cf.rect.y + cf.rect.h)) + zonePadBottom;
       const rect: Rect = { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
 
       const enclosesForeign = [...nodeMap.values()].some(
@@ -2627,8 +2808,8 @@ function buildSectionSvg(
   const maxAllX = Math.max(...allXs);
   const maxAllY = Math.max(...allYs);
 
-  const shiftX = ceil4(36 - minAllX);
-  const shiftY = ceil4(32 - minAllY);
+  const shiftX = ceil4(marginX - minAllX);
+  const shiftY = ceil4(marginTop - minAllY);
 
   for (const n of allNodes) {
     n.x += shiftX;
@@ -2653,9 +2834,9 @@ function buildSectionSvg(
     }
   }
 
-  const contentRight = ceil4(maxAllX + shiftX + 36);
-  const contentBottom = ceil4(maxAllY + shiftY + 28);
-  const svgW = Math.max(760, contentRight);
+  const contentRight = ceil4(maxAllX + shiftX + marginX);
+  const contentBottom = ceil4(maxAllY + shiftY + (density === "compact" ? 20 : density === "spacious" ? 36 : 28));
+  const svgW = Math.max(density === "compact" ? 560 : 760, contentRight);
 
   // Wrap legend items across rows if needed so NO legend item is ever dropped
   const legendPadX = 28;
@@ -3109,8 +3290,8 @@ export function renderEditorialSvg(
   slugPrefix = "statechart",
   options?: RenderOptions,
 ): { svg: string; width: number; height: number } {
-  const resolvedProfile = resolveThemeProfile(options?.profile);
-  const resolvedOpts = { theme: options?.theme, profile: resolvedProfile };
+  const { theme, profile: resolvedProfile, density } = resolveRenderOptions(options);
+  const resolvedOpts = { theme, profile: resolvedProfile, density };
   const built = sections.map((sec, idx) => ({
     sec,
     ...buildSectionSvg(sec, idx, slugPrefix, resolvedOpts),
@@ -3177,8 +3358,7 @@ export type HtmlShellPage = {
 };
 
 export function renderHtmlShell(page: HtmlShellPage, options?: RenderOptions): string {
-  const resolvedProfile = resolveThemeProfile(options?.profile);
-  const themeMode = options?.theme ?? "auto";
+  const { theme: themeMode, profile: resolvedProfile } = resolveRenderOptions(options);
   const htmlThemeAttr = themeMode === "light" || themeMode === "dark" ? ` data-theme="${themeMode}"` : "";
   const themeLabel = `Theme: ${themeMode[0].toUpperCase()}${themeMode.slice(1)}`;
   const profileHtmlCss = themeProfileHtmlCss(resolvedProfile);
@@ -3953,9 +4133,8 @@ export function renderHtmlShell(page: HtmlShellPage, options?: RenderOptions): s
 }
 
 export function renderEditorialHtml(page: EditorialPage, options?: RenderOptions): string {
-  const resolvedProfile = resolveThemeProfile(options?.profile);
-  const themeMode = options?.theme ?? "auto";
-  const resolvedOpts = { theme: themeMode, profile: resolvedProfile };
+  const { theme: themeMode, profile: resolvedProfile, density } = resolveRenderOptions(options);
+  const resolvedOpts = { theme: themeMode, profile: resolvedProfile, density };
   const slug =
     page.title
       .toLowerCase()

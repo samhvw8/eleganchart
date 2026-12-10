@@ -15,7 +15,7 @@ import {
   svgThemeStyle,
   textWidth,
 } from "./editorial-svg.ts";
-import { type RenderOptions, resolveThemeProfile } from "./profiles.ts";
+import { type RenderOptions, resolveRenderOptions } from "./profiles.ts";
 
 export type ErField = {
   name: string;
@@ -141,11 +141,21 @@ export function renderErSvg(
   slugPrefix = "er",
   options?: RenderOptions,
 ): { svg: string; width: number; height: number } {
-  const profile = resolveThemeProfile(options?.profile);
+  const { theme, profile, density } = resolveRenderOptions(options);
   const entities = diagram.entities;
   if (!entities.length) {
     throw new Error("ER/Class diagram must define at least one entity.");
   }
+
+  const minCardW = density === "compact" ? 156 : density === "spacious" ? 196 : 176;
+  const fieldRowH = density === "compact" ? 18 : density === "spacious" ? 24 : 21;
+  const marginX = density === "compact" ? 32 : density === "spacious" ? 56 : 48;
+  const marginY = density === "compact" ? 28 : density === "spacious" ? 48 : 40;
+  const gapSameRank = density === "compact" ? 26 : density === "spacious" ? 52 : 40;
+  const minGutterLR = density === "compact" ? 126 : density === "spacious" ? 196 : 164;
+  const laneStep = density === "compact" ? 18 : density === "spacious" ? 26 : 22;
+  const busStep = density === "compact" ? 22 : density === "spacious" ? 34 : 28;
+  const outerClearance = density === "compact" ? 32 : 36;
 
   const dir = diagram.direction ?? "LR";
   const ranks = assignEntityRanks(entities, diagram.relations);
@@ -168,7 +178,7 @@ export function renderErSvg(
   for (const e of entities) {
     const titleW = textWidth(e.label, 12.5, false, 0);
     const subW = e.subtitle ? textWidth(e.subtitle, 9.5, false, 0) : 0;
-    let maxRowW = Math.max(titleW + 32, subW + 28, 176);
+    let maxRowW = Math.max(titleW + 32, subW + 28, minCardW);
     for (const f of e.fields) {
       const nameStr = f.visibility ? `${f.visibility} ${f.name}` : f.name;
       const nameW = textWidth(nameStr, 10.5, true, 0);
@@ -176,12 +186,12 @@ export function renderErSvg(
       const keyW = (f.keys ?? []).reduce((s, k) => s + Math.max(20, ceil4(textWidth(k, 7.5, true, 0.05) + 10)) + 4, 0);
       maxRowW = Math.max(maxRowW, nameW + typeW + keyW + 34);
     }
-    const headerH = e.subtitle ? 44 : 34;
-    const rowsH = e.fields.length ? e.fields.length * 21 + 10 : 12;
+    const headerH = e.subtitle ? (density === "compact" ? 40 : 44) : 34;
+    const rowsH = e.fields.length ? e.fields.length * fieldRowH + 10 : 12;
     const maxVPort = Math.max(portCounts.get(`${e.id}:L`) ?? 0, portCounts.get(`${e.id}:R`) ?? 0);
     const maxHPort = Math.max(portCounts.get(`${e.id}:T`) ?? 0, portCounts.get(`${e.id}:B`) ?? 0);
-    const w = ceil4(Math.max(maxRowW, maxHPort > 1 ? maxHPort * 36 + 24 : 0));
-    const h = ceil4(headerH + Math.max(rowsH, maxVPort > 1 ? maxVPort * 22 + 12 : 0));
+    const w = ceil4(Math.max(maxRowW, maxHPort > 1 ? maxHPort * 34 + 24 : 0));
+    const h = ceil4(headerH + Math.max(rowsH, maxVPort > 1 ? maxVPort * (density === "compact" ? 19 : 22) + 12 : 0));
     entityMap.set(e.id, {
       ...e,
       rank: ranks.get(e.id) ?? 0,
@@ -228,10 +238,6 @@ export function renderErSvg(
     }
   }
 
-  const marginX = 48;
-  const marginY = 40;
-  const gapSameRank = 40;
-
   // Estimate required lane counts split into ordered gutter zones: leftExit -> adj -> rightEnter
   const gutterZones = new Map<number, { exit: number; adj: number; enter: number }>();
   const gutterLabelMax = new Map<number, number>();
@@ -276,13 +282,13 @@ export function renderErSvg(
     const z = gutterZones.get(r) ?? { exit: 0, adj: 0, enter: 0 };
     const total = z.exit + z.adj + z.enter;
     const lblW = Math.min(200, gutterLabelMax.get(r) ?? 0);
-    const skipReserve = (z.exit + z.enter) * 26;
-    return ceil4(Math.max(164, total * 22 + 56, skipReserve + (z.adj ? lblW + 48 : 0)));
+    const skipReserve = (z.exit + z.enter) * (laneStep + 4);
+    return ceil4(Math.max(minGutterLR, total * laneStep + outerClearance + 20, skipReserve + (z.adj ? lblW + (density === "compact" ? 32 : 48) : 0)));
   };
   const gutterSizeTD = (r: number) => {
     const z = gutterZones.get(r) ?? { exit: 0, adj: 0, enter: 0 };
     const total = z.exit + z.adj + z.enter;
-    return ceil4(Math.max(112, total * 24 + 56));
+    return ceil4(Math.max(density === "compact" ? 88 : 112, total * (laneStep + 2) + 52));
   };
 
   if (dir === "LR") {
@@ -409,17 +415,17 @@ export function renderErSvg(
           : z.exit + z.adj + localIdx;
 
     if (dir === "LR") {
-      const leftBound = (colRight[gutterIdx] ?? 0) + 36;
+      const leftBound = (colRight[gutterIdx] ?? 0) + outerClearance;
       const rightBound =
-        gutterIdx + 1 <= maxRank ? (colLeft[gutterIdx + 1] ?? leftBound + 120) - 36 : leftBound + Math.max(80, total * 22);
+        gutterIdx + 1 <= maxRank ? (colLeft[gutterIdx + 1] ?? leftBound + 120) - outerClearance : leftBound + Math.max(80, total * laneStep);
       const span = Math.max(24, rightBound - leftBound);
-      const exitReserve = z.exit * 22;
-      const enterReserve = z.enter * 22;
+      const exitReserve = z.exit * laneStep;
+      const enterReserve = z.enter * laneStep;
       if (zoneKind === "exit") {
-        return round4(leftBound + localIdx * 20);
+        return round4(leftBound + localIdx * (laneStep - 2));
       }
       if (zoneKind === "enter") {
-        return round4(rightBound - (z.enter - 1 - localIdx) * 20);
+        return round4(rightBound - (z.enter - 1 - localIdx) * (laneStep - 2));
       }
       const adjLeft = leftBound + exitReserve + (z.exit ? 18 : 0);
       const adjRight = rightBound - enterReserve - (z.enter ? 18 : 0);
@@ -470,8 +476,8 @@ export function renderErSvg(
       if (Math.abs(v.rank - u.rank) >= 2) {
         const useTop = u.cy + v.cy <= 2 * midCanvasY;
         const yBus = useTop
-          ? boxMinY - (hasSelfLoop ? 64 : 32) - topBusIdx++ * 28
-          : boxMaxY + 34 + botBusIdx++ * 28;
+          ? boxMinY - (hasSelfLoop ? 64 : 32) - topBusIdx++ * busStep
+          : boxMaxY + 34 + botBusIdx++ * busStep;
         const gOut = allocGutterCoord(fwd ? u.rank : Math.max(0, u.rank - 1), fwd ? "exit" : "enter");
         const gIn = allocGutterCoord(fwd ? Math.max(0, v.rank - 1) : v.rank, fwd ? "enter" : "exit");
         pts = [p1, { x: gOut, y: p1.y }, { x: gOut, y: yBus }, { x: gIn, y: yBus }, { x: gIn, y: p2.y }, p2];
@@ -493,8 +499,8 @@ export function renderErSvg(
       if (Math.abs(v.rank - u.rank) >= 2) {
         const useRight = u.cx + v.cx >= 2 * midCanvasX;
         const xBus = useRight
-          ? boxMaxX + 36 + topBusIdx++ * 28
-          : boxMinX - 36 - botBusIdx++ * 28;
+          ? boxMaxX + 36 + topBusIdx++ * busStep
+          : boxMinX - 36 - botBusIdx++ * busStep;
         const gOut = allocGutterCoord(fwd ? u.rank : Math.max(0, u.rank - 1), fwd ? "exit" : "enter");
         const gIn = allocGutterCoord(fwd ? Math.max(0, v.rank - 1) : v.rank, fwd ? "enter" : "exit");
         pts = [p1, { x: p1.x, y: gOut }, { x: xBus, y: gOut }, { x: xBus, y: gIn }, { x: p2.x, y: gIn }, p2];
@@ -668,7 +674,7 @@ export function renderErSvg(
   const descId = `${slugPrefix}-0-desc`;
   const mPrefix = `${slugPrefix}-0-`;
   const themeAttr =
-    options?.theme === "light" || options?.theme === "dark" ? ` data-theme="${options.theme}"` : "";
+    theme === "light" || theme === "dark" ? ` data-theme="${theme}"` : "";
 
   const out: string[] = [
     `<?xml version="1.0" encoding="UTF-8"?>`,
@@ -769,7 +775,7 @@ export function renderErSvg(
           `  <text x="${cursorX}" y="${ry}" fill="var(--sc-soft)" font-size="10" font-family="${FONT_MONO}" text-anchor="end" dominant-baseline="central">${escXml(f.type)}</text>`,
         );
       }
-      ry += 21;
+      ry += fieldRowH;
     }
     out.push(`</g>`);
   }

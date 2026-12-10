@@ -5,26 +5,29 @@ Programmatic editorial SVG and interactive HTML diagram engine for **Mermaid**, 
 ## Highlights
 
 - **Four diagram families**:
-  1. **Layered Graphs & Statecharts**: `stateDiagram-v2`, `flowchart LR|TD`, JSON `section` / `page`.
+  1. **Layered Graphs, Statecharts & Multi-Level C4**: `stateDiagram-v2`, `flowchart LR|TD`, JSON `section` / `page`, 9 node shapes, and nested L1/L2/L3 boundary envelopes packed in 2D rank-interval tracks.
   2. **Sequence Diagrams**: `sequenceDiagram`, JSON `sequence` (actors, lifelines, sync/dashed/async arrows, `loop`/`alt`/`opt` blocks).
   3. **ER & UML Class Cards**: `erDiagram`, `classDiagram`, JSON `er` (`PK`/`FK` fields, methods, cardinality edges).
   4. **Timelines & Layer Stacks**: `timeline`, JSON `timeline` & `layers` (staggered milestone spine and stacked architectural bands).
+- **Space-efficient 2D layout & density modes**: Recursive hierarchical rank-interval track packing (`-31%` to `-52%` smaller C4 canvases), per-gutter frame wall sizing, and `--density compact|balanced|spacious` across all four engines.
+- **8 theme profiles & 9 one-flag presets**: Built-in `default`, `editorial-warm`, `blueprint`, `c4-classic`, `paper-mono`, `nord-frost`, `forest-sage`, and `midnight-neon` profiles plus one-flag presets (`c4`, `c4-dark`, `compact`, `report`, `slides`, `print`, `formal`, `executive`, `neon`) and custom JSON tokens.
 - **Readable orthographic routing**: Sugiyama cycle-breaking & crossing minimization, direct 2-bend outer-face bus arches, opposing-port straight alignment (`0`-bend arrows), subtle dashed back-edges, and collision-free edge labels.
-- **Pluggable light/dark themes**: Built-in `default`, `editorial-warm`, and `blueprint` profiles plus custom JSON token overrides (`--theme auto|light|dark`).
 - **Interactive HTML inspector**: Shared toolbar across all families to toggle theme, zoom/search, and download standalone `.svg`.
 - **First-class Formal Verification**: Run TLA+ model checking (`everystate`) and Lean 4 theorem auditing directly into the same themed SVG/HTML design system.
 
 ## Quick start
 
 ```bash
-# Mermaid diagrams (statechart, flowchart, sequence, er, class, timeline)
-eleganchart mermaid examples/checkout.mmd --theme light --out checkout.svg
-eleganchart mermaid examples/auth-sequence.mmd --profile editorial-warm --format html --out auth.html
+# Mermaid diagrams with one-flag presets & density control
+eleganchart presets
+eleganchart render examples/extreme/c4-fintech-mega.mmd --preset c4 --out c4-mega.svg
+eleganchart mermaid examples/checkout.mmd --preset neon --out checkout-neon.svg
+eleganchart mermaid examples/auth-sequence.mmd --profile editorial-warm --density compact --format html --out auth.html
 eleganchart mermaid examples/commerce-er.mmd --theme light --out commerce-er.svg
 eleganchart mermaid examples/release-timeline.mmd --format html --out timeline.html
 
 # Typed JSON IR (page, section, sequence, er, timeline, layers)
-eleganchart json examples/service.json --format html --theme dark --out service.html
+eleganchart json examples/service.json --format html --preset formal --out service.html
 eleganchart json examples/arch-layers.json --profile blueprint --theme dark --out arch-layers.svg
 ```
 

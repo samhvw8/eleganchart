@@ -13,7 +13,7 @@ import {
   textWidth,
   wrapText,
 } from "./editorial-svg.ts";
-import { type RenderOptions, resolveThemeProfile } from "./profiles.ts";
+import { type RenderOptions, resolveRenderOptions } from "./profiles.ts";
 
 export type SequenceParticipant = {
   id: string;
@@ -74,30 +74,40 @@ export function renderSequenceSvg(
   slugPrefix = "sequence",
   options?: RenderOptions,
 ): { svg: string; width: number; height: number } {
-  const profile = resolveThemeProfile(options?.profile);
+  const { theme, profile, density } = resolveRenderOptions(options);
   const participants = diagram.participants;
   if (!participants.length) {
     throw new Error("Sequence diagram must define at least one participant.");
   }
 
+  const colMinW = density === "compact" ? 112 : density === "spacious" ? 148 : 132;
+  const colGapPad = density === "compact" ? 30 : density === "spacious" ? 68 : 52;
+  const msgPadNeed = density === "compact" ? 28 : density === "spacious" ? 56 : 44;
+  const rowStepMsg = density === "compact" ? 25 : density === "spacious" ? 42 : 34;
+  const rowPreMsg = density === "compact" ? 10 : density === "spacious" ? 18 : 14;
+  const blockStartPad = density === "compact" ? 26 : density === "spacious" ? 40 : 34;
+  const selfStepY = density === "compact" ? 44 : density === "spacious" ? 64 : 56;
+  const marginX = density === "compact" ? 28 : density === "spacious" ? 48 : 40;
+  const marginTop = density === "compact" ? 20 : density === "spacious" ? 34 : 28;
+
   const colIndex = new Map<string, number>();
   participants.forEach((p, idx) => colIndex.set(p.id, idx));
 
   const boxSpecs = participants.map((p) => {
-    const titleLines = wrapText(p.label, 22, 2);
+    const titleLines = wrapText(p.label, density === "compact" ? 18 : 22, 2);
     const subLines = p.sublabel ? wrapText(p.sublabel, 24, 1) : [];
     const maxTitleW = Math.max(...titleLines.map((l) => textWidth(l, 12.5, false, 0)));
     const maxSubW = subLines.length ? textWidth(subLines[0], 9.5, false, 0) + 18 : 0;
     const actorPad = p.kind === "actor" ? 18 : 0;
-    const w = ceil4(Math.max(132, maxTitleW + 32 + actorPad, maxSubW + 24));
-    const h = ceil4(24 + titleLines.length * 16 + (subLines.length ? 22 : 0));
+    const w = ceil4(Math.max(colMinW, maxTitleW + 28 + actorPad, maxSubW + 22));
+    const h = ceil4(22 + titleLines.length * 16 + (subLines.length ? 22 : 0));
     return { p, titleLines, subLines, w, h };
   });
 
-  const headH = Math.max(56, ...boxSpecs.map((b) => b.h));
+  const headH = Math.max(density === "compact" ? 50 : 56, ...boxSpecs.map((b) => b.h));
   const colCount = participants.length;
   const gaps: number[] = Array.from({ length: Math.max(0, colCount - 1) }, (_, i) =>
-    ceil4(boxSpecs[i].w / 2 + boxSpecs[i + 1].w / 2 + 52),
+    ceil4(boxSpecs[i].w / 2 + boxSpecs[i + 1].w / 2 + colGapPad),
   );
 
   // Expand adjacent column gaps to fit message pills cleanly without touching lifelines
@@ -121,7 +131,7 @@ export function renderSequenceSvg(
     const lo = Math.min(fi, ti);
     const hi = Math.max(fi, ti);
     const curSpan = gaps.slice(lo, hi).reduce((s, g) => s + g, 0);
-    const need = pillW + 44;
+    const need = pillW + msgPadNeed;
     if (curSpan < need) {
       const extra = Math.ceil((need - curSpan) / (hi - lo));
       for (let k = lo; k < hi; k++) gaps[k] = ceil4(gaps[k] + extra);
@@ -139,15 +149,13 @@ export function renderSequenceSvg(
     const nw = ceil4(Math.max(112, Math.max(...lines.map((l) => textWidth(l, 10, false, 0))) + 24));
     if (ev.placement === "left") {
       if (ti[0] === 0) leftNotePad = Math.max(leftNotePad, nw + 24);
-      else gaps[ti[0] - 1] = Math.max(gaps[ti[0] - 1], ceil4(nw + 44));
+      else gaps[ti[0] - 1] = Math.max(gaps[ti[0] - 1], ceil4(nw + 40));
     } else if (ev.placement === "right") {
       if (ti[0] === colCount - 1) rightNotePad = Math.max(rightNotePad, nw + 24);
-      else gaps[ti[0]] = Math.max(gaps[ti[0]], ceil4(nw + 44));
+      else gaps[ti[0]] = Math.max(gaps[ti[0]], ceil4(nw + 40));
     }
   }
 
-  const marginX = 40;
-  const marginTop = 28;
   const firstCx = marginX + Math.max(ceil4(boxSpecs[0].w / 2), leftNotePad);
   const colCx: number[] = [firstCx];
   for (let i = 0; i < gaps.length; i++) {
@@ -156,7 +164,7 @@ export function renderSequenceSvg(
 
   // Layout vertical timeline rows
   const topBoxY = marginTop;
-  let y = topBoxY + headH + 26;
+  let y = topBoxY + headH + (density === "compact" ? 20 : 26);
 
   type PlacedBlock = {
     blockKind: string;
@@ -191,7 +199,7 @@ export function renderSequenceSvg(
 
   for (const ev of diagram.events) {
     if (ev.kind === "blockStart") {
-      y += 12;
+      y += density === "compact" ? 8 : 12;
       const b: OpenBlock = {
         blockKind: ev.blockKind.toUpperCase(),
         label: ev.label,
@@ -201,21 +209,21 @@ export function renderSequenceSvg(
         dividers: [],
       };
       blockStack.push(b);
-      y += 34;
+      y += blockStartPad;
     } else if (ev.kind === "blockElse") {
       const top = blockStack.at(-1);
       if (top) {
-        y += 8;
+        y += density === "compact" ? 6 : 8;
         top.dividers.push({ y, label: ev.label });
-        y += 28;
+        y += density === "compact" ? 24 : 28;
       }
     } else if (ev.kind === "blockEnd") {
       const done = blockStack.pop();
       if (done) {
-        y += 10;
+        y += density === "compact" ? 8 : 10;
         done.yEnd = y;
         blocks.push(done);
-        y += 14;
+        y += density === "compact" ? 10 : 14;
       }
     } else if (ev.kind === "message") {
       const fi = colIndex.get(ev.from);
@@ -237,9 +245,9 @@ export function renderSequenceSvg(
           tone: ev.tone,
           pillW,
         });
-        y += 56;
+        y += selfStepY;
       } else {
-        y += 14;
+        y += rowPreMsg;
         placedMsgs.push({
           fromIdx: fi,
           toIdx: ti,
@@ -252,7 +260,7 @@ export function renderSequenceSvg(
           tone: ev.tone,
           pillW,
         });
-        y += 34;
+        y += rowStepMsg;
       }
     } else if (ev.kind === "note") {
       const indices = ev.targets.map((id) => colIndex.get(id)).filter((v): v is number => v !== undefined);
@@ -286,20 +294,20 @@ export function renderSequenceSvg(
     y += 12;
   }
 
-  const botBoxY = y + 18;
+  const botBoxY = y + (density === "compact" ? 12 : 18);
   const maxBoxRight = Math.max(...boxSpecs.map((b, i) => colCx[i] + b.w / 2));
   const maxNoteRight = placedNotes.length ? Math.max(...placedNotes.map((n) => n.x + n.w)) : 0;
   const maxSelfRight = colCx[colCount - 1] + rightSelfPad;
   const contentRight = ceil4(Math.max(maxBoxRight, maxNoteRight, maxSelfRight, colCx[colCount - 1] + rightNotePad) + marginX);
   const svgW = Math.max(720, contentRight);
-  const svgH = ceil4(botBoxY + headH + 28);
+  const svgH = ceil4(botBoxY + headH + marginTop);
 
   const rootId = `${slugPrefix}-0-svg`;
   const titleId = `${slugPrefix}-0-title`;
   const descId = `${slugPrefix}-0-desc`;
   const mPrefix = `${slugPrefix}-0-`;
   const themeAttr =
-    options?.theme === "light" || options?.theme === "dark" ? ` data-theme="${options.theme}"` : "";
+    theme === "light" || theme === "dark" ? ` data-theme="${theme}"` : "";
 
   const out: string[] = [];
   out.push(

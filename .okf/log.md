@@ -1,6 +1,7 @@
 # Update Log
 
 ## 2026-12-10
+* 11:16 **Update**: Added 2D hierarchical interval packing, per-gutter wall sizing, compact/balanced/spacious density modes, 8 theme profiles, and 9 presets (--preset/--density)
 * 10:14 **Update**: Added 9 C4/flowchart node shapes, nested ' / ' C4 boundary tree-DFS auto-layout with bottom-up L1-L3 envelopes, 36px ER riser margin, 6 extreme C4/ERP/Sequence/TLA+ benchmarks, 34 passing tests, and offline before/after report
 * 07:48 **Update**: Complex diagram stress test: fixed colon-ID TLA+ crash in editorial-svg, nested sequence Z-order/backdrops/self-call clip, ER zoned gutter/card routing, timeline section overflow, and layer-stack wrapping/clipPaths; added 29 tests and before/after report
 

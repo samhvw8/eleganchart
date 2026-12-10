@@ -3,29 +3,37 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { resolveThemeProfile, type ThemeMode } from "../core/profiles.ts";
+import {
+  resolveRenderOptions,
+  type LayoutDensity,
+  type ThemeMode,
+} from "../core/profiles.ts";
 import { killGroup } from "./kill.ts";
 import { shortName } from "./lean/ir.ts";
 import { messageOf } from "./run.ts";
 
-const TLA_USAGE = `Usage: eleganchart tla SPEC.tla [--config FILE] [--view FILE] [--theme MODE] [--profile NAME] [--out DIR]
+const TLA_USAGE = `Usage: eleganchart tla SPEC.tla [--config FILE] [--view FILE] [--preset NAME] [--density MODE] [--theme MODE] [--profile NAME] [--out DIR]
 
 Checks SPEC.tla with TLC/everystate and renders editorial SVG, interactive HTML, Mermaid, and report.md.
-  --config FILE  TLC config (default: SPEC.cfg beside the spec).
-  --view FILE    Module exporting state(vars), step(action, from, to), group(vars), colors, title.
-  --theme MODE   Color scheme: auto (default), light, dark.
-  --profile NAME Theme profile name (default, editorial-warm, blueprint) or .json file.
-  --out DIR      Output folder (must be new or empty; default: SPEC-chart).
+  --config FILE   TLC config (default: SPEC.cfg beside the spec).
+  --view FILE     Module exporting state(vars), step(action, from, to), group(vars), colors, title.
+  --preset NAME   Built-in preset (c4, c4-dark, compact, report, slides, print, formal, executive, neon).
+  --density MODE  Layout spacing: compact, balanced (default), spacious.
+  --theme MODE    Color scheme: auto (default), light, dark.
+  --profile NAME  Built-in profile name or .json file.
+  --out DIR       Output folder (must be new or empty; default: SPEC-chart).
 Exit code: 0 when all rules hold, 1 when a rule breaks, 2 on error, 130/143 on signal.`;
 
-const LEAN_USAGE = `Usage: eleganchart lean FILE.lean THEOREM [--view FILE] [--tactics] [--theme MODE] [--profile NAME] [--out DIR]
+const LEAN_USAGE = `Usage: eleganchart lean FILE.lean THEOREM [--view FILE] [--tactics] [--preset NAME] [--density MODE] [--theme MODE] [--profile NAME] [--out DIR]
 
 Elaborates FILE.lean and renders lemma dependency graph and proof tree to editorial SVG & HTML.
-  --view FILE    Module exporting title, lemma(info), group(info), branch(info), caseLabel(tag, info).
-  --tactics      Show raw Lean tactic lines inside proof-tree boxes.
-  --theme MODE   Color scheme: auto (default), light, dark.
-  --profile NAME Theme profile name (default, editorial-warm, blueprint) or .json file.
-  --out DIR      Output folder (must be new or empty; default: <short-theorem>-proof beside FILE.lean).
+  --view FILE     Module exporting title, lemma(info), group(info), branch(info), caseLabel(tag, info).
+  --tactics       Show raw Lean tactic lines inside proof-tree boxes.
+  --preset NAME   Built-in preset (c4, c4-dark, compact, report, slides, print, formal, executive, neon).
+  --density MODE  Layout spacing: compact, balanced (default), spacious.
+  --theme MODE    Color scheme: auto (default), light, dark.
+  --profile NAME  Built-in profile name or .json file.
+  --out DIR       Output folder (must be new or empty; default: <short-theorem>-proof beside FILE.lean).
 Exit code: 0 when clean, 1 on audit finding (sorry, error, open goal, native computation, axiom), 2 on error.`;
 
 const sanitizeDirName = (name: string) => name.replace(/[^A-Za-z0-9._-]+/g, "_");
@@ -49,7 +57,7 @@ export async function runFormalCommand(mode: "tla" | "lean", argv: string[]): Pr
 
   try {
     let parsed:
-      | { mode: "tla"; specFile: string; configFile: string; viewFile?: string; theme: ThemeMode; profileArg: string; out: string }
+      | { mode: "tla"; specFile: string; configFile: string; viewFile?: string; theme: ThemeMode; profileArg: string; density: LayoutDensity; out: string }
       | { mode: "lean"; leanFile: string; theorem: string; viewFile?: string; tactics: boolean; theme: ThemeMode; profileArg: string; out: string };
 
     try {
@@ -59,8 +67,10 @@ export async function runFormalCommand(mode: "tla" | "lean", argv: string[]): Pr
         options: {
           config: { type: "string" },
           view: { type: "string" },
-          theme: { type: "string", default: "auto" },
-          profile: { type: "string", default: "default" },
+          preset: { type: "string" },
+          density: { type: "string" },
+          theme: { type: "string" },
+          profile: { type: "string" },
           out: { type: "string" },
           tactics: { type: "boolean" },
           help: { type: "boolean", short: "h" },
@@ -71,13 +81,15 @@ export async function runFormalCommand(mode: "tla" | "lean", argv: string[]): Pr
         return 0;
       }
       const flags = args.values;
-      const themeRaw = flags.theme ?? "auto";
-      if (themeRaw !== "auto" && themeRaw !== "light" && themeRaw !== "dark") {
-        throw new Error(`Unsupported --theme "${themeRaw}". Use auto, light, or dark.`);
-      }
-      const theme = themeRaw as ThemeMode;
-      const profileArg = flags.profile ?? "default";
-      resolveThemeProfile(profileArg);
+      const resolved = resolveRenderOptions({
+        preset: flags.preset,
+        theme: flags.theme as ThemeMode | undefined,
+        profile: flags.profile,
+        density: flags.density as LayoutDensity | undefined,
+      });
+      const theme = resolved.theme;
+      const density = resolved.density;
+      const profileArg = flags.profile ?? resolved.profile?.name ?? "default";
 
       if (mode === "lean") {
         if (flags.config !== undefined) throw new Error("--config applies only to TLA+ specs.");
@@ -94,6 +106,7 @@ export async function runFormalCommand(mode: "tla" | "lean", argv: string[]): Pr
           tactics: flags.tactics === true,
           theme,
           profileArg,
+          density,
           out,
         };
       } else {
@@ -102,7 +115,7 @@ export async function runFormalCommand(mode: "tla" | "lean", argv: string[]): Pr
         const [specFile] = args.positionals;
         const configFile = flags.config ?? specFile.replace(/\.tla$/, ".cfg");
         const out = flags.out ?? specFile.replace(/\.tla$/, "-chart");
-        parsed = { mode: "tla", specFile, configFile, viewFile: flags.view, theme, profileArg, out };
+        parsed = { mode: "tla", specFile, configFile, viewFile: flags.view, theme, profileArg, density, out };
       }
     } catch (error) {
       console.error(`${messageOf(error)}\n\n${usage}`);
@@ -178,6 +191,7 @@ export async function runFormalCommand(mode: "tla" | "lean", argv: string[]): Pr
               stage,
               parsed.theme,
               parsed.profileArg,
+              parsed.density,
               parsed.leanFile,
               parsed.theorem,
               parsed.tactics ? "1" : "0",
@@ -188,6 +202,7 @@ export async function runFormalCommand(mode: "tla" | "lean", argv: string[]): Pr
               stage,
               parsed.theme,
               parsed.profileArg,
+              parsed.density,
               parsed.specFile,
               parsed.configFile,
               ...(parsed.viewFile ? [parsed.viewFile] : []),

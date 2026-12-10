@@ -106,3 +106,34 @@ test("CLI tla subcommand checks Affiliate.tla via everystate and writes chart.sv
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("CLI presets command and --preset / --density rendering work cleanly", () => {
+  const listRes = spawnSync(CLI, ["presets", "--json"], { encoding: "utf8" });
+  assert.equal(listRes.status, 0, listRes.stderr);
+  const parsed = JSON.parse(listRes.stdout) as { presets: Array<{ name: string }>; profiles: Array<{ name: string }> };
+  assert.equal(parsed.presets.length, 9);
+  assert.equal(parsed.profiles.length, 8);
+
+  const textRes = spawnSync(CLI, ["presets"], { encoding: "utf8" });
+  assert.equal(textRes.status, 0, textRes.stderr);
+  assert.match(textRes.stdout, /c4-dark/);
+  assert.match(textRes.stdout, /midnight-neon/);
+
+  const c4Res = spawnSync(
+    CLI,
+    ["render", path.join(EXAMPLES, "extreme/c4-fintech-mega.mmd"), "--preset", "c4", "--format", "svg"],
+    { encoding: "utf8" },
+  );
+  assert.equal(c4Res.status, 0, c4Res.stderr);
+  assert.ok(c4Res.stdout.includes('data-theme="light"'));
+  assert.ok(c4Res.stdout.includes("--sc-tone-focal-stroke: #b45309;"));
+
+  const darkRes = spawnSync(
+    CLI,
+    ["render", path.join(EXAMPLES, "checkout.mmd"), "--preset", "neon", "--density", "compact"],
+    { encoding: "utf8" },
+  );
+  assert.equal(darkRes.status, 0, darkRes.stderr);
+  assert.ok(darkRes.stdout.includes('data-theme="dark"'));
+  assert.ok(darkRes.stdout.includes("--sc-paper: #09090f;"));
+});

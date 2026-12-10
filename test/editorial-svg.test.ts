@@ -666,4 +666,24 @@ test("Multi-shape C4 mega-chart and 4-level C4 JSON page render all 9 shapes and
   const { svg: meshSvg } = renderEditorialSvg([meshSec], "hyper-mesh", { theme: "dark", profile: "blueprint" });
   assert.equal([...meshSvg.matchAll(/<g class="zone-frame"/g)].length, 3);
   assert.equal(new Set([...meshSvg.matchAll(/data-shape="([^"]+)"/g)].map((m) => m[1])).size, 6);
+
+  // Preset c4 (2D hierarchical interval packing + per-gutter walls + compact density) reduces C4 mega footprint >= 40%
+  const { svg: compactMegaSvg, width: cw, height: ch } = renderEditorialSvg([megaSec], "c4-mega-compact", { preset: "c4" });
+  assert.equal(new Set([...compactMegaSvg.matchAll(/data-shape="([^"]+)"/g)].map((m) => m[1])).size, 9);
+  const compactZones = [...compactMegaSvg.matchAll(/<g class="zone-frame" data-depth="(\d+)"><rect x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/g)].map(
+    (m) => ({ depth: Number(m[1]), x: Number(m[2]), y: Number(m[3]), w: Number(m[4]), h: Number(m[5]) }),
+  );
+  assert.equal(compactZones.length, 6, "compact preset c4 preserves all 6 nested C4 boundaries");
+  for (let i = 0; i < compactZones.length; i++) {
+    for (let j = i + 1; j < compactZones.length; j++) {
+      const a = compactZones[i];
+      const b = compactZones[j];
+      if (!rectsOverlap(a, b, 0)) continue;
+      const aInB = b.x <= a.x && b.y <= a.y && b.x + b.w >= a.x + a.w && b.y + b.h >= a.y + a.h;
+      const bInA = a.x <= b.x && a.y <= b.y && a.x + a.w >= b.x + b.w && a.y + a.h >= b.y + b.h;
+      assert.ok(aInB || bInA, "compact C4 zone frames may only overlap when nested");
+    }
+  }
+  const baselineArea = 4736 * 1688;
+  assert.ok(cw * ch <= baselineArea * 0.6, `expected >= 40% canvas reduction vs 4736x1688, got ${cw}x${ch}`);
 });

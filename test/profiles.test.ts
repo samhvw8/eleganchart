@@ -4,9 +4,16 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  BUILTIN_PRESETS,
   BUILTIN_PROFILES,
+  parseMermaidAny,
   renderEditorialHtml,
   renderEditorialSvg,
+  renderErSvg,
+  renderLayerStackSvg,
+  renderSequenceSvg,
+  resolveLayoutDensity,
+  resolveRenderOptions,
   resolveThemeProfile,
   type EditorialSection,
 } from "../src/index.ts";
@@ -77,4 +84,73 @@ test("Custom JSON profile loads from disk and invalid names fail loudly", () => 
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("Built-in 8 profiles, 9 presets, override precedence, and density scaling work across renderers", () => {
+  const expectedProfiles = [
+    "default",
+    "editorial-warm",
+    "blueprint",
+    "c4-classic",
+    "paper-mono",
+    "nord-frost",
+    "forest-sage",
+    "midnight-neon",
+  ];
+  for (const name of expectedProfiles) {
+    assert.ok(BUILTIN_PROFILES[name], `missing profile ${name}`);
+    const { svg } = renderEditorialSvg([sampleSection], `p-${name}`, { profile: name, theme: "light" });
+    if (BUILTIN_PROFILES[name].light?.paper) {
+      assert.ok(svg.includes(`--sc-paper: ${BUILTIN_PROFILES[name].light.paper};`), `profile ${name} paper`);
+    } else {
+      assert.ok(svg.includes('data-theme="light"'), `profile ${name} light theme`);
+    }
+  }
+
+  const expectedPresets = ["c4", "c4-dark", "compact", "report", "slides", "print", "formal", "executive", "neon"];
+  for (const name of expectedPresets) {
+    assert.ok(BUILTIN_PRESETS[name], `missing preset ${name}`);
+  }
+
+  const c4Resolved = resolveRenderOptions({ preset: "c4" });
+  assert.equal(c4Resolved.theme, "light");
+  assert.equal(c4Resolved.profile?.name, "c4-classic");
+  assert.equal(c4Resolved.density, "compact");
+
+  const overrideResolved = resolveRenderOptions({ preset: "c4-dark", theme: "light", density: "spacious" });
+  assert.equal(overrideResolved.theme, "light");
+  assert.equal(overrideResolved.profile?.name, "c4-classic");
+  assert.equal(overrideResolved.density, "spacious");
+
+  assert.throws(() => resolveLayoutDensity("ultra-dense"), /Unsupported --density/);
+  assert.throws(() => resolveRenderOptions({ preset: "does-not-exist" }), /Unknown preset/);
+
+  const edCompact = renderEditorialSvg([sampleSection], "dc", { density: "compact" });
+  const edSpacious = renderEditorialSvg([sampleSection], "ds", { density: "spacious" });
+  assert.ok(edCompact.width * edCompact.height < edSpacious.width * edSpacious.height);
+
+  const examplesDir = path.resolve(import.meta.dirname, "../examples");
+  const seqParsed = parseMermaidAny(fs.readFileSync(path.join(examplesDir, "extreme/microservices-saga-sequence.mmd"), "utf8"));
+  assert.equal(seqParsed.family, "sequence");
+  const seqC = renderSequenceSvg(seqParsed.diagram, "sc", { density: "compact" });
+  const seqS = renderSequenceSvg(seqParsed.diagram, "ss", { density: "spacious" });
+  assert.ok(seqC.width * seqC.height < seqS.width * seqS.height);
+
+  const erParsed = parseMermaidAny(fs.readFileSync(path.join(examplesDir, "extreme/enterprise-erp-er.mmd"), "utf8"));
+  assert.equal(erParsed.family, "er");
+  const erC = renderErSvg(erParsed.diagram, "ec", { density: "compact" });
+  const erS = renderErSvg(erParsed.diagram, "es", { density: "spacious" });
+  assert.ok(erC.width * erC.height < erS.width * erS.height);
+
+  const layerDiagram = {
+    kind: "layer-stack" as const,
+    title: "Layers",
+    layers: [
+      { id: "l1", label: "Edge", items: [{ label: "CDN" }, { label: "WAF" }] },
+      { id: "l2", label: "Core", items: [{ label: "API" }, { label: "Worker" }] },
+    ],
+  };
+  const layC = renderLayerStackSvg(layerDiagram, "lc", { density: "compact" });
+  const layS = renderLayerStackSvg(layerDiagram, "ls", { density: "spacious" });
+  assert.ok(layC.width * layC.height < layS.width * layS.height);
 });

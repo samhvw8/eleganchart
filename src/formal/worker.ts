@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { inspect } from "node:util";
-import { resolveThemeProfile, type ThemeMode } from "../core/profiles.ts";
+import { resolveRenderOptions, type LayoutDensity, type ThemeMode } from "../core/profiles.ts";
 import { checkView } from "./frontends/view.ts";
 import { checkLeanView } from "./lean/frontends/view.ts";
 import { compileLean } from "./lean/pipeline.ts";
@@ -11,10 +11,13 @@ import { extractFacts } from "./lean/run.ts";
 import { compile } from "./pipeline.ts";
 import { check, messageOf } from "./run.ts";
 
-const [mode, stage, themeArg, profileArg, ...rest] = process.argv.slice(2);
-const theme = (themeArg || "auto") as ThemeMode;
-const profile = resolveThemeProfile(profileArg || undefined);
-const renderOptions = { theme, profile };
+const [mode, stage, themeArg, profileArg, densityArg, ...rest] = process.argv.slice(2);
+const resolved = resolveRenderOptions({
+  theme: (themeArg || "auto") as ThemeMode,
+  profile: profileArg || undefined,
+  density: (densityArg || "balanced") as LayoutDensity,
+});
+const renderOptions = { theme: resolved.theme, profile: resolved.profile, density: resolved.density };
 
 try {
   const draft = path.join(stage, "draft");

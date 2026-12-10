@@ -2,6 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 
 export type ThemeMode = "auto" | "light" | "dark";
+export type LayoutDensity = "compact" | "balanced" | "spacious";
+
+export type DiagramPreset = {
+  name: string;
+  description: string;
+  profile: string;
+  theme: ThemeMode;
+  density: LayoutDensity;
+};
 
 export type ThemeTokens = {
   paper?: string;
@@ -33,6 +42,8 @@ export type ThemeProfile = {
 export type RenderOptions = {
   theme?: ThemeMode;
   profile?: ThemeProfile | string;
+  density?: LayoutDensity;
+  preset?: string;
 };
 
 export const BUILTIN_PROFILES: Record<string, ThemeProfile> = {
@@ -111,7 +122,299 @@ export const BUILTIN_PROFILES: Record<string, ThemeProfile> = {
       pillText: "#e2edf8",
     },
   },
+  "c4-classic": {
+    name: "c4-classic",
+    light: {
+      paper: "#f7f9fc",
+      paperBorder: "#c7d4e6",
+      grid: "#dde6f2",
+      card: "#ffffff",
+      ink: "#102a43",
+      muted: "#486581",
+      soft: "#627d98",
+      edge: "#334e68",
+      edgeBack: "#829ab1",
+      accent: "#b45309",
+      accentTint: "#fef3c7",
+      link: "#1168bd",
+      pillBg: "#ffffff",
+      pillBorder: "#bcccdc",
+      pillText: "#102a43",
+    },
+    dark: {
+      paper: "#0b1523",
+      paperBorder: "#243b53",
+      grid: "#15263a",
+      card: "#102a43",
+      ink: "#f0f4f8",
+      muted: "#9fb3c8",
+      soft: "#829ab1",
+      edge: "#627d98",
+      edgeBack: "#486581",
+      accent: "#f59e0b",
+      accentTint: "#3a2507",
+      link: "#4ea8de",
+      pillBg: "#102a43",
+      pillBorder: "#334e68",
+      pillText: "#f0f4f8",
+    },
+  },
+  "paper-mono": {
+    name: "paper-mono",
+    light: {
+      paper: "#ffffff",
+      paperBorder: "#d4d4d8",
+      grid: "#e4e4e7",
+      card: "#fafafa",
+      ink: "#18181b",
+      muted: "#52525b",
+      soft: "#71717a",
+      edge: "#27272a",
+      edgeBack: "#71717a",
+      accent: "#18181b",
+      accentTint: "#f4f4f5",
+      link: "#3f3f46",
+      pillBg: "#ffffff",
+      pillBorder: "#a1a1aa",
+      pillText: "#18181b",
+    },
+    dark: {
+      paper: "#111113",
+      paperBorder: "#27272a",
+      grid: "#1d1d20",
+      card: "#18181b",
+      ink: "#f4f4f5",
+      muted: "#a1a1aa",
+      soft: "#71717a",
+      edge: "#d4d4d8",
+      edgeBack: "#71717a",
+      accent: "#f4f4f5",
+      accentTint: "#27272a",
+      link: "#e4e4e7",
+      pillBg: "#18181b",
+      pillBorder: "#3f3f46",
+      pillText: "#f4f4f5",
+    },
+  },
+  "nord-frost": {
+    name: "nord-frost",
+    light: {
+      paper: "#eceff4",
+      paperBorder: "#cbd5e1",
+      grid: "#dce3ed",
+      card: "#f8fafc",
+      ink: "#2e3440",
+      muted: "#4c566a",
+      soft: "#677691",
+      edge: "#434c5e",
+      edgeBack: "#7b88a1",
+      accent: "#bf616a",
+      accentTint: "#f9ebec",
+      link: "#5e81ac",
+      pillBg: "#ffffff",
+      pillBorder: "#c5d0df",
+      pillText: "#2e3440",
+    },
+    dark: {
+      paper: "#242933",
+      paperBorder: "#3b4252",
+      grid: "#2e3440",
+      card: "#2e3440",
+      ink: "#eceff4",
+      muted: "#d8dee9",
+      soft: "#9aa5b8",
+      edge: "#88c0d0",
+      edgeBack: "#5e81ac",
+      accent: "#ebcb8b",
+      accentTint: "#3c3526",
+      link: "#81a1c1",
+      pillBg: "#2e3440",
+      pillBorder: "#4c566a",
+      pillText: "#eceff4",
+    },
+  },
+  "forest-sage": {
+    name: "forest-sage",
+    light: {
+      paper: "#f5f7f2",
+      paperBorder: "#d2dbc8",
+      grid: "#e3eadc",
+      card: "#fcfdf9",
+      ink: "#1c2b21",
+      muted: "#4b6151",
+      soft: "#687f6e",
+      edge: "#2f523a",
+      edgeBack: "#6d8b74",
+      accent: "#b45309",
+      accentTint: "#fef3c7",
+      link: "#166534",
+      pillBg: "#ffffff",
+      pillBorder: "#c3d1b7",
+      pillText: "#1c2b21",
+    },
+    dark: {
+      paper: "#0f1912",
+      paperBorder: "#243829",
+      grid: "#18281c",
+      card: "#152219",
+      ink: "#e6efe8",
+      muted: "#a5bea9",
+      soft: "#7a9980",
+      edge: "#6eb583",
+      edgeBack: "#447353",
+      accent: "#f59e0b",
+      accentTint: "#332509",
+      link: "#4ade80",
+      pillBg: "#152219",
+      pillBorder: "#2d4a34",
+      pillText: "#e6efe8",
+    },
+  },
+  "midnight-neon": {
+    name: "midnight-neon",
+    light: {
+      paper: "#faf9ff",
+      paperBorder: "#ddd6fe",
+      grid: "#ede9fe",
+      card: "#ffffff",
+      ink: "#1e1b4b",
+      muted: "#4c1d95",
+      soft: "#6d28d9",
+      edge: "#4338ca",
+      edgeBack: "#818cf8",
+      accent: "#e11d48",
+      accentTint: "#ffe4e6",
+      link: "#0284c7",
+      pillBg: "#ffffff",
+      pillBorder: "#c4b5fd",
+      pillText: "#1e1b4b",
+    },
+    dark: {
+      paper: "#09090f",
+      paperBorder: "#272740",
+      grid: "#151526",
+      card: "#111120",
+      ink: "#f1f5f9",
+      muted: "#a5b4fc",
+      soft: "#818cf8",
+      edge: "#38bdf8",
+      edgeBack: "#6366f1",
+      accent: "#fb7185",
+      accentTint: "#3b1121",
+      link: "#22d3ee",
+      pillBg: "#111120",
+      pillBorder: "#312e81",
+      pillText: "#f1f5f9",
+    },
+  },
 };
+
+export const BUILTIN_PRESETS: Record<string, DiagramPreset> = {
+  c4: {
+    name: "c4",
+    description: "Classic C4 architecture palette in space-saving compact light layout",
+    profile: "c4-classic",
+    theme: "light",
+    density: "compact",
+  },
+  "c4-dark": {
+    name: "c4-dark",
+    description: "Classic C4 architecture palette in dark compact layout",
+    profile: "c4-classic",
+    theme: "dark",
+    density: "compact",
+  },
+  compact: {
+    name: "compact",
+    description: "Default crisp palette with compact spacing for large complex graphs",
+    profile: "default",
+    theme: "auto",
+    density: "compact",
+  },
+  report: {
+    name: "report",
+    description: "Editorial warm light palette with balanced spacing for HTML/PDF reports",
+    profile: "editorial-warm",
+    theme: "light",
+    density: "balanced",
+  },
+  slides: {
+    name: "slides",
+    description: "Nord Frost dark compact look sized cleanly for presentation slides",
+    profile: "nord-frost",
+    theme: "dark",
+    density: "compact",
+  },
+  print: {
+    name: "print",
+    description: "High-contrast monochrome print palette on pure white with compact layout",
+    profile: "paper-mono",
+    theme: "light",
+    density: "compact",
+  },
+  formal: {
+    name: "formal",
+    description: "Blueprint dark precision look for TLA+ specs and Lean 4 proof trees",
+    profile: "blueprint",
+    theme: "dark",
+    density: "balanced",
+  },
+  executive: {
+    name: "executive",
+    description: "Forest sage botanical light palette for strategy and architecture docs",
+    profile: "forest-sage",
+    theme: "light",
+    density: "balanced",
+  },
+  neon: {
+    name: "neon",
+    description: "Midnight Neon high-contrast dark compact style for developer demos",
+    profile: "midnight-neon",
+    theme: "dark",
+    density: "compact",
+  },
+};
+
+export function resolveLayoutDensity(val?: string): LayoutDensity {
+  if (!val) return "balanced";
+  const key = val.trim().toLowerCase();
+  if (key === "compact" || key === "balanced" || key === "spacious") {
+    return key;
+  }
+  throw new Error(`Unsupported --density "${val}". Use compact, balanced, or spacious.`);
+}
+
+export function resolveRenderOptions(options?: RenderOptions): {
+  theme: ThemeMode;
+  profile?: ThemeProfile;
+  density: LayoutDensity;
+  presetName?: string;
+} {
+  let preset: DiagramPreset | undefined;
+  if (options?.preset !== undefined) {
+    const key = options.preset.trim();
+    if (!(key in BUILTIN_PRESETS)) {
+      throw new Error(
+        `Unknown preset "${key}". Use one of [${Object.keys(BUILTIN_PRESETS).join(", ")}].`,
+      );
+    }
+    preset = BUILTIN_PRESETS[key];
+  }
+
+  const themeRaw = options?.theme ?? preset?.theme ?? "auto";
+  if (themeRaw !== "auto" && themeRaw !== "light" && themeRaw !== "dark") {
+    throw new Error(`Unsupported --theme "${themeRaw}". Use auto, light, or dark.`);
+  }
+  const density = resolveLayoutDensity(options?.density ?? preset?.density ?? "balanced");
+  const profile = resolveThemeProfile(options?.profile ?? preset?.profile);
+
+  return {
+    theme: themeRaw,
+    profile,
+    density,
+    presetName: preset?.name,
+  };
+}
 
 export function resolveThemeProfile(spec: string | ThemeProfile | undefined): ThemeProfile | undefined {
   if (!spec) return undefined;

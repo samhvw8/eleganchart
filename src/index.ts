@@ -46,8 +46,13 @@ export {
 } from "./core/timeline-svg.ts";
 
 export {
+  BUILTIN_PRESETS,
   BUILTIN_PROFILES,
+  resolveLayoutDensity,
+  resolveRenderOptions,
   resolveThemeProfile,
+  type DiagramPreset,
+  type LayoutDensity,
   type RenderOptions,
   type ThemeMode,
   type ThemeProfile,

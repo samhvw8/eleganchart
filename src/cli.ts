@@ -9,8 +9,10 @@ import {
 } from "./core/editorial-svg.ts";
 import { renderErHtml, renderErSvg } from "./core/er-svg.ts";
 import {
+  BUILTIN_PRESETS,
   BUILTIN_PROFILES,
-  resolveThemeProfile,
+  resolveRenderOptions,
+  type LayoutDensity,
   type ThemeMode,
 } from "./core/profiles.ts";
 import { renderSequenceHtml, renderSequenceSvg } from "./core/sequence-svg.ts";
@@ -34,11 +36,14 @@ Usage:
   eleganchart json <file|-> [options]       Render typed IR JSON (graph, page, sequence, er, timeline, layers)
   eleganchart tla <Spec.tla> [options]      Check TLA+ spec with everystate & draw statechart
   eleganchart lean <File.lean> <THM>        Audit Lean 4 theorem & draw proof tree
+  eleganchart presets [--json]              List built-in one-flag presets, profiles & densities
 
 Render options:
   --from <auto|mermaid|json>   Input format override (default: auto)
   --format <svg|html>          Output format (default: svg)
-  --theme <auto|light|dark>    Color scheme (default: auto)
+  --preset <name>              Built-in preset (${Object.keys(BUILTIN_PRESETS).join(", ")})
+  --density <mode>             Layout spacing: compact, balanced (default), spacious
+  --theme <auto|light|dark>    Color scheme (default: auto, or preset default)
   --profile <name|file.json>   Built-in (${Object.keys(BUILTIN_PROFILES).join(", ")}) or custom JSON profile
   --direction <LR|TD>          Layout direction override (graph / er)
   --title <text>               Diagram or HTML title override
@@ -48,6 +53,8 @@ Formal options (tla / lean):
   --config <file>              TLC config (tla only; default: SPEC.cfg)
   --view <file>                View module for plain-English labels & colors
   --tactics                    Show Lean tactic lines (lean only)
+  --preset <name>              Built-in preset (${Object.keys(BUILTIN_PRESETS).join(", ")})
+  --density <mode>             Layout spacing: compact, balanced, spacious
   --theme <auto|light|dark>    Color scheme for generated SVG & HTML
   --profile <name|file.json>   Theme profile for generated SVG & HTML
   --out <dir>                  Output folder (must be new or empty)
@@ -89,8 +96,10 @@ function runRenderCommand(forcedFrom: "auto" | "mermaid" | "json", argv: string[
     options: {
       from: { type: "string", default: forcedFrom },
       format: { type: "string", default: "svg" },
-      theme: { type: "string", default: "auto" },
-      profile: { type: "string", default: "default" },
+      preset: { type: "string" },
+      density: { type: "string" },
+      theme: { type: "string" },
+      profile: { type: "string" },
       direction: { type: "string" },
       title: { type: "string" },
       out: { type: "string", short: "o" },
@@ -112,13 +121,14 @@ function runRenderCommand(forcedFrom: "auto" | "mermaid" | "json", argv: string[
     throw new Error(`Unsupported --format "${format}". Use svg or html.`);
   }
 
-  const themeRaw = args.values.theme ?? "auto";
-  if (themeRaw !== "auto" && themeRaw !== "light" && themeRaw !== "dark") {
-    throw new Error(`Unsupported --theme "${themeRaw}". Use auto, light, or dark.`);
-  }
-  const theme = themeRaw as ThemeMode;
-  const profile = resolveThemeProfile(args.values.profile);
-  const renderOpts = { theme, profile };
+  const resolved = resolveRenderOptions({
+    preset: args.values.preset,
+    theme: args.values.theme as ThemeMode | undefined,
+    profile: args.values.profile,
+    density: args.values.density as LayoutDensity | undefined,
+  });
+  const { theme, profile, density } = resolved;
+  const renderOpts = { theme, profile, density };
 
   let dirOverride: "LR" | "TD" | undefined;
   if (args.values.direction !== undefined) {
@@ -272,6 +282,30 @@ async function main() {
   }
 
   const [cmd, ...rest] = argv;
+  if (cmd === "presets") {
+    const jsonFlag = rest.includes("--json");
+    if (jsonFlag) {
+      console.log(
+        JSON.stringify(
+          {
+            presets: Object.values(BUILTIN_PRESETS),
+            profiles: Object.keys(BUILTIN_PROFILES),
+            densities: ["compact", "balanced", "spacious"],
+          },
+          null,
+          2,
+        ),
+      );
+    } else {
+      console.log("Built-in presets (use with --preset <name>):");
+      for (const p of Object.values(BUILTIN_PRESETS)) {
+        console.log(`  ${p.name.padEnd(11)} ${p.profile.padEnd(15)} ${p.theme.padEnd(6)} ${p.density.padEnd(9)} ${p.description}`);
+      }
+      console.log(`\nProfiles (--profile): ${Object.keys(BUILTIN_PROFILES).join(", ")}`);
+      console.log("Densities (--density): compact, balanced, spacious");
+    }
+    process.exit(0);
+  }
   if (cmd === "tla" || cmd === "lean") {
     process.exit(await runFormalCommand(cmd, rest));
   }
