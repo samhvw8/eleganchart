@@ -1,0 +1,17 @@
+[package]
+name = "eleganchart-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WebAssembly bindings for eleganchart-core"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+eleganchart-core = { path = "../eleganchart-core" }
+serde_json = "1"
+wasm-bindgen = "0.2"
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["-Oz"]

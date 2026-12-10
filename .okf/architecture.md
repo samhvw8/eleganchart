@@ -18,6 +18,9 @@ sources:
 - resource: file:///Users/samhv/workspace/tools/eleganchart/src/frontends/mermaid.ts
 - resource: file:///Users/samhv/workspace/tools/eleganchart/src/frontends/json.ts
 - resource: file:///Users/samhv/workspace/tools/eleganchart/src/formal/runner.ts
+- resource: file:///Users/samhv/workspace/tools/eleganchart/crates/eleganchart-core/src/lib.rs
+- resource: file:///Users/samhv/workspace/tools/eleganchart/crates/eleganchart-cli/src/main.rs
+- resource: file:///Users/samhv/workspace/tools/eleganchart/crates/eleganchart-wasm/src/lib.rs
 generated:
   by: manual:authoring
   at: '2026-12-10T10:14:00+07:00'
@@ -47,3 +50,11 @@ All inputs dispatch from [src/frontends/mermaid.ts](file:///Users/samhv/workspac
 
 - `src/formal/` hosts the TLA+ (`everystate`) and Lean 4 pipelines unified under `eleganchart tla` and `eleganchart lean`.
 - `runFormalCommand` in [src/formal/runner.ts](file:///Users/samhv/workspace/tools/eleganchart/src/formal/runner.ts) validates `--theme` and `--profile` up front and threads `RenderOptions` through the TLA+ pipeline (`worker.ts`, `pipeline.ts`, `backends/html.ts`) and Lean 4 pipeline (`lean/ir.ts`, `lean/pipeline.ts`, `lean/backends/html.ts`), keeping `--profile`/`--theme` identical across verified proofs and regular diagrams.
+
+## Native Rust & WASM Workspace (Milestone 1)
+
+A 3-crate Cargo workspace sits alongside the TypeScript reference implementation (`src/`, kept intact until cutover in Milestone 3):
+
+- **`eleganchart-core`** ([crates/eleganchart-core/src/lib.rs](file:///Users/samhv/workspace/tools/eleganchart/crates/eleganchart-core/src/lib.rs)): Pure `wasm32`-clean core depending only on `serde` and `serde_json` with zero filesystem or process I/O and deterministic `BTreeMap`/`BTreeSet`/insertion-ordered `Vec` structures. Ports Family 1 layered layout (`editorial/{types, theme, geometry, emit_svg, banded_layout, flow_layout, html_shell}`), theme profiles & presets (`profiles`), and Mermaid (`stateDiagram-v2`, `flowchart LR|TD`) + JSON IR parsers (`frontends/{mermaid, json}`).
+- **`eleganchart-cli`** ([crates/eleganchart-cli/src/main.rs](file:///Users/samhv/workspace/tools/eleganchart/crates/eleganchart-cli/src/main.rs)): Native CLI binary (`eleganchart`) supporting `render`, `mermaid`, `json`, `presets [--json]`, and disk `.json` `--profile` loading.
+- **`eleganchart-wasm`** ([crates/eleganchart-wasm/src/lib.rs](file:///Users/samhv/workspace/tools/eleganchart/crates/eleganchart-wasm/src/lib.rs)): WebAssembly `wasm-bindgen` bindings exposing `render_mermaid_svg`, `render_mermaid_html`, `render_json_svg`, and `list_presets_json`.

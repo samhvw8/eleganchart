@@ -1,0 +1,241 @@
+[
+  {
+    "case": "checkout_c4",
+    "file": "examples/checkout.mmd",
+    "options": {
+      "preset": "c4"
+    },
+    "nodes": 6,
+    "edges": 9,
+    "shapes": [
+      "box"
+    ],
+    "width": 908,
+    "height": 376,
+    "zoneHeaders": 0
+  },
+  {
+    "case": "checkout_bands_sharp",
+    "file": "examples/checkout.mmd",
+    "options": {
+      "layout": "bands",
+      "edgeStyle": "sharp",
+      "density": "compact",
+      "theme": "light"
+    },
+    "nodes": 6,
+    "edges": 9,
+    "shapes": [
+      "box"
+    ],
+    "width": 560,
+    "height": 810,
+    "zoneHeaders": 3
+  },
+  {
+    "case": "checkout_columns_sharp",
+    "file": "examples/checkout.mmd",
+    "options": {
+      "layout": "columns",
+      "edgeStyle": "sharp",
+      "density": "compact",
+      "theme": "light"
+    },
+    "nodes": 6,
+    "edges": 9,
+    "shapes": [
+      "box"
+    ],
+    "width": 1264,
+    "height": 420,
+    "zoneHeaders": 4
+  },
+  {
+    "case": "checkout_flow_curved",
+    "file": "examples/checkout.mmd",
+    "options": {
+      "layout": "flow",
+      "edgeStyle": "curved",
+      "density": "compact",
+      "theme": "light"
+    },
+    "nodes": 6,
+    "edges": 9,
+    "shapes": [
+      "box"
+    ],
+    "width": 908,
+    "height": 376,
+    "zoneHeaders": 0
+  },
+  {
+    "case": "c4_mega_c4",
+    "file": "examples/extreme/c4-fintech-mega.mmd",
+    "options": {
+      "preset": "c4"
+    },
+    "nodes": 22,
+    "edges": 28,
+    "shapes": [
+      "box",
+      "circle",
+      "database",
+      "diamond",
+      "external",
+      "hexagon",
+      "person",
+      "queue",
+      "subroutine"
+    ],
+    "width": 2964,
+    "height": 1052,
+    "zoneHeaders": 6
+  },
+  {
+    "case": "c4_mega_spec_bands",
+    "file": "examples/extreme/c4-fintech-mega.mmd",
+    "options": {
+      "preset": "spec-bands"
+    },
+    "nodes": 22,
+    "edges": 28,
+    "shapes": [
+      "box",
+      "circle",
+      "database",
+      "diamond",
+      "external",
+      "hexagon",
+      "person",
+      "queue",
+      "subroutine"
+    ],
+    "width": 928,
+    "height": 2290,
+    "zoneHeaders": 6
+  },
+  {
+    "case": "c4_mega_spec_columns",
+    "file": "examples/extreme/c4-fintech-mega.mmd",
+    "options": {
+      "preset": "spec-columns"
+    },
+    "nodes": 22,
+    "edges": 28,
+    "shapes": [
+      "box",
+      "circle",
+      "database",
+      "diamond",
+      "external",
+      "hexagon",
+      "person",
+      "queue",
+      "subroutine"
+    ],
+    "width": 3332,
+    "height": 652,
+    "zoneHeaders": 6
+  },
+  {
+    "case": "c4_mega_circuit",
+    "file": "examples/extreme/c4-fintech-mega.mmd",
+    "options": {
+      "preset": "circuit"
+    },
+    "nodes": 22,
+    "edges": 28,
+    "shapes": [
+      "box",
+      "circle",
+      "database",
+      "diamond",
+      "external",
+      "hexagon",
+      "person",
+      "queue",
+      "subroutine"
+    ],
+    "width": 928,
+    "height": 2290,
+    "zoneHeaders": 6
+  },
+  {
+    "case": "c4_mega_print",
+    "file": "examples/extreme/c4-fintech-mega.mmd",
+    "options": {
+      "preset": "print"
+    },
+    "nodes": 22,
+    "edges": 28,
+    "shapes": [
+      "box",
+      "circle",
+      "database",
+      "diamond",
+      "external",
+      "hexagon",
+      "person",
+      "queue",
+      "subroutine"
+    ],
+    "width": 2964,
+    "height": 1052,
+    "zoneHeaders": 6
+  },
+  {
+    "case": "pipeline_c4",
+    "file": "examples/pipeline.mmd",
+    "options": {
+      "preset": "c4"
+    },
+    "nodes": 6,
+    "edges": 7,
+    "shapes": [
+      "box",
+      "diamond",
+      "queue"
+    ],
+    "width": 1168,
+    "height": 356,
+    "zoneHeaders": 2
+  },
+  {
+    "case": "service_formal",
+    "file": "examples/service.json",
+    "options": {
+      "preset": "formal"
+    },
+    "nodes": 5,
+    "edges": 6,
+    "shapes": [
+      "box"
+    ],
+    "width": 1192,
+    "height": 388,
+    "zoneHeaders": 1
+  },
+  {
+    "case": "ecommerce_c4",
+    "file": "examples/extreme/c4-ecommerce-levels.json",
+    "options": {
+      "preset": "c4"
+    },
+    "nodes": 25,
+    "edges": 24,
+    "shapes": [
+      "box",
+      "circle",
+      "database",
+      "diamond",
+      "external",
+      "hexagon",
+      "person",
+      "queue",
+      "subroutine"
+    ],
+    "width": 1816,
+    "height": 1448,
+    "zoneHeaders": 9
+  }
+]
