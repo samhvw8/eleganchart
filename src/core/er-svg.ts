@@ -150,6 +150,20 @@ export function renderErSvg(
   const dir = diagram.direction ?? "LR";
   const ranks = assignEntityRanks(entities, diagram.relations);
 
+  // Pre-count ports per entity side so tall hubs get enough vertical edge room for crisp cardinality labels
+  const portCounts = new Map<string, number>();
+  for (const r of diagram.relations) {
+    const uRank = ranks.get(r.from);
+    const vRank = ranks.get(r.to);
+    if (uRank === undefined || vRank === undefined || r.from === r.to) continue;
+    const sameRank = uRank === vRank;
+    const fwd = vRank > uRank;
+    const sideU = dir === "LR" ? (sameRank || fwd ? "R" : "L") : sameRank || fwd ? "B" : "T";
+    const sideV = dir === "LR" ? (sameRank ? "R" : fwd ? "L" : "R") : sameRank ? "B" : fwd ? "T" : "B";
+    portCounts.set(`${r.from}:${sideU}`, (portCounts.get(`${r.from}:${sideU}`) ?? 0) + 1);
+    portCounts.set(`${r.to}:${sideV}`, (portCounts.get(`${r.to}:${sideV}`) ?? 0) + 1);
+  }
+
   const entityMap = new Map<string, SizedEntity>();
   for (const e of entities) {
     const titleW = textWidth(e.label, 12.5, false, 0);
@@ -164,8 +178,10 @@ export function renderErSvg(
     }
     const headerH = e.subtitle ? 44 : 34;
     const rowsH = e.fields.length ? e.fields.length * 21 + 10 : 12;
-    const w = ceil4(maxRowW);
-    const h = ceil4(headerH + rowsH);
+    const maxVPort = Math.max(portCounts.get(`${e.id}:L`) ?? 0, portCounts.get(`${e.id}:R`) ?? 0);
+    const maxHPort = Math.max(portCounts.get(`${e.id}:T`) ?? 0, portCounts.get(`${e.id}:B`) ?? 0);
+    const w = ceil4(Math.max(maxRowW, maxHPort > 1 ? maxHPort * 36 + 24 : 0));
+    const h = ceil4(headerH + Math.max(rowsH, maxVPort > 1 ? maxVPort * 22 + 12 : 0));
     entityMap.set(e.id, {
       ...e,
       rank: ranks.get(e.id) ?? 0,
@@ -212,11 +228,62 @@ export function renderErSvg(
     }
   }
 
-  const marginX = 40;
-  const marginY = 36;
-  const gutterX = 148;
-  const gutterY = 96;
-  const gapSameRank = 36;
+  const marginX = 48;
+  const marginY = 40;
+  const gapSameRank = 40;
+
+  // Estimate required lane counts split into ordered gutter zones: leftExit -> adj -> rightEnter
+  const gutterZones = new Map<number, { exit: number; adj: number; enter: number }>();
+  const gutterLabelMax = new Map<number, number>();
+  const getZone = (gIdx: number) => {
+    let z = gutterZones.get(gIdx);
+    if (!z) {
+      z = { exit: 0, adj: 0, enter: 0 };
+      gutterZones.set(gIdx, z);
+    }
+    return z;
+  };
+  const bumpLabel = (gIdx: number, lbl?: string) => {
+    if (!lbl) return;
+    const lw = ceil4(textWidth(lbl, 10.5, false, 0) + 22);
+    gutterLabelMax.set(gIdx, Math.max(gutterLabelMax.get(gIdx) ?? 0, lw));
+  };
+  for (const r of diagram.relations) {
+    const u = entityMap.get(r.from);
+    const v = entityMap.get(r.to);
+    if (!u || !v || u === v) continue;
+    const diff = Math.abs(v.rank - u.rank);
+    if (diff === 0) {
+      getZone(u.rank).exit++;
+      bumpLabel(u.rank, r.label);
+    } else if (diff === 1) {
+      const g = Math.min(u.rank, v.rank);
+      getZone(g).adj++;
+      bumpLabel(g, r.label);
+    } else {
+      const fwd = v.rank > u.rank;
+      if (fwd) {
+        getZone(u.rank).exit++;
+        getZone(Math.max(0, v.rank - 1)).enter++;
+      } else {
+        getZone(Math.max(0, u.rank - 1)).enter++;
+        getZone(v.rank).exit++;
+      }
+    }
+  }
+
+  const gutterSizeLR = (r: number) => {
+    const z = gutterZones.get(r) ?? { exit: 0, adj: 0, enter: 0 };
+    const total = z.exit + z.adj + z.enter;
+    const lblW = Math.min(200, gutterLabelMax.get(r) ?? 0);
+    const skipReserve = (z.exit + z.enter) * 26;
+    return ceil4(Math.max(164, total * 22 + 56, skipReserve + (z.adj ? lblW + 48 : 0)));
+  };
+  const gutterSizeTD = (r: number) => {
+    const z = gutterZones.get(r) ?? { exit: 0, adj: 0, enter: 0 };
+    const total = z.exit + z.adj + z.enter;
+    return ceil4(Math.max(112, total * 24 + 56));
+  };
 
   if (dir === "LR") {
     let x = marginX;
@@ -235,7 +302,7 @@ export function renderErSvg(
         n.cy = n.y + round4(n.h / 2);
         y += n.h + gapSameRank;
       }
-      x += maxW + gutterX;
+      x += maxW + gutterSizeLR(r);
     }
   } else {
     let y = marginY;
@@ -254,11 +321,17 @@ export function renderErSvg(
         n.cy = n.y + round4(n.h / 2);
         x += n.w + gapSameRank;
       }
-      y += maxH + gutterY;
+      y += maxH + gutterSizeTD(r);
     }
   }
 
-  // Allocate ports and route orthogonal relations
+  // Per-rank outer envelopes so skip risers & gutter trunks stay strictly clear of sibling cards
+  const colRight = byRank.map((list) => (list.length ? Math.max(...list.map((n) => n.x + n.w)) : 0));
+  const colLeft = byRank.map((list) => (list.length ? Math.min(...list.map((n) => n.x)) : 0));
+  const rowBottom = byRank.map((list) => (list.length ? Math.max(...list.map((n) => n.y + n.h)) : 0));
+  const rowTop = byRank.map((list) => (list.length ? Math.min(...list.map((n) => n.y)) : 0));
+
+  // Allocate ports sorted by target coordinate to prevent unnecessary crossings
   type RelRoute = {
     rel: ErRelation;
     u: SizedEntity;
@@ -271,108 +344,168 @@ export function renderErSvg(
     toCardPos?: { x: number; y: number };
   };
 
-  const portCounts = new Map<string, number>();
-  const portUsed = new Map<string, number>();
-  for (const r of diagram.relations) {
+  const portReqs = new Map<string, Array<{ relIdx: number; peerCoord: number; role: "u" | "v" }>>();
+  const pushPortReq = (nodeId: string, side: "L" | "R" | "T" | "B", relIdx: number, peerCoord: number, role: "u" | "v") => {
+    const k = `${nodeId}:${side}`;
+    if (!portReqs.has(k)) portReqs.set(k, []);
+    portReqs.get(k)!.push({ relIdx, peerCoord, role });
+  };
+  diagram.relations.forEach((r, relIdx) => {
     const u = entityMap.get(r.from);
     const v = entityMap.get(r.to);
-    if (!u || !v) continue;
-    if (u === v) continue;
-    const sideU = dir === "LR" ? (v.rank >= u.rank ? "R" : "L") : v.rank >= u.rank ? "B" : "T";
-    const sideV = dir === "LR" ? (v.rank >= u.rank ? "L" : "R") : v.rank >= u.rank ? "T" : "B";
-    portCounts.set(`${u.id}:${sideU}`, (portCounts.get(`${u.id}:${sideU}`) ?? 0) + 1);
-    portCounts.set(`${v.id}:${sideV}`, (portCounts.get(`${v.id}:${sideV}`) ?? 0) + 1);
+    if (!u || !v || u === v) return;
+    const sameRank = u.rank === v.rank;
+    const fwd = v.rank > u.rank;
+    const sideU = dir === "LR" ? (sameRank || fwd ? "R" : "L") : sameRank || fwd ? "B" : "T";
+    const sideV = dir === "LR" ? (sameRank ? "R" : fwd ? "L" : "R") : sameRank ? "B" : fwd ? "T" : "B";
+    pushPortReq(u.id, sideU, relIdx, dir === "LR" ? v.cy : v.cx, "u");
+    pushPortReq(v.id, sideV, relIdx, dir === "LR" ? u.cy : u.cx, "v");
+  });
+
+  const resolvedPorts = new Map<string, { x: number; y: number }>();
+  for (const [k, list] of portReqs) {
+    const splitAt = k.lastIndexOf(":");
+    const nodeId = k.slice(0, splitAt);
+    const side = k.slice(splitAt + 1) as "L" | "R" | "T" | "B";
+    const n = entityMap.get(nodeId);
+    if (!n) continue;
+    list.sort((a, b) => a.peerCoord - b.peerCoord || a.relIdx - b.relIdx);
+    const total = list.length;
+    list.forEach((req, idx) => {
+      let pt: { x: number; y: number };
+      if (side === "L" || side === "R") {
+        const usableTop = n.y + Math.min(n.headerH + 10, n.h * 0.36);
+        const span = Math.max(16, n.y + n.h - 12 - usableTop);
+        pt = {
+          x: side === "L" ? n.x : n.x + n.w,
+          y: round4(usableTop + (span * (idx + 1)) / (total + 1)),
+        };
+      } else {
+        pt = {
+          x: round4(n.x + 14 + (Math.max(16, n.w - 28) * (idx + 1)) / (total + 1)),
+          y: side === "T" ? n.y : n.y + n.h,
+        };
+      }
+      resolvedPorts.set(`${req.relIdx}:${req.role}`, pt);
+    });
   }
 
-  const nextPort = (n: SizedEntity, side: "L" | "R" | "T" | "B") => {
-    const k = `${n.id}:${side}`;
-    const total = portCounts.get(k) ?? 1;
-    const idx = portUsed.get(k) ?? 0;
-    portUsed.set(k, idx + 1);
-    if (side === "L" || side === "R") {
-      const usableTop = n.y + Math.min(n.headerH + 10, n.h * 0.4);
-      const span = Math.max(16, n.y + n.h - 12 - usableTop);
-      return {
-        x: side === "L" ? n.x : n.x + n.w,
-        y: round4(usableTop + (span * (idx + 1)) / (total + 1)),
-      };
+  // Allocate unique ordered gutter lanes: exit (near left card) -> adj (middle) -> enter (near right card)
+  const gutterUsed = new Map<number, { exit: number; adj: number; enter: number }>();
+  const allocGutterCoord = (gutterIdx: number, zoneKind: "exit" | "adj" | "enter"): number => {
+    const z = gutterZones.get(gutterIdx) ?? { exit: 0, adj: 0, enter: 0 };
+    let used = gutterUsed.get(gutterIdx);
+    if (!used) {
+      used = { exit: 0, adj: 0, enter: 0 };
+      gutterUsed.set(gutterIdx, used);
     }
-    return {
-      x: round4(n.x + 12 + (Math.max(16, n.w - 24) * (idx + 1)) / (total + 1)),
-      y: side === "T" ? n.y : n.y + n.h,
-    };
+    const localIdx = used[zoneKind]++;
+    const total = Math.max(1, z.exit + z.adj + z.enter);
+    const slotIdx =
+      zoneKind === "exit"
+        ? localIdx
+        : zoneKind === "adj"
+          ? z.exit + localIdx
+          : z.exit + z.adj + localIdx;
+
+    if (dir === "LR") {
+      const leftBound = (colRight[gutterIdx] ?? 0) + 28;
+      const rightBound =
+        gutterIdx + 1 <= maxRank ? (colLeft[gutterIdx + 1] ?? leftBound + 120) - 28 : leftBound + Math.max(80, total * 22);
+      const span = Math.max(24, rightBound - leftBound);
+      const exitReserve = z.exit * 22;
+      const enterReserve = z.enter * 22;
+      if (zoneKind === "exit") {
+        return round4(leftBound + localIdx * 20);
+      }
+      if (zoneKind === "enter") {
+        return round4(rightBound - (z.enter - 1 - localIdx) * 20);
+      }
+      const adjLeft = leftBound + exitReserve + (z.exit ? 18 : 0);
+      const adjRight = rightBound - enterReserve - (z.enter ? 18 : 0);
+      const adjSpan = Math.max(16, adjRight - adjLeft);
+      if (adjRight <= adjLeft) {
+        return round4(leftBound + (span * (slotIdx + 1)) / (total + 1));
+      }
+      return round4(adjLeft + (adjSpan * (localIdx + 1)) / (Math.max(1, z.adj) + 1));
+    }
+    const topBound = (rowBottom[gutterIdx] ?? 0) + 24;
+    const botBound =
+      gutterIdx + 1 <= maxRank ? (rowTop[gutterIdx + 1] ?? topBound + 90) - 24 : topBound + Math.max(70, total * 22);
+    const span = Math.max(16, botBound - topBound);
+    return round4(topBound + (span * (slotIdx + 1)) / (total + 1));
   };
 
   const routes: RelRoute[] = [];
-  const placedBoxes: Rect[] = [...entityMap.values()].map((n) => ({ x: n.x, y: n.y, w: n.w, h: n.h }));
-  const gutterOffset = new Map<number, number>();
+  const entityRects: Rect[] = [...entityMap.values()].map((n) => ({ x: n.x, y: n.y, w: n.w, h: n.h }));
+  const placedBoxes: Rect[] = [...entityRects];
   const boxMinY = Math.min(...[...entityMap.values()].map((n) => n.y));
   const boxMaxY = Math.max(...[...entityMap.values()].map((n) => n.y + n.h));
+  const boxMinX = Math.min(...[...entityMap.values()].map((n) => n.x));
   const boxMaxX = Math.max(...[...entityMap.values()].map((n) => n.x + n.w));
+  const midCanvasY = (boxMinY + boxMaxY) / 2;
+  const midCanvasX = (boxMinX + boxMaxX) / 2;
+  const hasSelfLoop = diagram.relations.some((r) => r.from === r.to);
+  let topBusIdx = 0;
+  let botBusIdx = 0;
 
-  for (const rel of diagram.relations) {
+  diagram.relations.forEach((rel, relIdx) => {
     const u = entityMap.get(rel.from);
     const v = entityMap.get(rel.to);
-    if (!u || !v) continue;
+    if (!u || !v) return;
 
     let pts: { x: number; y: number }[];
     if (u === v) {
       pts = [
-        { x: u.cx - 22, y: u.y },
-        { x: u.cx - 22, y: u.y - 32 },
-        { x: u.cx + 22, y: u.y - 32 },
-        { x: u.cx + 22, y: u.y },
+        { x: u.cx - 24, y: u.y },
+        { x: u.cx - 24, y: u.y - 34 },
+        { x: u.cx + 24, y: u.y - 34 },
+        { x: u.cx + 24, y: u.y },
       ];
     } else if (dir === "LR") {
       const fwd = v.rank > u.rank;
       const sameRank = v.rank === u.rank;
-      const p1 = nextPort(u, sameRank || fwd ? "R" : "L");
-      const p2 = nextPort(v, sameRank ? "R" : fwd ? "L" : "R");
+      const p1 = resolvedPorts.get(`${relIdx}:u`)!;
+      const p2 = resolvedPorts.get(`${relIdx}:v`)!;
       if (Math.abs(v.rank - u.rank) >= 2) {
-        const gIdx = gutterOffset.get(-1) ?? 0;
-        gutterOffset.set(-1, gIdx + 1);
-        const yBus = boxMinY - 26 - gIdx * 22;
-        const gOut = fwd ? u.x + u.w + 20 : u.x - 20;
-        const gIn = fwd ? v.x - 20 : v.x + v.w + 20;
+        const useTop = u.cy + v.cy <= 2 * midCanvasY;
+        const yBus = useTop
+          ? boxMinY - (hasSelfLoop ? 64 : 32) - topBusIdx++ * 28
+          : boxMaxY + 34 + botBusIdx++ * 28;
+        const gOut = allocGutterCoord(fwd ? u.rank : Math.max(0, u.rank - 1), fwd ? "exit" : "enter");
+        const gIn = allocGutterCoord(fwd ? Math.max(0, v.rank - 1) : v.rank, fwd ? "enter" : "exit");
         pts = [p1, { x: gOut, y: p1.y }, { x: gOut, y: yBus }, { x: gIn, y: yBus }, { x: gIn, y: p2.y }, p2];
       } else if (sameRank) {
-        const gIdx = gutterOffset.get(u.rank) ?? 0;
-        gutterOffset.set(u.rank, gIdx + 1);
-        const gx = Math.max(u.x + u.w, v.x + v.w) + 26 + gIdx * 20;
+        const gx = allocGutterCoord(u.rank, "exit");
         pts = [p1, { x: gx, y: p1.y }, { x: gx, y: p2.y }, p2];
-      } else if (Math.abs(p1.y - p2.y) <= 4) {
+      } else if (Math.abs(p1.y - p2.y) <= 2 && !(gutterZones.get(Math.min(u.rank, v.rank))?.exit || gutterZones.get(Math.min(u.rank, v.rank))?.enter)) {
         const my = round4((p1.y + p2.y) / 2);
         pts = [{ x: p1.x, y: my }, { x: p2.x, y: my }];
       } else {
-        const gIdx = gutterOffset.get(Math.min(u.rank, v.rank)) ?? 0;
-        gutterOffset.set(Math.min(u.rank, v.rank), gIdx + 1);
-        const midX = round4((p1.x + p2.x) / 2 + ((gIdx % 3) - 1) * 16);
+        const midX = allocGutterCoord(Math.min(u.rank, v.rank), "adj");
         pts = [p1, { x: midX, y: p1.y }, { x: midX, y: p2.y }, p2];
       }
     } else {
       const fwd = v.rank > u.rank;
       const sameRank = v.rank === u.rank;
-      const p1 = nextPort(u, sameRank || fwd ? "B" : "T");
-      const p2 = nextPort(v, sameRank ? "B" : fwd ? "T" : "B");
+      const p1 = resolvedPorts.get(`${relIdx}:u`)!;
+      const p2 = resolvedPorts.get(`${relIdx}:v`)!;
       if (Math.abs(v.rank - u.rank) >= 2) {
-        const gIdx = gutterOffset.get(-1) ?? 0;
-        gutterOffset.set(-1, gIdx + 1);
-        const xBus = boxMaxX + 32 + gIdx * 24;
-        const gOut = fwd ? u.y + u.h + 18 : u.y - 18;
-        const gIn = fwd ? v.y - 18 : v.y + v.h + 18;
+        const useRight = u.cx + v.cx >= 2 * midCanvasX;
+        const xBus = useRight
+          ? boxMaxX + 36 + topBusIdx++ * 28
+          : boxMinX - 36 - botBusIdx++ * 28;
+        const gOut = allocGutterCoord(fwd ? u.rank : Math.max(0, u.rank - 1), fwd ? "exit" : "enter");
+        const gIn = allocGutterCoord(fwd ? Math.max(0, v.rank - 1) : v.rank, fwd ? "enter" : "exit");
         pts = [p1, { x: p1.x, y: gOut }, { x: xBus, y: gOut }, { x: xBus, y: gIn }, { x: p2.x, y: gIn }, p2];
       } else if (sameRank) {
-        const gIdx = gutterOffset.get(u.rank) ?? 0;
-        gutterOffset.set(u.rank, gIdx + 1);
-        const gy = Math.max(u.y + u.h, v.y + v.h) + 24 + gIdx * 18;
+        const gy = allocGutterCoord(u.rank, "exit");
         pts = [p1, { x: p1.x, y: gy }, { x: p2.x, y: gy }, p2];
-      } else if (Math.abs(p1.x - p2.x) <= 4) {
+      } else if (Math.abs(p1.x - p2.x) <= 2) {
         const mx = round4((p1.x + p2.x) / 2);
         pts = [{ x: mx, y: p1.y }, { x: mx, y: p2.y }];
       } else {
-        const gIdx = gutterOffset.get(Math.min(u.rank, v.rank)) ?? 0;
-        gutterOffset.set(Math.min(u.rank, v.rank), gIdx + 1);
-        const midY = round4((p1.y + p2.y) / 2 + ((gIdx % 3) - 1) * 14);
+        const midY = allocGutterCoord(Math.min(u.rank, v.rank), "adj");
         pts = [p1, { x: p1.x, y: midY }, { x: p2.x, y: midY }, p2];
       }
     }
@@ -382,45 +515,61 @@ export function renderErSvg(
       segs.push({ x1: pts[i].x, y1: pts[i].y, x2: pts[i + 1].x, y2: pts[i + 1].y });
     }
 
-    // Endpoint cardinality positions offset cleanly outside the entity boxes
+    // Endpoint cardinality positions offset cleanly outside entity boxes without overlapping loop legs
     const ep1 = pts[0];
     const ep1Next = pts[1];
     const ep2 = pts[pts.length - 1];
     const ep2Prev = pts[pts.length - 2];
-    const fromCardPos = rel.fromCard
-      ? {
-          x: round4(ep1.x + Math.sign(ep1Next.x - ep1.x) * 16),
-          y: round4(ep1.y + Math.sign(ep1Next.y - ep1.y) * 14 - (ep1.y === ep1Next.y ? 10 : 0)),
-        }
-      : undefined;
-    const toCardPos = rel.toCard
-      ? {
-          x: round4(ep2.x + Math.sign(ep2Prev.x - ep2.x) * 16),
-          y: round4(ep2.y + Math.sign(ep2Prev.y - ep2.y) * 14 - (ep2.y === ep2Prev.y ? 10 : 0)),
-        }
-      : undefined;
+    let fromCardPos: { x: number; y: number } | undefined;
+    let toCardPos: { x: number; y: number } | undefined;
+    if (u === v) {
+      fromCardPos = rel.fromCard ? { x: round4(ep1.x - 12), y: round4(ep1.y - 11) } : undefined;
+      toCardPos = rel.toCard ? { x: round4(ep2.x + 14), y: round4(ep2.y - 11) } : undefined;
+    } else {
+      fromCardPos = rel.fromCard
+        ? {
+            x: round4(ep1.x + Math.sign(ep1Next.x - ep1.x) * 14 + (ep1.x === ep1Next.x ? -10 : 0)),
+            y: round4(ep1.y + Math.sign(ep1Next.y - ep1.y) * 12 - (ep1.y === ep1Next.y ? 9 : 0)),
+          }
+        : undefined;
+      toCardPos = rel.toCard
+        ? {
+            x: round4(ep2.x + Math.sign(ep2Prev.x - ep2.x) * 15 + (ep2.x === ep2Prev.x ? 10 : 0)),
+            y: round4(ep2.y + Math.sign(ep2Prev.y - ep2.y) * 12 - (ep2.y === ep2Prev.y ? 9 : 0)),
+          }
+        : undefined;
+    }
+    for (const [pos, txt] of [
+      [fromCardPos, rel.fromCard],
+      [toCardPos, rel.toCard],
+    ] as const) {
+      if (pos && txt) {
+        const cw = Math.max(14, ceil4(textWidth(txt, 9.5, true, 0) + 4));
+        placedBoxes.push({ x: pos.x - cw / 2, y: pos.y - 6, w: cw, h: 12 });
+      }
+    }
 
     routes.push({ rel, u, v, pts, segs, pathD: "", fromCardPos, toCardPos });
-  }
+  });
 
-  // Place relationship labels without colliding with nodes or other pills
+  // Place relationship labels cleanly along horizontal/long segments without overlapping cards, labels, or other edges
   for (const r of routes) {
     const clean = (r.rel.label ?? "").replace(/\s+/g, " ").trim();
     if (!clean) continue;
     const w = Math.max(46, ceil4(textWidth(clean, 10.5, false, 0) + 18));
     const h = 22;
     const sortedSegs = [...r.segs]
-      .map((s) => ({ s, len: Math.hypot(s.x2 - s.x1, s.y2 - s.y1), isHoriz: s.y1 === s.y2 }))
-      .sort((a, b) => (b.isHoriz ? 1000 : 0) + b.len - ((a.isHoriz ? 1000 : 0) + a.len));
+      .map((s) => ({ s, len: Math.hypot(s.x2 - s.x1, s.y2 - s.y1), isHoriz: Math.abs(s.y1 - s.y2) < 0.5 }))
+      .sort((a, b) => (b.isHoriz ? 10000 : 0) + b.len - ((a.isHoriz ? 10000 : 0) + a.len));
 
     let chosen: Rect | undefined;
     outer: for (const item of sortedSegs) {
-      if (item.len < 24) continue;
-      for (const t of [0.5, 0.4, 0.6, 0.3, 0.7]) {
+      if (item.len < 8) continue;
+      for (const t of [0.5, 0.35, 0.65, 0.25, 0.75, 0.15, 0.85]) {
         const cx = round4(item.s.x1 + (item.s.x2 - item.s.x1) * t);
         const cy = round4(item.s.y1 + (item.s.y2 - item.s.y1) * t);
         const cand: Rect = { x: round4(cx - w / 2), y: round4(cy - h / 2), w, h };
-        if (placedBoxes.some((b) => rectsOverlap(cand, b, 6))) continue;
+        if (placedBoxes.some((b) => rectsOverlap(cand, b, 5))) continue;
         const hitsOther = routes.some(
           (other) => other !== r && other.segs.some((os) => segIntersectsRect(os, cand, 3)),
         );
@@ -431,20 +580,38 @@ export function renderErSvg(
       }
     }
     if (!chosen && sortedSegs.length) {
-      const s = sortedSegs[0].s;
-      const ax = round4((s.x1 + s.x2) / 2);
-      const ay = round4((s.y1 + s.y2) / 2);
-      for (const dy of [0, -16, 16, -28, 28, -40, 40]) {
-        for (const dx of [0, -24, 24]) {
-          const cand: Rect = { x: round4(ax + dx - w / 2), y: round4(ay + dy - h / 2), w, h };
-          if (!placedBoxes.some((b) => rectsOverlap(cand, b, 4))) {
-            chosen = cand;
-            break;
+      for (const requireCleanEdge of [true, false]) {
+        for (const item of sortedSegs) {
+          const ax = round4((item.s.x1 + item.s.x2) / 2);
+          const ay = round4((item.s.y1 + item.s.y2) / 2);
+          for (const dy of [0, -18, 18, -32, 32, -48, 48]) {
+            for (const dx of [0, -28, 28, -56, 56]) {
+              const cand: Rect = { x: round4(ax + dx - w / 2), y: round4(ay + dy - h / 2), w, h };
+              if (placedBoxes.some((b) => rectsOverlap(cand, b, 4))) continue;
+              if (
+                requireCleanEdge &&
+                routes.some((other) => other !== r && other.segs.some((os) => segIntersectsRect(os, cand, 3)))
+              ) {
+                continue;
+              }
+              chosen = cand;
+              break;
+            }
+            if (chosen) break;
           }
+          if (chosen) break;
         }
         if (chosen) break;
       }
-      chosen ??= { x: round4(ax - w / 2), y: round4(ay - h / 2), w, h };
+      if (!chosen) {
+        const s = sortedSegs[0].s;
+        chosen = {
+          x: round4((s.x1 + s.x2) / 2 - w / 2),
+          y: round4((s.y1 + s.y2) / 2 - h / 2),
+          w,
+          h,
+        };
+      }
     }
     if (chosen) {
       placedBoxes.push(chosen);

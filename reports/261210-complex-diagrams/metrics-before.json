@@ -1,0 +1,87 @@
+{
+  "sequence": {
+    "width": 1368,
+    "height": 1480,
+    "participants": 6,
+    "blocks": 3,
+    "blockZOrderInversions": 1,
+    "blockLabelLifelineHits": 4,
+    "noteLifelineCollisions": 0,
+    "clippedElements": 1,
+    "totalDefects": 6
+  },
+  "er": {
+    "width": 1588,
+    "height": 544,
+    "entities": 8,
+    "relations": 13,
+    "edgeCardCrossings": 0,
+    "overlappingEdgeTrunks": 7,
+    "cardLabelCollisions": 0,
+    "pillCollisions": 2,
+    "pillUnrelatedEdgeHits": 2,
+    "totalDefects": 11
+  },
+  "timeline": {
+    "width": 1664,
+    "height": 348,
+    "sectionBars": 4,
+    "sectionBarOverflows": 1,
+    "totalDefects": 1
+  },
+  "layers": {
+    "width": 1384,
+    "height": 600,
+    "aspectRatio": 2.31,
+    "layers": 6,
+    "clipYMisalignments": 11,
+    "excessiveWidthFlag": 1,
+    "totalDefects": 12
+  },
+  "saga": {
+    "width": 2912,
+    "height": 596,
+    "nodes": 13,
+    "edges": 44,
+    "pills": 22,
+    "hairpins": 0,
+    "nodePillHits": 0,
+    "pillPillHits": 0,
+    "pillUnrelatedEdgeHits": 2,
+    "totalDefects": 2
+  },
+  "tla": {
+    "status": "crash",
+    "error": "Cannot read properties of undefined (reading 'w')",
+    "totalDefects": 1
+  },
+  "lean": {
+    "lemmasDrawn": 7,
+    "proofBlocksDrawn": 7,
+    "lemmasGraph": {
+      "width": 760,
+      "height": 652,
+      "nodes": 7,
+      "edges": 6,
+      "pills": 0,
+      "hairpins": 0,
+      "nodePillHits": 0,
+      "pillPillHits": 0,
+      "pillUnrelatedEdgeHits": 0,
+      "totalDefects": 0
+    },
+    "proofGraph": {
+      "width": 920,
+      "height": 736,
+      "nodes": 7,
+      "edges": 12,
+      "pills": 6,
+      "hairpins": 0,
+      "nodePillHits": 0,
+      "pillPillHits": 0,
+      "pillUnrelatedEdgeHits": 0,
+      "totalDefects": 0
+    },
+    "totalDefects": 0
+  }
+}

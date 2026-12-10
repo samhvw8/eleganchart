@@ -116,6 +116,22 @@ export function renderTimelineSvg(
 
   const marginX = 36;
   const colGap = 20;
+
+  // Ensure each phase section bar can accommodate its label without overflowing neighboring bands
+  const secPeriods = new Map<number, typeof allPeriods>();
+  for (const p of allPeriods) {
+    if (!secPeriods.has(p.sectionIdx)) secPeriods.set(p.sectionIdx, []);
+    secPeriods.get(p.sectionIdx)!.push(p);
+  }
+  for (const [secIdx, list] of secPeriods) {
+    const needW = ceil4(textWidth(diagram.sections[secIdx].label.toUpperCase(), 10.5, true, 0.06) + 38);
+    const haveW = list.reduce((s, p) => s + p.colW, 0) + Math.max(0, list.length - 1) * colGap;
+    if (haveW < needW) {
+      const extraPerCol = ceil4((needW - haveW) / list.length);
+      for (const p of list) p.colW += extraPerCol;
+    }
+  }
+
   let xCursor = marginX;
   const colPositions: Array<{ x: number; cx: number }> = [];
   for (const p of allPeriods) {
@@ -277,7 +293,11 @@ export function renderLayerStackSvg(
     ),
   );
 
-  // Compute item pill/card widths inside each layer
+  const maxRowTarget = 840;
+  const itemGapX = 12;
+  const itemGapY = 12;
+
+  // Compute item pill/card widths and wrap dense layers cleanly into balanced rows
   const sizedLayers = layers.map((l, li) => {
     const color = l.phaseColor ?? PHASE_CYCLE[li % PHASE_CYCLE.length];
     const pal =
@@ -290,20 +310,49 @@ export function renderLayerStackSvg(
       const h = it.detail ? 48 : 34;
       return { ...it, w, h, badgeW };
     });
-    const itemsRowW = items.reduce((s, it) => s + it.w, 0) + Math.max(0, items.length - 1) * 12;
-    const layerH = ceil4(Math.max(72, (items.length ? Math.max(...items.map((it) => it.h)) : 40) + 28));
-    return { layer: l, pal, items, itemsRowW, h: layerH };
+    const rows: Array<{ items: typeof items; width: number; height: number }> = [];
+    let curRow: typeof items = [];
+    let curW = 0;
+    for (const it of items) {
+      const addW = (curRow.length ? itemGapX : 0) + it.w;
+      if (curRow.length && curW + addW > maxRowTarget) {
+        rows.push({
+          items: curRow,
+          width: curW,
+          height: Math.max(...curRow.map((r) => r.h)),
+        });
+        curRow = [it];
+        curW = it.w;
+      } else {
+        curRow.push(it);
+        curW += addW;
+      }
+    }
+    if (curRow.length) {
+      rows.push({
+        items: curRow,
+        width: curW,
+        height: Math.max(...curRow.map((r) => r.h)),
+      });
+    }
+    const itemsBlockH = rows.reduce((s, r) => s + r.height, 0) + Math.max(0, rows.length - 1) * itemGapY;
+    const maxRowW = rows.length ? Math.max(...rows.map((r) => r.width)) : 0;
+    const layerH = ceil4(Math.max(72, itemsBlockH + 28));
+    return { layer: l, pal, rows, maxRowW, itemsBlockH, h: layerH, y: 0 };
   });
 
-  const maxItemsW = Math.max(360, ...sizedLayers.map((s) => s.itemsRowW));
+  const maxItemsW = Math.max(360, ...sizedLayers.map((s) => s.maxRowW));
   const marginX = 36;
   const marginY = 32;
   const layerGap = 16;
   const layerW = ceil4(labelColW + 24 + maxItemsW + 24);
   const svgW = Math.max(760, ceil4(layerW + marginX * 2));
-  const totalLayersH =
-    sizedLayers.reduce((s, l) => s + l.h, 0) + Math.max(0, sizedLayers.length - 1) * layerGap;
-  const svgH = Math.max(220, ceil4(marginY * 2 + totalLayersH));
+  let lyCursor = marginY;
+  for (const sl of sizedLayers) {
+    sl.y = lyCursor;
+    lyCursor += sl.h + layerGap;
+  }
+  const svgH = Math.max(220, ceil4(lyCursor - layerGap + marginY));
 
   const rootId = `${slugPrefix}-0-svg`;
   const titleId = `${slugPrefix}-0-title`;
@@ -324,7 +373,7 @@ export function renderLayerStackSvg(
   ];
   sizedLayers.forEach((sl, idx) => {
     out.push(
-      `  <clipPath id="${mPrefix}lclip-${idx}"><rect x="${marginX}" y="${marginY}" width="${layerW}" height="${sl.h}" rx="12"/></clipPath>`,
+      `  <clipPath id="${mPrefix}lclip-${idx}"><rect x="${marginX}" y="${sl.y}" width="${layerW}" height="${sl.h}" rx="12"/></clipPath>`,
     );
   });
   out.push(
@@ -333,13 +382,13 @@ export function renderLayerStackSvg(
     `<rect width="${svgW}" height="${svgH}" fill="url(#${mPrefix}grid)"/>`,
   );
 
-  let ly = marginY;
   sizedLayers.forEach((sl, idx) => {
     const x = marginX;
+    const ly = sl.y;
     out.push(`<g class="node ${sl.pal.cssClass}" data-id="${escXml(sl.layer.id)}">`);
     out.push(
       `  <rect class="node-bg" x="${x}" y="${ly}" width="${layerW}" height="${sl.h}" rx="12" fill="${sl.pal.fill}" stroke="${sl.pal.stroke}" stroke-width="1.35" filter="url(#${mPrefix}shadow)"/>`,
-      `  <rect x="${x}" y="${ly}" width="5.5" height="${sl.h}" rx="2" fill="${sl.pal.accent}"/>`,
+      `  <rect x="${x}" y="${ly}" width="5.5" height="${sl.h}" fill="${sl.pal.accent}" clip-path="url(#${mPrefix}lclip-${idx})"/>`,
       `  <line x1="${x + labelColW}" y1="${ly + 12}" x2="${x + labelColW}" y2="${ly + sl.h - 12}" stroke="${sl.pal.stroke}" stroke-opacity="0.35" stroke-width="1"/>`,
     );
 
@@ -354,35 +403,37 @@ export function renderLayerStackSvg(
       );
     }
 
-    let ix = x + labelColW + 20;
-    for (const it of sl.items) {
-      const iy = ly + round4((sl.h - it.h) / 2);
-      out.push(
-        `  <rect x="${ix}" y="${iy}" width="${it.w}" height="${it.h}" rx="8" fill="var(--sc-pill-bg)" stroke="${sl.pal.stroke}" stroke-opacity="0.55" stroke-width="1"/>`,
-      );
-      let tx = ix + 12;
-      const topY = it.detail ? iy + 15 : iy + round4(it.h / 2);
-      if (it.badge) {
-        const bw = Math.max(24, ceil4(textWidth(it.badge, 8, true, 0.05) + 12));
+    let ry = ly + round4((sl.h - sl.itemsBlockH) / 2);
+    for (const row of sl.rows) {
+      let ix = x + labelColW + 20;
+      for (const it of row.items) {
+        const iy = ry + round4((row.height - it.h) / 2);
         out.push(
-          `  <rect x="${tx}" y="${topY - 7}" width="${bw}" height="14" rx="4" fill="${sl.pal.pillFill}" stroke="${sl.pal.tagStroke}" stroke-width="0.8"/>`,
-          `  <text x="${tx + round4(bw / 2)}" y="${topY}" fill="${sl.pal.subText}" font-size="7.5" font-weight="700" font-family="${FONT_MONO}" text-anchor="middle" dominant-baseline="central">${escXml(it.badge)}</text>`,
+          `  <rect x="${ix}" y="${iy}" width="${it.w}" height="${it.h}" rx="8" fill="var(--sc-pill-bg)" stroke="${sl.pal.stroke}" stroke-opacity="0.55" stroke-width="1"/>`,
         );
-        tx += bw + 7;
-      }
-      out.push(
-        `  <text x="${tx}" y="${topY}" fill="var(--sc-ink)" font-size="12" font-weight="600" font-family="${FONT_SANS}" dominant-baseline="central">${escXml(it.label)}</text>`,
-      );
-      if (it.detail) {
+        let tx = ix + 12;
+        const topY = it.detail ? iy + 15 : iy + round4(it.h / 2);
+        if (it.badge) {
+          const bw = Math.max(24, ceil4(textWidth(it.badge, 8, true, 0.05) + 12));
+          out.push(
+            `  <rect x="${tx}" y="${topY - 7}" width="${bw}" height="14" rx="4" fill="${sl.pal.pillFill}" stroke="${sl.pal.tagStroke}" stroke-width="0.8"/>`,
+            `  <text x="${tx + round4(bw / 2)}" y="${topY}" fill="${sl.pal.subText}" font-size="7.5" font-weight="700" font-family="${FONT_MONO}" text-anchor="middle" dominant-baseline="central">${escXml(it.badge)}</text>`,
+          );
+          tx += bw + 7;
+        }
         out.push(
-          `  <text x="${ix + 12}" y="${iy + 34}" fill="var(--sc-muted)" font-size="9.5" font-family="${FONT_SANS}" dominant-baseline="central">${escXml(it.detail)}</text>`,
+          `  <text x="${tx}" y="${topY}" fill="var(--sc-ink)" font-size="12" font-weight="600" font-family="${FONT_SANS}" dominant-baseline="central">${escXml(it.label)}</text>`,
         );
+        if (it.detail) {
+          out.push(
+            `  <text x="${ix + 12}" y="${iy + 34}" fill="var(--sc-muted)" font-size="9.5" font-family="${FONT_SANS}" dominant-baseline="central">${escXml(it.detail)}</text>`,
+          );
+        }
+        ix += it.w + itemGapX;
       }
-      ix += it.w + 12;
+      ry += row.height + itemGapY;
     }
-    void idx;
     out.push(`</g>`);
-    ly += sl.h + layerGap;
   });
 
   out.push(`</svg>`);

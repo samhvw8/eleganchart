@@ -1,0 +1,70 @@
+%% title: Multi-Tenant SaaS Billing & Audit Schema
+%% phase: TENANT=tan:Tenancy, USER=tan:Tenancy, PLAN=purple:Catalog, SUBSCRIPTION=blue:Billing, INVOICE=blue:Billing, PAYMENT=teal:Settlement, USAGE_EVENT=orange:Metering, AUDIT_LOG=orange:Telemetry
+erDiagram
+  TENANT {
+    uuid id PK
+    string slug UK
+    string region
+    timestamp created_at
+  }
+  USER {
+    uuid id PK
+    uuid tenant_id FK
+    uuid manager_id FK
+    string email UK
+    string role
+  }
+  PLAN {
+    uuid id PK
+    string code UK
+    int monthly_cents
+    int seat_limit
+  }
+  SUBSCRIPTION {
+    uuid id PK
+    uuid tenant_id FK
+    uuid plan_id FK
+    string status
+    timestamp period_end
+  }
+  INVOICE {
+    uuid id PK
+    uuid subscription_id FK
+    uuid tenant_id FK
+    int amount_due_cents
+    string currency
+  }
+  PAYMENT {
+    uuid id PK
+    uuid invoice_id FK
+    string provider_ref UK
+    int captured_cents
+    string status
+  }
+  USAGE_EVENT {
+    uuid id PK
+    uuid tenant_id FK
+    uuid subscription_id FK
+    string metric_key
+    int quantity
+  }
+  AUDIT_LOG {
+    uuid id PK
+    uuid tenant_id FK
+    uuid actor_id FK
+    string action
+    timestamp recorded_at
+  }
+  TENANT ||--o{ USER : "owns members"
+  USER ||--o{ USER : "manages"
+  TENANT ||--o{ SUBSCRIPTION : "subscribes"
+  PLAN ||--o{ SUBSCRIPTION : "governs pricing"
+  SUBSCRIPTION ||--|{ INVOICE : "bills period"
+  TENANT ||--o{ INVOICE : "account statement"
+  INVOICE ||--o{ PAYMENT : "settled by"
+  SUBSCRIPTION ||--o{ USAGE_EVENT : "meters quota"
+  TENANT ||--o{ USAGE_EVENT : "usage rollup"
+  USER ||--o{ AUDIT_LOG : "emits audit"
+  TENANT ||--o{ AUDIT_LOG : "compliance trail"
+  PAYMENT ||--o{ AUDIT_LOG : "settlement trace"
+  PLAN ||--o{ INVOICE : "rate schedule"

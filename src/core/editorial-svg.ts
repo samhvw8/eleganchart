@@ -1714,8 +1714,11 @@ function buildSectionSvg(
   const reqGroupKey = new Map<string, { groupKey: string; index: number }>();
 
   for (const [key, reqs] of portGroups) {
-    const [nodeId, side] = key.split(":") as [string, Side];
-    const node = nodeMap.get(nodeId)!;
+    const splitAt = key.lastIndexOf(":");
+    const nodeId = key.slice(0, splitAt);
+    const side = key.slice(splitAt + 1) as Side;
+    const node = nodeMap.get(nodeId);
+    if (!node) continue;
     reqs.sort((a, b) => {
       if (a.peerPos !== b.peerPos) return a.peerPos - b.peerPos;
       const pa = a.kind === "edge" ? (a.ce.pairOrder ?? 0) : -1;

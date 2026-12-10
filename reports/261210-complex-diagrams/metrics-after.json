@@ -1,0 +1,97 @@
+{
+  "sequence": {
+    "width": 1488,
+    "height": 1524,
+    "participants": 6,
+    "blocks": 3,
+    "blockZOrderInversions": 0,
+    "blockLabelLifelineHits": 0,
+    "noteLifelineCollisions": 0,
+    "clippedElements": 0,
+    "totalDefects": 0
+  },
+  "er": {
+    "width": 1856,
+    "height": 632,
+    "entities": 8,
+    "relations": 13,
+    "edgeCardCrossings": 0,
+    "overlappingEdgeTrunks": 0,
+    "cardLabelCollisions": 0,
+    "pillCollisions": 0,
+    "pillUnrelatedEdgeHits": 0,
+    "totalDefects": 0
+  },
+  "timeline": {
+    "width": 1832,
+    "height": 348,
+    "sectionBars": 4,
+    "sectionBarOverflows": 0,
+    "totalDefects": 0
+  },
+  "layers": {
+    "width": 1136,
+    "height": 840,
+    "aspectRatio": 1.35,
+    "layers": 6,
+    "clipYMisalignments": 0,
+    "excessiveWidthFlag": 0,
+    "totalDefects": 0
+  },
+  "saga": {
+    "width": 2912,
+    "height": 596,
+    "nodes": 13,
+    "edges": 44,
+    "pills": 22,
+    "hairpins": 0,
+    "nodePillHits": 0,
+    "pillPillHits": 0,
+    "pillUnrelatedEdgeHits": 2,
+    "totalDefects": 2
+  },
+  "tla": {
+    "status": "ok",
+    "states": 29,
+    "steps": 50,
+    "width": 2340,
+    "height": 1148,
+    "nodes": 22,
+    "edges": 88,
+    "pills": 44,
+    "hairpins": 0,
+    "nodePillHits": 0,
+    "pillPillHits": 0,
+    "pillUnrelatedEdgeHits": 2,
+    "totalDefects": 2
+  },
+  "lean": {
+    "lemmasDrawn": 7,
+    "proofBlocksDrawn": 7,
+    "lemmasGraph": {
+      "width": 760,
+      "height": 652,
+      "nodes": 7,
+      "edges": 6,
+      "pills": 0,
+      "hairpins": 0,
+      "nodePillHits": 0,
+      "pillPillHits": 0,
+      "pillUnrelatedEdgeHits": 0,
+      "totalDefects": 0
+    },
+    "proofGraph": {
+      "width": 920,
+      "height": 736,
+      "nodes": 7,
+      "edges": 12,
+      "pills": 6,
+      "hairpins": 0,
+      "nodePillHits": 0,
+      "pillPillHits": 0,
+      "pillUnrelatedEdgeHits": 0,
+      "totalDefects": 0
+    },
+    "totalDefects": 0
+  }
+}

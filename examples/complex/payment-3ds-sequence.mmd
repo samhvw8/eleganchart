@@ -1,0 +1,37 @@
+%% title: 3DS2 Card Payment & Ledger Reconciliation
+%% phase: customer=tan:Client, ui=tan:Client, payment=blue:Orchestrator, acs=purple:3DS Challenge, network=orange:Acquirer, ledger=teal:Settlement
+sequenceDiagram
+  actor customer as Customer
+  participant ui as Checkout UI
+  participant payment as Payment API
+  participant acs as 3DS ACS
+  participant network as Card Network
+  participant ledger as Ledger
+  customer->>ui: Submit card & billing details
+  ui->>payment: POST /v2/payments/authorize
+  payment->>payment: Run velocity & fraud rules
+  payment->>network: Authorize PAN + AVS check
+  network-->>payment: 3DS2 challenge required (step-up)
+  Note right of payment: Risk score 0.74 triggers SCA flow
+  alt Step-up frictionless or challenge
+    payment-->>ui: Return ACS challenge URL
+    ui->>acs: Redirect customer to 3DS ACS
+    loop Poll challenge status (max 3 attempts)
+      ui->>payment: GET /v2/payments/status
+      payment->>acs: Query PaRes authentication status
+      acs-->>payment: Pending or CAVV token
+    end
+    payment-->>ui: Challenge approved (CAVV attached)
+  else Soft decline recovery
+    payment->>network: Retry with network token fallback
+    network-->>payment: Soft approval granted
+  end
+  opt Capture authorized funds immediately
+    payment->>network: POST /capture (idempotency_key)
+    network-->>payment: Settlement reference captured
+    payment->>ledger: Append authorized & captured entries
+    ledger->>ledger: Reconcile double-entry batch
+  end
+  ledger-->>payment: Journal commit confirmed
+  payment-->>ui: 200 PaymentConfirmed (receipt_id)
+  ui-->>customer: Show confirmed order receipt

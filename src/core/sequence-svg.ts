@@ -110,10 +110,11 @@ export function renderSequenceSvg(
     const clean = ev.label.replace(/\s+/g, " ").trim();
     const pillW = Math.max(54, ceil4(textWidth(clean, 10.5, false, 0) + 22));
     if (fi === ti) {
+      const needRight = ceil4(46 + 10 + pillW + 24);
       if (fi === colCount - 1) {
-        rightSelfPad = Math.max(rightSelfPad, ceil4(Math.max(72, pillW / 2 + 56)));
+        rightSelfPad = Math.max(rightSelfPad, needRight);
       } else {
-        gaps[fi] = Math.max(gaps[fi], ceil4(pillW + 72));
+        gaps[fi] = Math.max(gaps[fi], needRight + 16);
       }
       continue;
     }
@@ -127,7 +128,7 @@ export function renderSequenceSvg(
     }
   }
 
-  // Reserve note widths on leftmost / rightmost edges
+  // Reserve note widths on outer edges AND inner columns so notes never collide with adjacent lifelines
   let leftNotePad = 0;
   let rightNotePad = 0;
   for (const ev of diagram.events) {
@@ -136,8 +137,13 @@ export function renderSequenceSvg(
     if (!ti.length) continue;
     const lines = wrapText(ev.text, 26, 3);
     const nw = ceil4(Math.max(112, Math.max(...lines.map((l) => textWidth(l, 10, false, 0))) + 24));
-    if (ev.placement === "left" && ti[0] === 0) leftNotePad = Math.max(leftNotePad, nw + 24);
-    if (ev.placement === "right" && ti[0] === colCount - 1) rightNotePad = Math.max(rightNotePad, nw + 24);
+    if (ev.placement === "left") {
+      if (ti[0] === 0) leftNotePad = Math.max(leftNotePad, nw + 24);
+      else gaps[ti[0] - 1] = Math.max(gaps[ti[0] - 1], ceil4(nw + 44));
+    } else if (ev.placement === "right") {
+      if (ti[0] === colCount - 1) rightNotePad = Math.max(rightNotePad, nw + 24);
+      else gaps[ti[0]] = Math.max(gaps[ti[0]], ceil4(nw + 44));
+    }
   }
 
   const marginX = 40;
@@ -185,28 +191,28 @@ export function renderSequenceSvg(
 
   for (const ev of diagram.events) {
     if (ev.kind === "blockStart") {
-      y += 8;
+      y += 12;
       const b: OpenBlock = {
         blockKind: ev.blockKind.toUpperCase(),
         label: ev.label,
         yStart: y,
-        yEnd: y + 36,
+        yEnd: y + 38,
         depth: blockStack.length,
         dividers: [],
       };
       blockStack.push(b);
-      y += 30;
+      y += 34;
     } else if (ev.kind === "blockElse") {
       const top = blockStack.at(-1);
       if (top) {
-        y += 6;
+        y += 8;
         top.dividers.push({ y, label: ev.label });
-        y += 24;
+        y += 28;
       }
     } else if (ev.kind === "blockEnd") {
       const done = blockStack.pop();
       if (done) {
-        y += 6;
+        y += 10;
         done.yEnd = y;
         blocks.push(done);
         y += 14;
@@ -313,35 +319,23 @@ export function renderSequenceSvg(
     `<rect width="${svgW}" height="${svgH}" fill="url(#${mPrefix}grid)"/>`,
   );
 
-  // Structural blocks behind lifelines
+  // Draw structural blocks sorted outer -> inner so nested inner blocks stack cleanly on top
+  blocks.sort((a, b) => a.depth - b.depth);
   const frameLeftBase = Math.max(20, colCx[0] - boxSpecs[0].w / 2 - 16);
   const frameRightBase = Math.min(svgW - 20, colCx[colCount - 1] + boxSpecs[colCount - 1].w / 2 + 16);
   for (const b of blocks) {
-    const bx = frameLeftBase + b.depth * 10;
-    const bw = Math.max(120, frameRightBase - b.depth * 10 - bx);
+    const bx = frameLeftBase + b.depth * 12;
+    const bw = Math.max(120, frameRightBase - b.depth * 12 - bx);
     const bh = Math.max(36, b.yEnd - b.yStart);
+    const bgFill = b.depth > 0 ? "var(--sc-paper)" : "var(--sc-zone-fill)";
+    const bgOp = b.depth > 0 ? ` fill-opacity="0.72"` : "";
     out.push(
-      `<g class="seq-block"><rect x="${bx}" y="${b.yStart}" width="${bw}" height="${bh}" rx="8" fill="var(--sc-zone-fill)" stroke="var(--sc-zone-stroke)" stroke-width="1"/>`,
+      `<g class="seq-block"><rect x="${bx}" y="${b.yStart}" width="${bw}" height="${bh}" rx="8" fill="${bgFill}"${bgOp} stroke="var(--sc-zone-stroke)" stroke-width="${b.depth > 0 ? "1.15" : "1"}"/>`,
     );
-    const kw = ceil4(textWidth(b.blockKind, 8, true, 0.1) + 14);
-    out.push(
-      `  <rect x="${bx}" y="${b.yStart}" width="${kw}" height="18" rx="6" fill="var(--sc-pill-bg)" stroke="var(--sc-zone-stroke)" stroke-width="1"/>`,
-      `  <text x="${bx + round4(kw / 2)}" y="${b.yStart + 9}" fill="var(--sc-ink)" font-size="8" font-weight="700" font-family="${FONT_MONO}" text-anchor="middle" dominant-baseline="central" letter-spacing="0.08em">${escXml(b.blockKind)}</text>`,
-    );
-    if (b.label) {
-      out.push(
-        `  <text x="${bx + kw + 10}" y="${b.yStart + 9}" fill="var(--sc-muted)" font-size="10" font-weight="600" font-family="${FONT_MONO}" dominant-baseline="central">[${escXml(b.label)}]</text>`,
-      );
-    }
     for (const d of b.dividers) {
       out.push(
         `  <line x1="${bx}" y1="${d.y}" x2="${bx + bw}" y2="${d.y}" stroke="var(--sc-zone-stroke)" stroke-width="1" stroke-dasharray="4,3"/>`,
       );
-      if (d.label) {
-        out.push(
-          `  <text x="${bx + 12}" y="${d.y + 12}" fill="var(--sc-muted)" font-size="9.5" font-weight="600" font-family="${FONT_MONO}" dominant-baseline="central">[${escXml(d.label)}]</text>`,
-        );
-      }
     }
     out.push(`</g>`);
   }
@@ -352,6 +346,40 @@ export function renderSequenceSvg(
     out.push(
       `<line x1="${cx}" y1="${topBoxY + headH}" x2="${cx}" y2="${botBoxY}" stroke="var(--sc-paper-border)" stroke-width="1.5" stroke-dasharray="5,4"/>`,
     );
+  }
+
+  // Block badges & condition labels painted ABOVE lifelines with solid pill backdrops
+  for (const b of blocks) {
+    const bx = frameLeftBase + b.depth * 12;
+    const kw = ceil4(textWidth(b.blockKind, 8, true, 0.1) + 14);
+    out.push(`<g class="seq-block-labels">`);
+    out.push(
+      `  <rect x="${bx}" y="${b.yStart}" width="${kw}" height="18" rx="6" fill="var(--sc-pill-bg)" stroke="var(--sc-zone-stroke)" stroke-width="1"/>`,
+      `  <text x="${bx + round4(kw / 2)}" y="${b.yStart + 9}" fill="var(--sc-ink)" font-size="8" font-weight="700" font-family="${FONT_MONO}" text-anchor="middle" dominant-baseline="central" letter-spacing="0.08em">${escXml(b.blockKind)}</text>`,
+    );
+    if (b.label) {
+      const condText = `[${b.label}]`;
+      const cw = ceil4(textWidth(condText, 10, true, 0) + 14);
+      const cx = bx + kw + 6;
+      const cy = b.yStart + 2;
+      out.push(
+        `  <rect x="${cx}" y="${cy}" width="${cw}" height="16" rx="5" fill="var(--sc-paper)" fill-opacity="0.96" stroke="var(--sc-zone-stroke)" stroke-opacity="0.55" stroke-width="0.7"/>`,
+        `  <text x="${cx + 7}" y="${cy + 8}" fill="var(--sc-muted)" font-size="10" font-weight="600" font-family="${FONT_MONO}" dominant-baseline="central">${escXml(condText)}</text>`,
+      );
+    }
+    for (const d of b.dividers) {
+      if (d.label) {
+        const condText = `[${d.label}]`;
+        const cw = ceil4(textWidth(condText, 9.5, true, 0) + 14);
+        const cx = bx + 10;
+        const cy = d.y + 4;
+        out.push(
+          `  <rect x="${cx}" y="${cy}" width="${cw}" height="16" rx="5" fill="var(--sc-paper)" fill-opacity="0.96" stroke="var(--sc-zone-stroke)" stroke-opacity="0.55" stroke-width="0.7"/>`,
+          `  <text x="${cx + 7}" y="${cy + 8}" fill="var(--sc-muted)" font-size="9.5" font-weight="600" font-family="${FONT_MONO}" dominant-baseline="central">${escXml(condText)}</text>`,
+        );
+      }
+    }
+    out.push(`</g>`);
   }
 
   // Notes

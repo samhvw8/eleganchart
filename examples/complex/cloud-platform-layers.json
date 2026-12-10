@@ -1,0 +1,88 @@
+{
+  "kind": "layers",
+  "id": "cloud-platform-layers",
+  "title": "Cloud Control & Data Plane Architecture",
+  "subtitle": "Six-layer production topology across edge ingress, orchestration, formal verification, and telemetry",
+  "layers": [
+    {
+      "id": "edge",
+      "label": "Edge & Ingress",
+      "subtitle": "L7 Traffic",
+      "phaseColor": "tan",
+      "items": [
+        { "badge": "DNS", "label": "Anycast Edge", "detail": "Geo-routed health checks" },
+        { "badge": "WAF", "label": "Bot & Rate Guard", "detail": "Token-bucket L7 limits" },
+        { "badge": "TLS", "label": "mTLS Terminators", "detail": "ALPN h2/h3 strict cipher" },
+        { "badge": "GW", "label": "API Gateway", "detail": "JWT & schema validation" },
+        { "badge": "CDN", "label": "Static Cache", "detail": "Immutable asset digest" }
+      ]
+    },
+    {
+      "id": "workflow",
+      "label": "Workflow Plane",
+      "subtitle": "Orchestration",
+      "phaseColor": "blue",
+      "items": [
+        { "badge": "SAGA", "label": "Order Coordinator", "detail": "Compensating step state" },
+        { "badge": "3DS", "label": "Payment Router", "detail": "Acquirer failover rules" },
+        { "badge": "IDEM", "label": "Idempotency Store", "detail": "24h deduplication window" },
+        { "badge": "Q", "label": "Async Work Queue", "detail": "Dead-letter backoff retries" },
+        { "badge": "CRON", "label": "Billing Scheduler", "detail": "End-of-period rating jobs" },
+        { "badge": "LOCK", "label": "Distributed Lease", "detail": "Fencing token arbitration" }
+      ]
+    },
+    {
+      "id": "formal",
+      "label": "Verification Gate",
+      "subtitle": "TLA+ & Lean 4",
+      "phaseColor": "purple",
+      "items": [
+        { "badge": "TLA+", "label": "Everystate Checker", "detail": "BFS safety invariant check" },
+        { "badge": "LEAN", "label": "Proof Elaborator", "detail": "Zero sorry & axiom audit" },
+        { "badge": "DIFF", "label": "Schema Gate", "detail": "Backward compatibility check" },
+        { "badge": "FUZZ", "label": "Geometry Oracle", "detail": "40-graph invariant suite" },
+        { "badge": "SLO", "label": "Canary Verifier", "detail": "Automated rollback trigger" }
+      ]
+    },
+    {
+      "id": "domain",
+      "label": "Core Services",
+      "subtitle": "Domain APIs",
+      "phaseColor": "teal",
+      "items": [
+        { "badge": "AUTH", "label": "Identity Service", "detail": "PKCE, OIDC & RBAC claims" },
+        { "badge": "ACCT", "label": "Tenant Directory", "detail": "Org hierarchy & quotas" },
+        { "badge": "BILL", "label": "Invoice Engine", "detail": "Proration & tax rules" },
+        { "badge": "LEDGER", "label": "Double-Entry Core", "detail": "Immutable journal append" },
+        { "badge": "METER", "label": "Usage Aggregator", "detail": "Streaming rollup counters" }
+      ]
+    },
+    {
+      "id": "storage",
+      "label": "State & Storage",
+      "subtitle": "Persistence",
+      "phaseColor": "orange",
+      "items": [
+        { "badge": "PG", "label": "Primary Postgres", "detail": "Multi-AZ sync replication" },
+        { "badge": "REDIS", "label": "Session Cache", "detail": "Clustered ephemeral state" },
+        { "badge": "KAFKA", "label": "Event Backbone", "detail": "Partitioned outbox stream" },
+        { "badge": "OLAP", "label": "ClickHouse Sink", "detail": "Sub-second billing analytics" },
+        { "badge": "BLOB", "label": "Encrypted Archive", "detail": "WORM audit retention" },
+        { "badge": "KMS", "label": "Hardware HSM", "detail": "Envelope key rotation" }
+      ]
+    },
+    {
+      "id": "telemetry",
+      "label": "Observability",
+      "subtitle": "Audit & SRE",
+      "phaseColor": "yellow",
+      "items": [
+        { "badge": "OTEL", "label": "Trace Collector", "detail": "W3C traceparent spans" },
+        { "badge": "PROM", "label": "Metrics TSDB", "detail": "RED & saturation alerts" },
+        { "badge": "LOG", "label": "Structured SIEM", "detail": "Tamper-evident audit sink" },
+        { "badge": "PAGER", "label": "Incident Router", "detail": "Runbook & on-call paging" },
+        { "badge": "CHAOS", "label": "Fault Injector", "detail": "Scheduled AZ drain drills" }
+      ]
+    }
+  ]
+}

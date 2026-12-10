@@ -80,3 +80,69 @@ test("CLI lean subcommand elaborates Proof.lean live and generates themed lemmas
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("CLI tla subcommand checks TwoPhaseCommit.tla with colon-containing state labels without crashing", () => {
+  const spec = path.join(ROOT, "examples/formal/TwoPhaseCommit.tla");
+  const cfg = path.join(ROOT, "examples/formal/TwoPhaseCommit.cfg");
+  const view = path.join(ROOT, "examples/formal/tpc-view.mjs");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "eleganchart-tpc-"));
+  const outDir = path.join(tmp, "out");
+  try {
+    const res = spawnSync(
+      CLI,
+      [
+        "tla",
+        spec,
+        "--config",
+        cfg,
+        "--view",
+        view,
+        "--theme",
+        "light",
+        "--profile",
+        "editorial-warm",
+        "--out",
+        outDir,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const svg = fs.readFileSync(path.join(outDir, "chart.svg"), "utf8");
+    assert.ok(svg.includes("TM:init"));
+    assert.ok(svg.includes("TM:committed"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("CLI lean subcommand elaborates multi-lemma ComplexProof.lean with branching induction proof tree", () => {
+  const leanFile = path.join(ROOT, "examples/formal/lean-demo/ComplexProof.lean");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "eleganchart-complex-lean-"));
+  const outDir = path.join(tmp, "proof-out");
+  try {
+    const res = spawnSync(
+      CLI,
+      [
+        "lean",
+        leanFile,
+        "EleganchartComplex.list_rev_roundtrip",
+        "--tactics",
+        "--profile",
+        "blueprint",
+        "--theme",
+        "dark",
+        "--out",
+        outDir,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    assert.ok(res.stdout.includes("Lemmas: 7 drawn of 7"));
+    assert.ok(res.stdout.includes("Proof blocks: 7 drawn of 7"));
+    assert.ok(fs.existsSync(path.join(outDir, "proof.svg")));
+    assert.ok(fs.existsSync(path.join(outDir, "lemmas.svg")));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

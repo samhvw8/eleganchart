@@ -1,0 +1,47 @@
+%% title: Distributed Order Fulfillment Saga
+%% phase: received=tan:Intake, validated=tan:Intake, fraud_hold=tan:Intake, inv_reserved=blue:Reservation, inv_retry=blue:Reservation, pay_pending=blue:Reservation, captured=teal:Settlement, shipped=teal:Settlement, delivered=teal:Settlement, compensating=orange:Compensation, refunded=orange:Compensation, canceled=orange:Compensation, dead_letter=orange:Compensation
+%% tone: fraud_hold=warn, inv_retry=warn, dead_letter=focal, delivered=closed
+%% tag: fraud_hold=HOLD, dead_letter=MANUAL
+%% badge: validated=R1, inv_reserved=R2, captured=R3, refunded=R4
+stateDiagram-v2
+  direction LR
+  state "Order Received" as received
+  state "Schema & Policy Validated" as validated
+  state "Fraud Review Hold" as fraud_hold
+  state "Inventory Reserved" as inv_reserved
+  state "Stock Lock Retry" as inv_retry
+  state "Payment Pending" as pay_pending
+  state "Funds Captured" as captured
+  state "Carrier Dispatched" as shipped
+  state "Order Delivered" as delivered
+  state "Release Reservations" as compensating
+  state "Payment Refunded" as refunded
+  state "Order Canceled" as canceled
+  state "Saga Dead Letter" as dead_letter
+
+  [*] --> received
+  received --> validated : Parse cart & limits
+  received --> canceled : Invalid payload
+  validated --> fraud_hold : High risk score
+  fraud_hold --> validated : Analyst approves
+  fraud_hold --> canceled : Analyst rejects
+  validated --> inv_reserved : Lock warehouse stock
+  validated --> inv_retry : Contention lock timeout
+  inv_retry --> inv_retry : Backoff retry
+  inv_retry --> inv_reserved : Lock acquired
+  inv_retry --> canceled : Out of stock
+  inv_reserved --> pay_pending : Create payment intent
+  inv_reserved --> compensating : Order TTL expired
+  pay_pending --> captured : Acquirer settle ok
+  pay_pending --> compensating : Payment declined
+  captured --> shipped : Generate shipping label
+  captured --> refunded : Customer cancel pre-ship
+  shipped --> delivered : Proof of delivery
+  shipped --> refunded : Carrier return lost
+  compensating --> canceled : Stock unlocked
+  compensating --> dead_letter : Unlock RPC failed
+  refunded --> dead_letter : Refund webhook timeout
+  refunded --> canceled : Reconciled ledger
+  delivered --> [*]
+  canceled --> [*]
+  dead_letter --> [*]
