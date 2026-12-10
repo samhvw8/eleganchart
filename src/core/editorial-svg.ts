@@ -172,6 +172,8 @@ type ClassEdge = {
   busAxisCoord?: number;
   busDirectFrom?: boolean;
   busDirectTo?: boolean;
+  busColorIdx?: number;
+  isLongEdge?: boolean;
   lEdgeMode?: "exit-cross" | "enter-cross";
   lCrossSide?: Side;
   minR: number;
@@ -362,6 +364,12 @@ export function svgThemeStyle(rootId: string, profile?: ThemeProfile): string {
     --sc-edge-back: #94a3b8;
     --sc-arrow: #475569;
     --sc-arrow-back: #64748b;
+    --sc-bus-0: #2563eb;
+    --sc-bus-1: #0d9488;
+    --sc-bus-2: #7c3aed;
+    --sc-bus-3: #c2410c;
+    --sc-bus-4: #be185d;
+    --sc-bus-5: #047857;
     --sc-pill-bg: #ffffff;
     --sc-pill-zone-bg: #f1f5f9;
     --sc-pill-border: #cbd5e1;
@@ -453,6 +461,12 @@ export function svgThemeStyle(rootId: string, profile?: ThemeProfile): string {
     --sc-edge-back: #7c8ba1;
     --sc-arrow: #cbd5e1;
     --sc-arrow-back: #94a3b8;
+    --sc-bus-0: #60a5fa;
+    --sc-bus-1: #2dd4bf;
+    --sc-bus-2: #a78bfa;
+    --sc-bus-3: #fb923c;
+    --sc-bus-4: #f472b6;
+    --sc-bus-5: #34d399;
     --sc-pill-bg: #1e293b;
     --sc-pill-zone-bg: #1e293b;
     --sc-pill-border: #475569;
@@ -534,7 +548,8 @@ export function svgThemeStyle(rootId: string, profile?: ThemeProfile): string {
     --sc-phase-pink-tag: rgba(244,114,182,0.45);`;
 
   const profileCss = themeProfileSvgCss(rootId, profile);
-  return `#${rootId} {${lightVars}\n}\n@media (prefers-color-scheme: dark) {\n  #${rootId} {${darkVars}\n  }\n}\n#${rootId}[data-theme="light"] {${lightVars}\n}\n#${rootId}[data-theme="dark"] {${darkVars}\n}${profileCss ? `\n${profileCss}` : ""}`;
+  const hoverCss = `#${rootId} .edge, #${rootId} .edge-label { cursor: pointer; }\n#${rootId} .edge:hover path.edge-stroke { stroke-width: 2.8px; }`;
+  return `#${rootId} {${lightVars}\n}\n@media (prefers-color-scheme: dark) {\n  #${rootId} {${darkVars}\n  }\n}\n#${rootId}[data-theme="light"] {${lightVars}\n}\n#${rootId}[data-theme="dark"] {${darkVars}\n}\n${hoverCss}${profileCss ? `\n${profileCss}` : ""}`;
 }
 
 export const FONT_SANS = "'Inter', 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
@@ -1821,15 +1836,53 @@ function buildSectionSvg(
   };
 
   const directBusSides = new Set<string>();
+  const enableBusPalette = busEdges.length >= 3;
+  const preferredBusColor = (ce: ClassEdge): number => {
+    if (ce.u.tone === "closed") return 5;
+    if (ce.u.tone === "warn") return 3;
+    switch (ce.u.phaseColor) {
+      case "blue":
+        return 0;
+      case "teal":
+        return 1;
+      case "purple":
+        return 2;
+      case "orange":
+      case "tan":
+      case "yellow":
+        return 3;
+      case "pink":
+        return 4;
+      default:
+        return 0;
+    }
+  };
   for (const ce of busEdges) {
     const side = ce.busSide ?? (dir === "LR" ? "top" : "right");
     let maxOverlapTrack = -1;
+    const usedColors = new Set<number>();
     for (const prev of assignedBySide[side]) {
       if (spansOverlap(ce, prev)) {
         maxOverlapTrack = Math.max(maxOverlapTrack, prev.busTrack ?? 0);
+        if (prev.busColorIdx !== undefined) usedColors.add(prev.busColorIdx);
       }
     }
     ce.busTrack = maxOverlapTrack + 1;
+    if (enableBusPalette && (ce.edge.tone ?? "muted") === "muted") {
+      const pref = preferredBusColor(ce);
+      if (!usedColors.has(pref)) {
+        ce.busColorIdx = pref;
+      } else {
+        let picked: number | undefined;
+        for (let ci = 0; ci < 6; ci++) {
+          if (!usedColors.has(ci)) {
+            picked = ci;
+            break;
+          }
+        }
+        ce.busColorIdx = picked ?? (assignedBySide[side].length % 6);
+      }
+    }
     ce.busDirectFrom = canDirectBus(ce.u, side);
     ce.busDirectTo = canDirectBus(ce.v, side);
     if (ce.busDirectFrom) directBusSides.add(`${ce.u.id}:${side}`);
@@ -2092,8 +2145,8 @@ function buildSectionSvg(
     }
   }
 
-  const busSpacing = density === "compact" ? 16 : density === "spacious" ? 30 : 26;
-  const busBasePad = density === "compact" ? 16 : 24;
+  const busSpacing = density === "compact" ? 20 : density === "spacious" ? 30 : 26;
+  const busBasePad = density === "compact" ? 18 : 24;
   const topBusBand =
     dir === "LR" ? Math.max(selfLoopCount ? 64 : 0, busMaxTracks.top * busSpacing + (busMaxTracks.top ? 14 : 0)) : selfLoopCount ? 64 : 0;
   const bottomBusBand = dir === "LR" ? busMaxTracks.bottom * busSpacing + (busMaxTracks.bottom ? 14 : 0) : 0;
@@ -2820,6 +2873,15 @@ function buildSectionSvg(
   // Restore original edge declaration order for deterministic halo/drawing order
   routes.sort((a, b) => a.ce.idx - b.ce.idx);
 
+  // Flag long highway connectors and reserve directional chevron room inside their edge pills
+  for (const r of routes) {
+    const pathLen = r.segments.reduce((s, seg) => s + Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1), 0);
+    r.ce.isLongEdge = r.ce.kind === "bus" && pathLen >= 480;
+    if (r.ce.isLongEdge && r.shortLabel && !r.badgeList.length) {
+      r.ce.pillW = ceil4(r.ce.pillW + 12);
+    }
+  }
+
   // Place collision-free edge label pills BEFORE finalizing bounds so no edge label ever clips
   const placedMasks: Rect[] = [];
   const allNodeRects: Rect[] = allNodes.map((n) => ({ x: n.x, y: n.y, w: n.w, h: n.h }));
@@ -3119,6 +3181,11 @@ function buildSectionSvg(
   out.push(
     `  <marker id="${mPrefix}arrow-warn" markerWidth="9" markerHeight="7" refX="7.5" refY="3.5" orient="auto"><polygon points="0 0.5, 8.5 3.5, 0 6.5, 2 3.5" fill="var(--sc-tone-warn-stroke)"/></marker>`,
   );
+  for (let bi = 0; bi < 6; bi++) {
+    out.push(
+      `  <marker id="${mPrefix}arrow-bus-${bi}" markerWidth="9" markerHeight="7" refX="7.5" refY="3.5" orient="auto"><polygon points="0 0.5, 8.5 3.5, 0 6.5, 2 3.5" fill="var(--sc-bus-${bi})"/></marker>`,
+    );
+  }
   for (let ni = 0; ni < allNodes.length; ni++) {
     const n = allNodes[ni];
     out.push(
@@ -3177,10 +3244,19 @@ function buildSectionSvg(
     }
   }
 
-  // Connectors with crossing halos
+  // Connectors with crossing halos, origin anchors, and mid-highway chevrons on long edges
+  const distPointToSeg = (px: number, py: number, s: Seg): number => {
+    const dx = s.x2 - s.x1;
+    const dy = s.y2 - s.y1;
+    const len2 = dx * dx + dy * dy;
+    if (len2 === 0) return Math.hypot(px - s.x1, py - s.y1);
+    const t = Math.max(0, Math.min(1, ((px - s.x1) * dx + (py - s.y1) * dy) / len2));
+    return Math.hypot(px - (s.x1 + t * dx), py - (s.y1 + t * dy));
+  };
   for (const r of routes) {
     const tone = r.edge.tone ?? "muted";
     const isBackEdge = r.ce.v.rank < r.ce.u.rank && tone === "muted";
+    const useBusHue = r.ce.busColorIdx !== undefined && tone === "muted";
     const stroke =
       tone === "focal"
         ? "var(--sc-tone-focal-stroke)"
@@ -3188,9 +3264,11 @@ function buildSectionSvg(
           ? "var(--sc-tone-link-stroke)"
           : tone === "warn"
             ? "var(--sc-tone-warn-stroke)"
-            : isBackEdge
-              ? "var(--sc-edge-back)"
-              : "var(--sc-edge)";
+            : useBusHue
+              ? `var(--sc-bus-${r.ce.busColorIdx})`
+              : isBackEdge
+                ? "var(--sc-edge-back)"
+                : "var(--sc-edge)";
     const marker =
       tone === "focal"
         ? `${mPrefix}arrow-focal`
@@ -3198,32 +3276,87 @@ function buildSectionSvg(
           ? `${mPrefix}arrow-link`
           : tone === "warn"
             ? `${mPrefix}arrow-warn`
-            : isBackEdge
-              ? `${mPrefix}arrow-back`
-              : `${mPrefix}arrow`;
-    const sw = r.edge.thick ? "2.2" : tone === "focal" ? "1.7" : isBackEdge ? "1.35" : "1.5";
+            : useBusHue
+              ? `${mPrefix}arrow-bus-${r.ce.busColorIdx}`
+              : isBackEdge
+                ? `${mPrefix}arrow-back`
+                : `${mPrefix}arrow`;
+    const sw = r.edge.thick
+      ? "2.2"
+      : r.ce.isLongEdge
+        ? isBackEdge || r.edge.dashed
+          ? "1.55"
+          : "1.75"
+        : tone === "focal"
+          ? "1.7"
+          : isBackEdge
+            ? "1.35"
+            : "1.5";
     const dash = r.edge.dotted
       ? ` stroke-dasharray="3,3"`
       : r.edge.dashed
-        ? ` stroke-dasharray="6,4"`
+        ? r.ce.isLongEdge
+          ? ` stroke-dasharray="7,4"`
+          : ` stroke-dasharray="6,4"`
         : isBackEdge
-          ? ` stroke-dasharray="5,3.5"`
+          ? r.ce.isLongEdge
+            ? ` stroke-dasharray="7,4"`
+            : ` stroke-dasharray="5,3.5"`
           : "";
     const rulesAttr = r.edge.rules?.length ? ` data-rules="${escXml(r.edge.rules.join(","))}"` : "";
     const edgeBadgesAttr = r.badgeList.length ? ` data-badges="${escXml(r.badgeList.join(","))}"` : "";
     const tip = r.edge.label ? `<title>${escXml(r.edge.label)}</title>` : "";
-    const haloW = (Number(sw) + 4.5).toFixed(1);
+    const haloW = (Number(sw) + (r.ce.isLongEdge ? 5.5 : 4.5)).toFixed(1);
     const backCls = isBackEdge ? " edge-back" : "";
+    const longCls = r.ce.isLongEdge ? " edge-long" : "";
+
+    let originSvg = "";
+    let chevronSvg = "";
+    if (r.ce.isLongEdge && r.pts.length) {
+      const p0 = r.pts[0];
+      originSvg = `<circle class="edge-origin" cx="${p0.x}" cy="${p0.y}" r="3.2" fill="${stroke}" stroke="var(--sc-paper)" stroke-width="1.3"/>`;
+      for (const seg of r.segments) {
+        const len = Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1);
+        if (len < 750) continue;
+        const ux = (seg.x2 - seg.x1) / len;
+        const uy = (seg.y2 - seg.y1) / len;
+        const nx = -uy;
+        const ny = ux;
+        for (const t of [0.22, 0.78]) {
+          const px = round4(seg.x1 + ux * len * t);
+          const py = round4(seg.y1 + uy * len * t);
+          if (
+            r.labelBox &&
+            px >= r.labelBox.x - 24 &&
+            px <= r.labelBox.x + r.labelBox.w + 24 &&
+            py >= r.labelBox.y - 24 &&
+            py <= r.labelBox.y + r.labelBox.h + 24
+          ) {
+            continue;
+          }
+          const nearOther = routes.some(
+            (other) => other !== r && other.segments.some((os) => distPointToSeg(px, py, os) < 14),
+          );
+          if (nearOther) continue;
+          const tipPt = `${round4(px + ux * 3)},${round4(py + uy * 3)}`;
+          const w1 = `${round4(px - ux * 2.5 + nx * 3.5)},${round4(py - uy * 2.5 + ny * 3.5)}`;
+          const w2 = `${round4(px - ux * 2.5 - nx * 3.5)},${round4(py - uy * 2.5 - ny * 3.5)}`;
+          chevronSvg += `<polyline class="edge-mid-chevron" points="${w1} ${tipPt} ${w2}" fill="none" stroke="${stroke}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`;
+        }
+      }
+    }
+
     out.push(
-      `<g class="edge ${TONES[tone].cssClass}${backCls}" data-from="${escXml(r.edge.from)}" data-to="${escXml(r.edge.to)}"${rulesAttr}${edgeBadgesAttr}>${tip}<path d="${r.pathD}" fill="none" stroke="var(--sc-paper)" stroke-width="${haloW}" stroke-linecap="round"/><path d="${r.pathD}" fill="none" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round"${dash} marker-end="url(#${marker})"/></g>`,
+      `<g class="edge ${TONES[tone].cssClass}${backCls}${longCls}" data-from="${escXml(r.edge.from)}" data-to="${escXml(r.edge.to)}"${rulesAttr}${edgeBadgesAttr}>${tip}<path d="${r.pathD}" fill="none" stroke="var(--sc-paper)" stroke-width="${haloW}" stroke-linecap="round"/><path d="${r.pathD}" class="edge-stroke" fill="none" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round"${dash} marker-end="url(#${marker})"/>${originSvg}${chevronSvg}</g>`,
     );
   }
 
-  // Edge label pills (with inline crimson rule chips when badges exist)
+  // Edge label pills (with inline crimson rule chips or vector flow chevrons on long edges)
   for (const r of routes) {
     if (!r.shortLabel || !r.labelBox) continue;
     const lb = r.labelBox;
     const tone = r.edge.tone ?? "muted";
+    const useBusHue = r.ce.isLongEdge && r.ce.busColorIdx !== undefined && tone === "muted";
     const pillStroke =
       tone === "focal"
         ? "var(--sc-tone-focal-tag)"
@@ -3231,7 +3364,10 @@ function buildSectionSvg(
           ? "var(--sc-tone-link-tag)"
           : tone === "warn"
             ? "var(--sc-tone-warn-tag)"
-            : "var(--sc-pill-border)";
+            : useBusHue
+              ? `var(--sc-bus-${r.ce.busColorIdx})`
+              : "var(--sc-pill-border)";
+    const pillSw = useBusHue ? "1.2" : "1";
     const textFill =
       tone === "focal"
         ? "var(--sc-tone-focal-text)"
@@ -3245,7 +3381,7 @@ function buildSectionSvg(
     const labelBadgesAttr = r.badgeList.length ? ` data-badges="${escXml(r.badgeList.join(","))}"` : "";
     const parts: string[] = [
       `<g class="edge-label" data-from="${escXml(r.edge.from)}" data-to="${escXml(r.edge.to)}"${labelRulesAttr}${labelBadgesAttr}>`,
-      `<rect class="pill-bg" x="${lb.x}" y="${lb.y}" width="${lb.w}" height="${lb.h}" rx="${lb.h > 24 ? 9 : 11}" fill="${lb.bg}" stroke="${pillStroke}" stroke-width="1"/>`,
+      `<rect class="pill-bg" x="${lb.x}" y="${lb.y}" width="${lb.w}" height="${lb.h}" rx="${lb.h > 24 ? 9 : 11}" fill="${lb.bg}" stroke="${pillStroke}" stroke-width="${pillSw}"/>`,
     ];
     if (r.badgeList.length) {
       let cx = lb.x + 8;
@@ -3270,6 +3406,34 @@ function buildSectionSvg(
       parts.push(
         `<text class="edge-label-text" x="${lb.tx}" y="${lb.y + 9.5}" fill="${textFill}" font-size="10" font-weight="${fontWeight}" font-family="${FONT_SANS}" text-anchor="middle" dominant-baseline="central">${escXml(r.pillLines[0])}</text>`,
         `<text class="edge-label-text" x="${lb.tx}" y="${lb.y + 20.5}" fill="${textFill}" font-size="10" font-weight="${fontWeight}" font-family="${FONT_SANS}" text-anchor="middle" dominant-baseline="central">${escXml(r.pillLines[1])}</text>`,
+      );
+    } else if (r.ce.isLongEdge) {
+      const forward = r.ce.v.rank >= r.ce.u.rank;
+      const chevronOnRight = forward;
+      const textX = lb.tx + (chevronOnRight ? -5 : 5);
+      const cx = chevronOnRight ? lb.x + lb.w - 10 : lb.x + 10;
+      const cy = lb.y + 11;
+      const dirPts =
+        dir === "LR"
+          ? forward
+            ? `${cx - 2},${cy - 3} ${cx + 2},${cy} ${cx - 2},${cy + 3}`
+            : `${cx + 2},${cy - 3} ${cx - 2},${cy} ${cx + 2},${cy + 3}`
+          : forward
+            ? `${cx - 3},${cy - 2} ${cx},${cy + 2} ${cx + 3},${cy - 2}`
+            : `${cx - 3},${cy + 2} ${cx},${cy - 2} ${cx + 3},${cy + 2}`;
+      const dirColor =
+        tone === "focal"
+          ? "var(--sc-tone-focal-stroke)"
+          : tone === "link"
+            ? "var(--sc-tone-link-stroke)"
+            : tone === "warn"
+              ? "var(--sc-tone-warn-stroke)"
+              : useBusHue
+                ? `var(--sc-bus-${r.ce.busColorIdx})`
+                : "var(--sc-muted)";
+      parts.push(
+        `<text class="edge-label-text" x="${textX}" y="${cy}" fill="${textFill}" font-size="10.5" font-weight="${fontWeight}" font-family="${FONT_SANS}" text-anchor="middle" dominant-baseline="central">${escXml(r.labelText ?? r.shortLabel)}</text>`,
+        `<polyline class="pill-dir" points="${dirPts}" fill="none" stroke="${dirColor}" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>`,
       );
     } else {
       parts.push(
@@ -3812,7 +3976,11 @@ export function renderHtmlShell(page: HtmlShellPage, options?: RenderOptions): s
     }
     .diagram-container svg .edge,
     .diagram-container svg .edge-label {
+      cursor: pointer;
       transition: opacity 0.15s ease;
+    }
+    .diagram-container svg.is-hovering .edge:not(.is-dim) path.edge-stroke {
+      stroke-width: 2.5px;
     }
     .diagram-container svg.is-hovering .node.is-dim,
     .diagram-container svg.is-hovering .edge.is-dim,
@@ -4308,12 +4476,25 @@ export function renderHtmlShell(page: HtmlShellPage, options?: RenderOptions): s
         }
       };
 
+      const focusEdge = (svg, from, to) => {
+        const nodes = [...svg.querySelectorAll('.node')];
+        const edges = [...svg.querySelectorAll('.edge')];
+        const labels = [...svg.querySelectorAll('.edge-label')];
+        const activeNodes = new Set([from, to]);
+        svg.classList.add('is-hovering');
+        for (const other of nodes) other.classList.toggle('is-dim', !activeNodes.has(other.getAttribute('data-id')));
+        for (const el of [...edges, ...labels]) {
+          const match = el.getAttribute('data-from') === from && el.getAttribute('data-to') === to;
+          el.classList.toggle('is-dim', !match);
+        }
+      };
+
       for (const b of clearBtns) b.addEventListener('click', clearAll);
       document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && pinned) clearAll(); });
 
       for (const svg of svgs) {
         svg.addEventListener('click', (e) => {
-          if (pinned && pinned.type === 'node' && !e.target.closest('.node')) clearAll();
+          if (pinned && (pinned.type === 'node' || pinned.type === 'edge') && !e.target.closest('.node, .edge, .edge-label')) clearAll();
         });
         for (const n of svg.querySelectorAll('.node')) {
           n.addEventListener('mouseenter', () => {
@@ -4336,6 +4517,30 @@ export function renderHtmlShell(page: HtmlShellPage, options?: RenderOptions): s
             clearAll();
             pinned = { type: 'node', id, svg };
             focusNode(svg, id);
+            syncClear();
+          });
+        }
+        for (const el of svg.querySelectorAll('.edge, .edge-label')) {
+          const from = el.getAttribute('data-from');
+          const to = el.getAttribute('data-to');
+          if (!from || !to) continue;
+          el.addEventListener('mouseenter', () => {
+            if (pinned) return;
+            focusEdge(svg, from, to);
+          });
+          el.addEventListener('mouseleave', () => {
+            if (pinned) return;
+            clearAll();
+          });
+          el.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            if (pinned && pinned.type === 'edge' && pinned.from === from && pinned.to === to && pinned.svg === svg) {
+              clearAll();
+              return;
+            }
+            clearAll();
+            pinned = { type: 'edge', from, to, svg };
+            focusEdge(svg, from, to);
             syncClear();
           });
         }

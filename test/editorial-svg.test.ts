@@ -700,4 +700,25 @@ test("Multi-shape C4 mega-chart and 4-level C4 JSON page render all 9 shapes and
   const { svg: checkoutC4Svg } = renderEditorialSvg([checkoutSec], "checkout-c4", { preset: "c4" });
   assert.ok(!checkoutC4Svg.includes("unattribut…"), "compact 2-line pill must not truncate words unnecessarily");
   assert.ok(checkoutC4Svg.includes("unattributed"), "compact 2-line pill keeps full word unattributed");
+
+  // Long bus edges (>= 480px) emit distinct --sc-bus-* hues, origin dots, pill chevrons, and mid-highway chevrons
+  const busHueRefs = new Set([...compactMegaSvg.matchAll(/stroke="var\(--sc-bus-(\d+)\)"/g)].map((m) => m[1]));
+  assert.ok(busHueRefs.size >= 3, `expected >= 3 distinct bus lane hues on C4 mega-chart, got ${busHueRefs.size}`);
+  assert.ok([...compactMegaSvg.matchAll(/class="edge-origin"/g)].length >= 4, "expected .edge-origin anchor dots on long edges");
+  assert.ok([...compactMegaSvg.matchAll(/class="pill-dir"/g)].length >= 4, "expected .pill-dir directional chevrons in long edge pills");
+  assert.ok([...compactMegaSvg.matchAll(/class="edge-mid-chevron"/g)].length >= 2, "expected .edge-mid-chevron markers on >= 750px highway legs");
+
+  const megaHtml = renderEditorialHtml(
+    {
+      title: "C4 Mega Interactive",
+      eyebrow: "TEST",
+      subtitle: "Edge tracing check",
+      metrics: [{ label: "Nodes", value: "24" }],
+      sections: [megaSec],
+      footerLeft: "L",
+      footerRight: "R",
+    },
+    { preset: "c4" },
+  );
+  assert.ok(megaHtml.includes("focusEdge("), "HTML output must wire interactive focusEdge path tracing");
 });

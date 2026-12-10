@@ -1,6 +1,7 @@
 # Update Log
 
 ## 2026-12-10
+* 12:16 **Update**: Added color-coded schematic bus lanes (--sc-bus-0..5), monochrome print overrides, origin anchor dots, pill & mid-highway chevrons, and HTML focusEdge path tracing
 * 11:51 **Update**: Implemented two-phase cross-axis placement, smart 1-bend L-connectors, zoned direct bus ports, 2-line compact pills, and wrapped zone titles (-21.1% vs 836f5fd, -61.9% vs 1D)
 * 11:16 **Update**: Added 2D hierarchical interval packing, per-gutter wall sizing, compact/balanced/spacious density modes, 8 theme profiles, and 9 presets (--preset/--density)
 * 10:14 **Update**: Added 9 C4/flowchart node shapes, nested ' / ' C4 boundary tree-DFS auto-layout with bottom-up L1-L3 envelopes, 36px ER riser margin, 6 extreme C4/ERP/Sequence/TLA+ benchmarks, 34 passing tests, and offline before/after report
