@@ -8,10 +8,12 @@
     "eleganchart": "./bin/eleganchart"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./core": "./src/core.ts"
   },
   "scripts": {
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts",
-    "check": "node --disable-warning=ExperimentalWarning --test test/*.test.ts"
+    "check": "node --disable-warning=ExperimentalWarning --test test/*.test.ts",
+    "build:bin": "bun build --compile src/cli.ts --outfile dist/eleganchart"
   }
 }

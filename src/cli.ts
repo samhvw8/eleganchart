@@ -14,14 +14,16 @@ import {
   EDGE_STYLE_GUIDES,
   LAYOUT_GUIDES,
   resolvePresentationTarget,
-  resolveRenderOptions,
-  resolveThemeProfile,
   type EdgeStyle,
   type LayoutDensity,
   type LayoutOption,
   type PresentationTarget,
   type ThemeMode,
 } from "./core/profiles.ts";
+import {
+  resolveNodeRenderOptions as resolveRenderOptions,
+  resolveThemeProfile,
+} from "./node/profile-loader.ts";
 import {
   recommendGraphPresentation,
   recommendNonGraphPresentation,

@@ -1,6 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
-
 export type ThemeMode = "auto" | "light" | "dark";
 export type LayoutDensity = "compact" | "balanced" | "spacious";
 export type LayoutMode = "flow" | "bands" | "columns";
@@ -559,6 +556,19 @@ export function resolveRenderOptions(options?: RenderOptions): {
   };
 }
 
+export function parseThemeProfileJson(raw: string, sourceLabel = "profile.json"): ThemeProfile {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`Invalid JSON in theme profile ${sourceLabel}: ${(error as Error).message}`);
+  }
+  if (!parsed || typeof parsed !== "object" || typeof (parsed as { name?: unknown }).name !== "string") {
+    throw new Error(`Theme profile ${sourceLabel} must be a JSON object with a string "name" field.`);
+  }
+  return parsed as ThemeProfile;
+}
+
 export function resolveThemeProfile(spec: string | ThemeProfile | undefined): ThemeProfile | undefined {
   if (!spec) return undefined;
   if (typeof spec !== "string") return spec;
@@ -566,22 +576,14 @@ export function resolveThemeProfile(spec: string | ThemeProfile | undefined): Th
   if (!key || key === "default") return BUILTIN_PROFILES.default;
   if (key in BUILTIN_PROFILES) return BUILTIN_PROFILES[key];
   const looksLikePath = key.endsWith(".json") || key.includes("/") || key.includes("\\");
-  if (!looksLikePath || !fs.existsSync(key)) {
+  if (looksLikePath) {
     throw new Error(
-      `Unknown theme profile "${key}". Use one of [${Object.keys(BUILTIN_PROFILES).join(", ")}] or a path to a .json profile file.`,
+      `Unknown theme profile "${key}". File paths require the Node entrypoint or parseThemeProfileJson(); built-in profiles are [${Object.keys(BUILTIN_PROFILES).join(", ")}].`,
     );
   }
-  const abs = path.resolve(key);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(fs.readFileSync(abs, "utf8"));
-  } catch (error) {
-    throw new Error(`Invalid JSON in theme profile ${abs}: ${(error as Error).message}`);
-  }
-  if (!parsed || typeof parsed !== "object" || typeof (parsed as { name?: unknown }).name !== "string") {
-    throw new Error(`Theme profile ${abs} must be a JSON object with a string "name" field.`);
-  }
-  return parsed as ThemeProfile;
+  throw new Error(
+    `Unknown theme profile "${key}". Use one of [${Object.keys(BUILTIN_PROFILES).join(", ")}] or a parsed ThemeProfile object.`,
+  );
 }
 
 function svgVarsBlock(t: ThemeTokens | undefined): string[] {

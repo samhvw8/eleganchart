@@ -5,12 +5,12 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import {
   BUILTIN_PRESETS,
-  resolveRenderOptions,
   type EdgeStyle,
   type LayoutDensity,
   type LayoutMode,
   type ThemeMode,
 } from "../core/profiles.ts";
+import { resolveNodeRenderOptions as resolveRenderOptions } from "../node/profile-loader.ts";
 import { killGroup } from "./kill.ts";
 import { shortName } from "./lean/ir.ts";
 import { messageOf } from "./run.ts";

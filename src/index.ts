@@ -52,13 +52,12 @@ export {
   BUILTIN_PROFILES,
   EDGE_STYLE_GUIDES,
   LAYOUT_GUIDES,
+  parseThemeProfileJson,
   resolveEdgeStyle,
   resolveLayoutDensity,
   resolveLayoutMode,
   resolveLayoutOption,
   resolvePresentationTarget,
-  resolveRenderOptions,
-  resolveThemeProfile,
   type DiagramPreset,
   type EdgeStyle,
   type LayoutDensity,
@@ -70,6 +69,11 @@ export {
   type ThemeProfile,
   type ThemeTokens,
 } from "./core/profiles.ts";
+
+export {
+  resolveNodeRenderOptions as resolveRenderOptions,
+  resolveThemeProfile,
+} from "./node/profile-loader.ts";
 
 export {
   recommendGraphPresentation,

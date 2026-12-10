@@ -4,12 +4,12 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { inspect } from "node:util";
 import {
-  resolveRenderOptions,
   type EdgeStyle,
   type LayoutDensity,
   type LayoutMode,
   type ThemeMode,
 } from "../core/profiles.ts";
+import { resolveNodeRenderOptions as resolveRenderOptions } from "../node/profile-loader.ts";
 import { checkView } from "./frontends/view.ts";
 import { checkLeanView } from "./lean/frontends/view.ts";
 import { compileLean } from "./lean/pipeline.ts";

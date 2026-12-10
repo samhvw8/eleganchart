@@ -1,6 +1,7 @@
 # Update Log
 
 ## 2026-12-10
+* 18:52 **Update**: Separated browser-pure eleganchart/core ESM entrypoint from Node profile loader, modularized editorial-svg into 7 acyclic passes under src/core/editorial/, added ADR 002, standalone binary build script, and browser-purity tests.
 * 16:40 **Update**: Added opaque stage/zone header chips above edges, target-aware 2D detours, smart left/right column skip margins, bidirectional opposing-port alignment, priority Z-order, and side-attached pills with foreign-edge-free ticks.
 * 15:33 **Update**: Upgraded bands/columns with dynamic 2D hybrid LR+TD stage grids, unified bus corridor stub counters, 0-bend opposing-port alignment, and collinear overlap tests.
 * 15:07 **Update**: Added measured presentation selector (recommend, compare, --layout auto, --target, --compare, bestFor metadata) with zero import cycles.

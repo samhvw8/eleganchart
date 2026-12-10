@@ -63,15 +63,18 @@ eleganchart lean examples/formal/lean-demo/Proof.lean EleganchartDemo.add_zero_r
 ## Library usage
 
 ```ts
+// Browser / pure ESM consumers: zero node:* built-ins (`eleganchart/core` -> `./src/core.ts`)
 import {
   parseMermaidAny,
+  parseThemeProfileJson,
   renderEditorialSvg,
   renderSequenceSvg,
   renderErSvg,
   renderTimelineSvg,
   renderLayerStackSvg,
-} from "./src/index.ts";
+} from "./src/core.ts";
 
+// Node consumers needing filesystem `.json` theme file loading use `./src/index.ts`.
 const parsed = parseMermaidAny(`
   sequenceDiagram
     participant C as Client
@@ -80,12 +83,20 @@ const parsed = parseMermaidAny(`
     A-->>C: 200 JWT
 `);
 
-if (parsed.kind === "sequence") {
-  const { svg } = renderSequenceSvg(parsed.diagram, {
+if (parsed.family === "sequence") {
+  const { svg } = renderSequenceSvg(parsed.diagram, "auth", {
     theme: "light",
     profile: "editorial-warm",
   });
 }
+```
+
+Modular layered renderer passes live under `src/core/editorial/` (`types`, `theme`, `geometry`, `emit-svg`, `banded-layout`, `flow-layout`, `html-shell`) behind `src/core/editorial-svg.ts`.
+
+### Standalone binary
+
+```bash
+bun run build:bin   # compiles src/cli.ts -> dist/eleganchart
 ```
 
 ## Roadmap
