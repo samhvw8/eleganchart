@@ -163,6 +163,7 @@ type ClassEdge = {
   kind: EdgeKind;
   shortLabel?: string;
   labelText?: string;
+  pillLines?: string[];
   badgeList: string[];
   pillW: number;
   pillH: number;
@@ -171,6 +172,8 @@ type ClassEdge = {
   busAxisCoord?: number;
   busDirectFrom?: boolean;
   busDirectTo?: boolean;
+  lEdgeMode?: "exit-cross" | "enter-cross";
+  lCrossSide?: Side;
   minR: number;
   maxR: number;
   gutterIdx?: number;
@@ -183,6 +186,7 @@ type EdgeRoute = {
   edge: EditorialEdge;
   shortLabel?: string;
   labelText?: string;
+  pillLines?: string[];
   badgeList: string[];
   pts: { x: number; y: number }[];
   pathD: string;
@@ -609,7 +613,8 @@ export function wrapText(text: string, maxChars: number, maxLines: number): stri
 function formatEdgeParts(
   raw: string | undefined,
   badges?: string[],
-): { shortLabel?: string; labelText?: string; badgeList: string[]; pillW: number; pillH: number } {
+  wrapCols?: number,
+): { shortLabel?: string; labelText?: string; pillLines?: string[]; badgeList: string[]; pillW: number; pillH: number } {
   const clean = (raw ?? "").replace(/\s+/g, " ").trim();
   const badgeList = badges?.length ? [...badges] : [];
   if (!clean && !badgeList.length) {
@@ -626,6 +631,26 @@ function formatEdgeParts(
   const shortLabel = badgeList.length
     ? `${badgeList.join(",")} · ${labelText}`
     : labelText;
+  if (wrapCols && wrapCols > 0 && !badgeList.length && labelText && labelText.length > wrapCols) {
+    const prepped = labelText.replace(/\s*\/\s*/g, "/ ");
+    const longestWord = Math.max(...prepped.split(/\s+/).map((w) => w.length));
+    let safeCols = Math.max(wrapCols, Math.min(20, longestWord));
+    let wrapped = wrapText(prepped, safeCols, 2).map((l) => l.replace(/\/\s+$/, "/").trim());
+    while (
+      safeCols < prepped.length &&
+      wrapped.length === 2 &&
+      wrapped[1].endsWith("…") &&
+      !labelText.endsWith("…")
+    ) {
+      safeCols += 2;
+      wrapped = wrapText(prepped, safeCols, 2).map((l) => l.replace(/\/\s+$/, "/").trim());
+    }
+    if (wrapped.length > 1) {
+      const maxLineW = Math.max(...wrapped.map((l) => textWidth(l, 10, false, 0)));
+      const pillW = Math.max(40, ceil4(16 + maxLineW));
+      return { shortLabel, labelText, pillLines: wrapped, badgeList, pillW, pillH: 30 };
+    }
+  }
   const chipWidths = badgeList.map((b) =>
     Math.max(20, ceil4(textWidth(b, 7.5, true, 0.06) + 9)),
   );
@@ -1310,188 +1335,14 @@ function buildSectionSvg(
     });
   }
 
-  // Assign gutter indices and outer bus sides/tracks
-  const gutterLanes = new Map<number, number>();
-  const gutterMaxLabel = new Map<number, number>();
-  for (let r = -1; r <= maxRank; r++) {
-    gutterLanes.set(r, 0);
-    gutterMaxLabel.set(r, 0);
-  }
-  const bumpGutter = (g: number, pillW: number) => {
-    gutterLanes.set(g, (gutterLanes.get(g) ?? 0) + 1);
-    gutterMaxLabel.set(g, Math.max(gutterMaxLabel.get(g) ?? 0, pillW));
-  };
-
-  // Detect reciprocal sameRankAdjacent pairs so each gets a symmetric lane offset
-  const sameAdjMap = new Map<string, ClassEdge[]>();
-  for (const ce of classEdges) {
-    if (ce.kind === "sameRankAdjacent") {
-      const key = [ce.u.id, ce.v.id].sort().join("\0");
-      const arr = sameAdjMap.get(key) ?? [];
-      arr.push(ce);
-      sameAdjMap.set(key, arr);
-    }
-  }
-  for (const arr of sameAdjMap.values()) {
-    if (arr.length === 1) {
-      arr[0].sameRankOffset = 0;
-    } else {
-      arr.forEach((ce, i) => {
-        ce.sameRankOffset = (i - (arr.length - 1) / 2) * 56;
-      });
-    }
-  }
-
-  // Decide sameRankNonAdjacent gutter (pick adjacent gutter with fewer lanes)
-  for (const ce of classEdges) {
-    if (ce.kind === "sameRankNonAdjacent") {
-      const r = ce.u.rank;
-      const gRight = r < maxRank ? r : r - 1;
-      const gLeft = r > 0 ? r - 1 : r;
-      const g = (gutterLanes.get(gRight) ?? 0) <= (gutterLanes.get(gLeft) ?? 0) ? gRight : gLeft;
-      ce.gutterIdx = g;
-      bumpGutter(g, ce.pillW);
-    } else if (ce.kind === "adjacent") {
-      const g = Math.min(ce.u.rank, ce.v.rank);
-      ce.gutterIdx = g;
-      bumpGutter(g, ce.pillW);
-    }
-  }
-
-  // Assign outer bus sides geometrically by average rank-order position, keeping reciprocal pairs together
-  const avgNormalizedOrder = (n: LayoutNode) => {
-    const count = Math.max(1, byRank[n.rank].length);
-    return count === 1 ? 0.5 : n.order / (count - 1);
-  };
-
-  const busPairSide = new Map<string, Side>();
-  const busEdges = classEdges.filter((ce) => ce.kind === "bus");
-  // Assign side per reciprocal pair geometrically, then sort narrowest span -> widest span
-  // so interval-based track allocation puts inner tracks on narrow spans and outer tracks on wider arches.
-  const sideCounts: Record<Side, number> = { top: 0, bottom: 0, left: 0, right: 0 };
-  for (const ce of busEdges) {
-    const pairKey = [ce.u.id, ce.v.id].sort().join("\0");
-    let side = busPairSide.get(pairKey);
-    if (!side) {
-      const posAvg = (avgNormalizedOrder(ce.u) + avgNormalizedOrder(ce.v)) / 2;
-      if (dir === "LR") {
-        if (posAvg < 0.48) side = "top";
-        else if (posAvg > 0.52) side = "bottom";
-        else side = sideCounts.top <= sideCounts.bottom ? "top" : "bottom";
-      } else {
-        if (posAvg < 0.48) side = "left";
-        else if (posAvg > 0.52) side = "right";
-        else side = sideCounts.right <= sideCounts.left ? "right" : "left";
-      }
-      busPairSide.set(pairKey, side);
-    }
-    ce.busSide = side;
-    sideCounts[side]++;
-  }
-
-  busEdges.sort((a, b) => {
-    const spanA = a.maxR - a.minR;
-    const spanB = b.maxR - b.minR;
-    if (spanA !== spanB) return spanA - spanB;
-    if ((a.pairOrder ?? 0) !== (b.pairOrder ?? 0)) return (b.pairOrder ?? 0) - (a.pairOrder ?? 0);
-    return a.idx - b.idx;
-  });
-
-  const assignedBySide: Record<Side, ClassEdge[]> = { top: [], bottom: [], left: [], right: [] };
-  const busMaxTracks: Record<Side, number> = { top: 0, bottom: 0, left: 0, right: 0 };
-  const spansOverlap = (a: ClassEdge, b: ClassEdge) => a.minR <= b.maxR && b.minR <= a.maxR;
-
-  const selfLoopNodes = new Set(classEdges.filter((c) => c.kind === "self").map((c) => c.u.id));
-  const selfLoopBothSidesTop = new Set<string>();
-  if (dir === "LR") {
-    for (const nodeId of selfLoopNodes) {
-      let hasLeft = false;
-      let hasRight = false;
-      for (const ce of busEdges) {
-        if ((ce.busSide ?? "top") !== "top") continue;
-        if (ce.u.id === nodeId) {
-          if (ce.v.rank < ce.u.rank) hasLeft = true;
-          else if (ce.v.rank > ce.u.rank) hasRight = true;
-        } else if (ce.v.id === nodeId) {
-          if (ce.u.rank < ce.v.rank) hasLeft = true;
-          else if (ce.u.rank > ce.v.rank) hasRight = true;
-        }
-      }
-      if (hasLeft && hasRight) selfLoopBothSidesTop.add(nodeId);
-    }
-  }
-
-  const canDirectBus = (node: LayoutNode, side: Side): boolean => {
-    if (node.zone) return false;
-    if (dir === "LR") {
-      if (side === "top") return node.order === 0 && !selfLoopBothSidesTop.has(node.id);
-      if (side === "bottom") return node.order === byRank[node.rank].length - 1;
-      return false;
-    }
-    if (side === "left") return node.order === 0;
-    if (side === "right") return node.order === byRank[node.rank].length - 1;
-    return false;
-  };
-
-  for (const ce of busEdges) {
-    const side = ce.busSide ?? (dir === "LR" ? "top" : "right");
-    let maxOverlapTrack = -1;
-    for (const prev of assignedBySide[side]) {
-      if (spansOverlap(ce, prev)) {
-        maxOverlapTrack = Math.max(maxOverlapTrack, prev.busTrack ?? 0);
-      }
-    }
-    ce.busTrack = maxOverlapTrack + 1;
-    ce.busDirectFrom = canDirectBus(ce.u, side);
-    ce.busDirectTo = canDirectBus(ce.v, side);
-    assignedBySide[side].push(ce);
-    busMaxTracks[side] = Math.max(busMaxTracks[side], ce.busTrack + 1);
-
-    // Register gutter lanes only for bus ends that route via a side gutter
-    const gOut = ce.v.rank > ce.u.rank ? ce.u.rank : ce.u.rank - 1;
-    const gIn = ce.v.rank > ce.u.rank ? ce.v.rank - 1 : ce.v.rank;
-    if (!ce.busDirectFrom) bumpGutter(gOut, 0);
-    if (!ce.busDirectTo) bumpGutter(gIn, 0);
-  }
-
-  // Partition each gutter's vertical/horizontal lanes cleanly with zero shared coordinates:
-  // [left-side bus tracks (0..)] | [adjacent & sameRankNonAdjacent lanes] | [right-side bus tracks (..total-1)]
-  const gutterLeftSlots = new Map<number, ClassEdge[]>();
-  const gutterRightSlots = new Map<number, ClassEdge[]>();
-  for (const ce of busEdges) {
-    const gOut = ce.v.rank > ce.u.rank ? ce.u.rank : ce.u.rank - 1;
-    const gIn = ce.v.rank > ce.u.rank ? ce.v.rank - 1 : ce.v.rank;
-    if (ce.v.rank > ce.u.rank) {
-      if (!ce.busDirectFrom) {
-        const l = gutterLeftSlots.get(gOut) ?? [];
-        l.push(ce);
-        gutterLeftSlots.set(gOut, l);
-      }
-      if (!ce.busDirectTo) {
-        const r = gutterRightSlots.get(gIn) ?? [];
-        r.push(ce);
-        gutterRightSlots.set(gIn, r);
-      }
-    } else {
-      if (!ce.busDirectFrom) {
-        const r = gutterRightSlots.get(gOut) ?? [];
-        r.push(ce);
-        gutterRightSlots.set(gOut, r);
-      }
-      if (!ce.busDirectTo) {
-        const l = gutterLeftSlots.get(gIn) ?? [];
-        l.push(ce);
-        gutterLeftSlots.set(gIn, l);
-      }
-    }
-  }
-
+  // Phase 1: Cross-axis placement (y/cy in LR, x/cx in TD) so actual vertical/horizontal coordinates
+  // inform bus-side assignment, direct vertical bus exits, 1-bend L-edge port selection, and gutter sizes.
   const hasZones = [...nodeMap.values()].some((n) => n.zone);
   const useBandZones = hasZones && (distinctZonedPaths.size >= 2 || maxZoneDepth >= 2);
-  const zonePadX = density === "compact" ? 12 : density === "spacious" ? 22 : 18;
+  const zonePadX = density === "compact" ? 10 : density === "spacious" ? 22 : 18;
   const zonePadTop = density === "compact" ? 28 : density === "spacious" ? 40 : 34;
-  const zonePadBottom = density === "compact" ? 12 : density === "spacious" ? 22 : 18;
-  const zoneWallGap = density === "compact" ? 10 : density === "spacious" ? 24 : 16;
+  const zonePadBottom = density === "compact" ? 10 : density === "spacious" ? 22 : 18;
+  const zoneWallGap = density === "compact" ? 8 : density === "spacious" ? 24 : 16;
 
   // Compute exact rank span of every zone prefix for per-gutter wall sizing & 2D interval packing
   const prefixRankSpan = new Map<string, { minR: number; maxR: number; parts: string[] }>();
@@ -1511,65 +1362,6 @@ function buildSectionSvg(
     }
   }
 
-  const closingChainAt = (r: number): number => {
-    if (!useBandZones || r < 0 || r > maxRank) return 0;
-    let best = 0;
-    for (const [, span] of prefixRankSpan) {
-      if (span.maxR !== r) continue;
-      let chain = 0;
-      for (let d = span.parts.length; d >= 1; d--) {
-        const anc = prefixRankSpan.get(span.parts.slice(0, d).join(" / "));
-        if (anc && anc.maxR === r) chain++;
-        else break;
-      }
-      if (chain > best) best = chain;
-    }
-    return best;
-  };
-
-  const openingChainAt = (r: number): number => {
-    if (!useBandZones || r < 0 || r > maxRank) return 0;
-    let best = 0;
-    for (const [, span] of prefixRankSpan) {
-      if (span.minR !== r) continue;
-      let chain = 0;
-      for (let d = span.parts.length; d >= 1; d--) {
-        const anc = prefixRankSpan.get(span.parts.slice(0, d).join(" / "));
-        if (anc && anc.minR === r) chain++;
-        else break;
-      }
-      if (chain > best) best = chain;
-    }
-    return best;
-  };
-
-  // Compute node spacing and per-gutter sizes (walls added only where frames actually open or close)
-  const minGutterLR = density === "compact" ? 88 : density === "spacious" ? 152 : 128;
-  const minGutterTD = density === "compact" ? 68 : density === "spacious" ? 104 : 88;
-  const labelNeedPad = density === "compact" ? 36 : density === "spacious" ? 68 : 56;
-  const laneStep = density === "compact" ? 13 : density === "spacious" ? 18 : 16;
-  const laneBase = density === "compact" ? 44 : density === "spacious" ? 76 : 64;
-  const laneBaseTD = density === "compact" ? 44 : density === "spacious" ? 72 : 60;
-
-  const gutterSize = (r: number) => {
-    const lanes = gutterLanes.get(r) ?? 0;
-    const labelNeed = gutterMaxLabel.get(r) ?? 0;
-    const closing = closingChainAt(r);
-    const opening = openingChainAt(r + 1);
-    const wallNeed =
-      dir === "LR"
-        ? closing * zonePadX + opening * zonePadX + (closing > 0 || opening > 0 ? zoneWallGap : 0)
-        : closing * zonePadBottom + opening * zonePadTop + (closing > 0 || opening > 0 ? zoneWallGap : 0);
-    if (r < 0 || r >= maxRank) {
-      return Math.max(lanes > 0 ? Math.max(48, ceil4(lanes * 14 + 24)) : 24, wallNeed > 0 ? wallNeed + 8 : 0);
-    }
-    if (dir === "LR") {
-      return Math.max(minGutterLR, ceil4(Math.max(labelNeed + labelNeedPad, lanes * laneStep + laneBase)) + wallNeed);
-    }
-    return Math.max(minGutterTD, ceil4(lanes * laneStep + laneBaseTD) + wallNeed);
-  };
-
-  // Check if adjacent nodes in same rank share a direct edge (needs extra breathing room for pill)
   const hasDirectSameAdj = (a: LayoutNode, b: LayoutNode) =>
     classEdges.some(
       (ce) =>
@@ -1579,51 +1371,18 @@ function buildSectionSvg(
 
   const selfLoopCount = classEdges.filter((ce) => ce.kind === "self").length;
   const selfLoopNodesSet = new Set(classEdges.filter((ce) => ce.kind === "self").map((ce) => ce.u.id));
-  if (dir === "LR") {
-    for (const ce of classEdges) {
-      if (ce.kind !== "self") continue;
-      const n = ce.u;
-      const directTopCount = busEdges.filter(
-        (b) =>
-          (b.busSide ?? "top") === "top" &&
-          ((b.u.id === n.id && b.busDirectFrom) || (b.v.id === n.id && b.busDirectTo)),
-      ).length;
-      const topBusSpan = directTopCount > 0 ? Math.max(44, 24 + (directTopCount - 1) * 18) : 0;
-      const minW = directTopCount > 0 ? ceil4(topBusSpan + ce.pillW - 8) : ceil4(ce.pillW - 24);
-      if (n.w < minW) n.w = minW;
-    }
-  }
-  const busSpacing = density === "compact" ? 20 : density === "spacious" ? 30 : 26;
-  const topBusBand =
-    dir === "LR" ? Math.max(selfLoopCount ? 64 : 0, busMaxTracks.top * busSpacing + (busMaxTracks.top ? 14 : 0)) : selfLoopCount ? 64 : 0;
-  const bottomBusBand = dir === "LR" ? busMaxTracks.bottom * busSpacing + (busMaxTracks.bottom ? 14 : 0) : 0;
-  const leftBusBand = dir === "TD" ? busMaxTracks.left * busSpacing + (busMaxTracks.left ? 16 : 0) : 0;
-  const rightBusBand = dir === "TD" ? busMaxTracks.right * busSpacing + (busMaxTracks.right ? 16 : 0) : 0;
 
-  const startCount = [...nodeMap.values()].filter((n) => n.start).length;
-  const marginX = density === "compact" ? 24 : density === "spacious" ? 44 : 36;
-  const marginTop = density === "compact" ? 22 : density === "spacious" ? 40 : 32;
-
-  const contentLeft =
-    marginX +
-    leftBusBand +
-    (dir === "LR" && startCount ? 36 : 0) +
-    (dir === "LR" ? Math.max(0, gutterSize(-1) - 24) : 0) +
-    (hasZones ? Math.max(zonePadX, maxZoneDepth * zonePadX) : 0);
-  const contentTop =
-    marginTop + topBusBand + (dir === "TD" && startCount ? 28 : 0) + (hasZones ? Math.max(24, maxZoneDepth * zonePadTop) : 0);
-
-  const lrSameEdgeGap = density === "compact" ? 52 : density === "spacious" ? 76 : 68;
-  const lrNodeGap = density === "compact" ? 26 : density === "spacious" ? 50 : 40;
-  const lrZonedSameEdgeGap = density === "compact" ? 48 : density === "spacious" ? 68 : 58;
+  const lrSameEdgeGap = density === "compact" ? 50 : density === "spacious" ? 76 : 68;
+  const lrNodeGap = density === "compact" ? 24 : density === "spacious" ? 50 : 40;
+  const lrZonedSameEdgeGap = density === "compact" ? 46 : density === "spacious" ? 68 : 58;
   const lrZonedNodeGap = density === "compact" ? 20 : density === "spacious" ? 40 : 32;
-  const lrZoneSep = density === "compact" ? 18 : density === "spacious" ? 34 : 28;
-  const tdSameEdgeGap = density === "compact" ? 104 : density === "spacious" ? 156 : 140;
-  const tdNodeGap = density === "compact" ? 26 : density === "spacious" ? 50 : 40;
-  const tdZonedSameEdgeGap = density === "compact" ? 96 : density === "spacious" ? 136 : 120;
-  const tdZonedNodeGap = density === "compact" ? 22 : density === "spacious" ? 44 : 34;
-  const tdZoneSep = density === "compact" ? 20 : density === "spacious" ? 40 : 32;
-  const trackGapLR = density === "compact" ? 12 : density === "spacious" ? 24 : 16;
+  const lrZoneSep = density === "compact" ? 16 : density === "spacious" ? 34 : 28;
+  const tdSameEdgeGap = density === "compact" ? 100 : density === "spacious" ? 156 : 140;
+  const tdNodeGap = density === "compact" ? 24 : density === "spacious" ? 50 : 40;
+  const tdZonedSameEdgeGap = density === "compact" ? 92 : density === "spacious" ? 136 : 120;
+  const tdZonedNodeGap = density === "compact" ? 20 : density === "spacious" ? 44 : 34;
+  const tdZoneSep = density === "compact" ? 18 : density === "spacious" ? 40 : 32;
+  const trackGapLR = density === "compact" ? 10 : density === "spacious" ? 24 : 16;
   const trackGapTD = density === "compact" ? 14 : density === "spacious" ? 26 : 18;
 
   if (useBandZones) {
@@ -1641,16 +1400,14 @@ function buildSectionSvg(
       return sum;
     };
 
-    const placeMembersLR = (members: LayoutNode[], rankX: number, rankW: number, topY: number, sameGap: number, normalGap: number) => {
+    const placeMembersCrossLR = (members: LayoutNode[], topY: number, sameGap: number, normalGap: number) => {
       let y = topY;
       for (let i = 0; i < members.length; i++) {
         const selfGap = selfLoopNodesSet.has(members[i].id) ? 64 : 0;
         if (i > 0) y += Math.max(hasDirectSameAdj(members[i - 1], members[i]) ? sameGap : normalGap, selfGap);
         else if (selfGap) y += 56;
         const n = members[i];
-        n.x = rankX + ceil4((rankW - n.w) / 2);
         n.y = y;
-        n.cx = n.x + round4(n.w / 2);
         n.cy = n.y + round4(n.h / 2);
         y += n.h;
       }
@@ -1665,15 +1422,13 @@ function buildSectionSvg(
       return sum;
     };
 
-    const placeMembersTD = (members: LayoutNode[], rankY: number, rankH: number, leftX: number, sameGap: number, normalGap: number) => {
+    const placeMembersCrossTD = (members: LayoutNode[], leftX: number, sameGap: number, normalGap: number) => {
       let x = leftX;
       for (let i = 0; i < members.length; i++) {
         if (i > 0) x += hasDirectSameAdj(members[i - 1], members[i]) ? sameGap : normalGap;
         const n = members[i];
         n.x = x;
-        n.y = rankY + ceil4((rankH - n.h) / 2);
         n.cx = n.x + round4(n.w / 2);
-        n.cy = n.y + round4(n.h / 2);
         x += n.w;
       }
     };
@@ -1825,11 +1580,8 @@ function buildSectionSvg(
     };
 
     if (dir === "LR") {
-      assignPackCoords(rootPack.tracks, contentTop);
-      const zonedBottom = contentTop + rootPack.innerSize;
-      const rankMaxW: number[] = byRank.map((list) => Math.max(density === "compact" ? 128 : 148, ...list.map((n) => n.w)));
-
-      let x = contentLeft;
+      assignPackCoords(rootPack.tracks, 0);
+      const zonedBottom = rootPack.innerSize;
       for (let r = 0; r <= maxRank; r++) {
         const list = byRank[r];
         const rankHasZoned = isRankInsideZones(r);
@@ -1838,28 +1590,24 @@ function buildSectionSvg(
           if (!members.length) continue;
           const totalH = memberSpanLR(members, lrZonedSameEdgeGap, lrZonedNodeGap);
           const y0 = ceil4(band.start + Math.max(0, (band.size - totalH) / 2));
-          placeMembersLR(members, x, rankMaxW[r], y0, lrZonedSameEdgeGap, lrZonedNodeGap);
+          placeMembersCrossLR(members, y0, lrZonedSameEdgeGap, lrZonedNodeGap);
         }
         for (const dp of directPlacements) {
           if (dp.rank !== r) continue;
-          placeMembersLR(dp.members, x, rankMaxW[r], dp.start, lrZonedSameEdgeGap, lrZonedNodeGap);
+          placeMembersCrossLR(dp.members, dp.start, lrZonedSameEdgeGap, lrZonedNodeGap);
         }
         const unzoned = list.filter((n) => !n.zone);
         if (unzoned.length) {
           const totalH = memberSpanLR(unzoned, lrSameEdgeGap, lrNodeGap);
           const y0 = rankHasZoned
-            ? ceil4(zonedBottom + (density === "compact" ? 32 : 48))
-            : ceil4(contentTop + Math.max(0, (zonedBottom - contentTop - totalH) / 2));
-          placeMembersLR(unzoned, x, rankMaxW[r], y0, lrSameEdgeGap, lrNodeGap);
+            ? ceil4(zonedBottom + (density === "compact" ? 30 : 48))
+            : ceil4(Math.max(0, (zonedBottom - totalH) / 2));
+          placeMembersCrossLR(unzoned, y0, lrSameEdgeGap, lrNodeGap);
         }
-        x += rankMaxW[r] + gutterSize(r);
       }
     } else {
-      assignPackCoords(rootPack.tracks, contentLeft);
-      const zonedRight = contentLeft + rootPack.innerSize;
-      const rankMaxH: number[] = byRank.map((list) => Math.max(density === "compact" ? 48 : 56, ...list.map((n) => n.h)));
-
-      let y = contentTop;
+      assignPackCoords(rootPack.tracks, 0);
+      const zonedRight = rootPack.innerSize;
       for (let r = 0; r <= maxRank; r++) {
         const list = byRank[r];
         const rankHasZoned = isRankInsideZones(r);
@@ -1868,40 +1616,23 @@ function buildSectionSvg(
           if (!members.length) continue;
           const totalW = memberSpanTD(members, tdZonedSameEdgeGap, tdZonedNodeGap);
           const x0 = ceil4(band.start + Math.max(0, (band.size - totalW) / 2));
-          placeMembersTD(members, y, rankMaxH[r], x0, tdZonedSameEdgeGap, tdZonedNodeGap);
+          placeMembersCrossTD(members, x0, tdZonedSameEdgeGap, tdZonedNodeGap);
         }
         for (const dp of directPlacements) {
           if (dp.rank !== r) continue;
-          placeMembersTD(dp.members, y, rankMaxH[r], dp.start, tdZonedSameEdgeGap, tdZonedNodeGap);
+          placeMembersCrossTD(dp.members, dp.start, tdZonedSameEdgeGap, tdZonedNodeGap);
         }
         const unzoned = list.filter((n) => !n.zone);
         if (unzoned.length) {
           const totalW = memberSpanTD(unzoned, tdSameEdgeGap, tdNodeGap);
           const x0 = rankHasZoned
             ? ceil4(zonedRight + (density === "compact" ? 28 : 40))
-            : ceil4(contentLeft + Math.max(0, (zonedRight - contentLeft - totalW) / 2));
-          placeMembersTD(unzoned, y, rankMaxH[r], x0, tdSameEdgeGap, tdNodeGap);
+            : ceil4(Math.max(0, (zonedRight - totalW) / 2));
+          placeMembersCrossTD(unzoned, x0, tdSameEdgeGap, tdNodeGap);
         }
-        y += rankMaxH[r] + gutterSize(r);
       }
     }
   } else if (dir === "LR") {
-    // Ensure nodes carrying a self-loop have enough horizontal clearance for their pill + any direct top-bus ports
-    for (const ce of classEdges) {
-      if (ce.kind !== "self") continue;
-      const n = ce.u;
-      const directTopCount = busEdges.filter(
-        (b) =>
-          (b.busSide ?? "top") === "top" &&
-          ((b.u.id === n.id && b.busDirectFrom) || (b.v.id === n.id && b.busDirectTo)),
-      ).length;
-      const topBusSpan = directTopCount > 0 ? Math.max(44, 24 + (directTopCount - 1) * 18) : 0;
-      const minW = directTopCount > 0 ? ceil4(topBusSpan + ce.pillW - 8) : ceil4(ce.pillW - 24);
-      if (n.w < minW) n.w = minW;
-    }
-
-    let x = contentLeft;
-    const rankMaxW: number[] = byRank.map((list) => Math.max(density === "compact" ? 128 : 148, ...list.map((n) => n.w)));
     const rankHeights: number[] = byRank.map((list) => {
       let total = 0;
       for (let i = 0; i < list.length; i++) {
@@ -1918,7 +1649,7 @@ function buildSectionSvg(
 
     for (let r = 0; r <= maxRank; r++) {
       const list = byRank[r];
-      let y = ceil4(contentTop + Math.max(0, (maxColH - rankHeights[r]) / 2));
+      let y = ceil4(Math.max(0, (maxColH - rankHeights[r]) / 2));
       for (let i = 0; i < list.length; i++) {
         if (i > 0) {
           const sameEdge = hasDirectSameAdj(list[i - 1], list[i]);
@@ -1926,13 +1657,10 @@ function buildSectionSvg(
           y += (sameEdge ? lrSameEdgeGap : lrNodeGap) + extraZone;
         }
         const n = list[i];
-        n.x = x + ceil4((rankMaxW[r] - n.w) / 2);
         n.y = y;
-        n.cx = n.x + round4(n.w / 2);
         n.cy = n.y + round4(n.h / 2);
         y += n.h;
       }
-      x += rankMaxW[r] + gutterSize(r);
     }
 
     // Balanced vertical alignment pass: gently center sparse ranks toward their peers
@@ -1955,15 +1683,13 @@ function buildSectionSvg(
             cySum += p.cy * w;
           }
           const targetCy = round4(cySum / wSum);
-          const clampedCy = Math.max(contentTop + round4(n.h / 2), Math.min(contentTop + maxColH - round4(n.h / 2), targetCy));
+          const clampedCy = Math.max(round4(n.h / 2), Math.min(maxColH - round4(n.h / 2), targetCy));
           n.cy = clampedCy;
           n.y = clampedCy - round4(n.h / 2);
         }
       }
     }
   } else {
-    let y = contentTop;
-    const rankMaxH: number[] = byRank.map((list) => Math.max(density === "compact" ? 48 : 56, ...list.map((n) => n.h)));
     const rankWidths: number[] = byRank.map((list) => {
       let total = 0;
       for (let i = 0; i < list.length; i++) {
@@ -1980,7 +1706,7 @@ function buildSectionSvg(
 
     for (let r = 0; r <= maxRank; r++) {
       const list = byRank[r];
-      let x = ceil4(contentLeft + Math.max(0, (maxRowW - rankWidths[r]) / 2));
+      let x = ceil4(Math.max(0, (maxRowW - rankWidths[r]) / 2));
       for (let i = 0; i < list.length; i++) {
         if (i > 0) {
           const sameEdge = hasDirectSameAdj(list[i - 1], list[i]);
@@ -1989,10 +1715,430 @@ function buildSectionSvg(
         }
         const n = list[i];
         n.x = x;
-        n.y = y + ceil4((rankMaxH[r] - n.h) / 2);
         n.cx = n.x + round4(n.w / 2);
-        n.cy = n.y + round4(n.h / 2);
         x += n.w;
+      }
+    }
+  }
+
+  // Geometric normalized cross-axis position after Phase 1 placement
+  const crossNodes = [...nodeMap.values()];
+  const crossMin =
+    dir === "LR" ? Math.min(...crossNodes.map((n) => n.y)) : Math.min(...crossNodes.map((n) => n.x));
+  const crossMax =
+    dir === "LR"
+      ? Math.max(...crossNodes.map((n) => n.y + n.h))
+      : Math.max(...crossNodes.map((n) => n.x + n.w));
+  const normCrossPos = (n: LayoutNode) =>
+    ((dir === "LR" ? n.cy : n.cx) - crossMin) / Math.max(1, crossMax - crossMin);
+
+  // Assign outer bus sides geometrically by actual cross-axis position, keeping reciprocal pairs together
+  const busPairSide = new Map<string, Side>();
+  const busEdges = classEdges.filter((ce) => ce.kind === "bus");
+  const sideCounts: Record<Side, number> = { top: 0, bottom: 0, left: 0, right: 0 };
+  for (const ce of busEdges) {
+    const pairKey = [ce.u.id, ce.v.id].sort().join("\0");
+    let side = busPairSide.get(pairKey);
+    if (!side) {
+      const posAvg = (normCrossPos(ce.u) + normCrossPos(ce.v)) / 2;
+      if (dir === "LR") {
+        if (posAvg < 0.48) side = "top";
+        else if (posAvg > 0.52) side = "bottom";
+        else side = sideCounts.top <= sideCounts.bottom ? "top" : "bottom";
+      } else {
+        if (posAvg < 0.48) side = "left";
+        else if (posAvg > 0.52) side = "right";
+        else side = sideCounts.right <= sideCounts.left ? "right" : "left";
+      }
+      busPairSide.set(pairKey, side);
+    }
+    ce.busSide = side;
+    sideCounts[side]++;
+  }
+
+  busEdges.sort((a, b) => {
+    const spanA = a.maxR - a.minR;
+    const spanB = b.maxR - b.minR;
+    if (spanA !== spanB) return spanA - spanB;
+    if ((a.pairOrder ?? 0) !== (b.pairOrder ?? 0)) return (b.pairOrder ?? 0) - (a.pairOrder ?? 0);
+    return a.idx - b.idx;
+  });
+
+  const assignedBySide: Record<Side, ClassEdge[]> = { top: [], bottom: [], left: [], right: [] };
+  const busMaxTracks: Record<Side, number> = { top: 0, bottom: 0, left: 0, right: 0 };
+  const spansOverlap = (a: ClassEdge, b: ClassEdge) => a.minR <= b.maxR && b.minR <= a.maxR;
+
+  const selfLoopNodes = selfLoopNodesSet;
+  const selfLoopBothSidesTop = new Set<string>();
+  if (dir === "LR") {
+    for (const nodeId of selfLoopNodes) {
+      let hasLeft = false;
+      let hasRight = false;
+      for (const ce of busEdges) {
+        if ((ce.busSide ?? "top") !== "top") continue;
+        if (ce.u.id === nodeId) {
+          if (ce.v.rank < ce.u.rank) hasLeft = true;
+          else if (ce.v.rank > ce.u.rank) hasRight = true;
+        } else if (ce.v.id === nodeId) {
+          if (ce.u.rank < ce.v.rank) hasLeft = true;
+          else if (ce.u.rank > ce.v.rank) hasRight = true;
+        }
+      }
+      if (hasLeft && hasRight) selfLoopBothSidesTop.add(nodeId);
+    }
+  }
+
+  const hasZoneOpeningAt = (node: LayoutNode): boolean => {
+    if (!node.zone || !prefixRankSpan.size) return false;
+    const parts = zonePartsOf(node.zone);
+    for (let d = 1; d <= parts.length; d++) {
+      const sp = prefixRankSpan.get(parts.slice(0, d).join(" / "));
+      if (sp && sp.minR === node.rank) return true;
+    }
+    return false;
+  };
+
+  // Allow direct orthogonal bus connections on topmost/bottommost (or leftmost/rightmost) nodes,
+  // including zoned nodes except top exits right under a zone-opening header title.
+  const canDirectBus = (node: LayoutNode, side: Side): boolean => {
+    const col = byRank[node.rank];
+    if (dir === "LR") {
+      if (side === "top") {
+        return (
+          !col.some((o) => o.id !== node.id && o.y < node.y) &&
+          !selfLoopBothSidesTop.has(node.id) &&
+          !hasZoneOpeningAt(node)
+        );
+      }
+      if (side === "bottom") {
+        return !col.some((o) => o.id !== node.id && o.y + o.h > node.y + node.h);
+      }
+      return false;
+    }
+    if (side === "left") return !col.some((o) => o.id !== node.id && o.x < node.x);
+    if (side === "right") return !col.some((o) => o.id !== node.id && o.x + o.w > node.x + node.w);
+    return false;
+  };
+
+  const directBusSides = new Set<string>();
+  for (const ce of busEdges) {
+    const side = ce.busSide ?? (dir === "LR" ? "top" : "right");
+    let maxOverlapTrack = -1;
+    for (const prev of assignedBySide[side]) {
+      if (spansOverlap(ce, prev)) {
+        maxOverlapTrack = Math.max(maxOverlapTrack, prev.busTrack ?? 0);
+      }
+    }
+    ce.busTrack = maxOverlapTrack + 1;
+    ce.busDirectFrom = canDirectBus(ce.u, side);
+    ce.busDirectTo = canDirectBus(ce.v, side);
+    if (ce.busDirectFrom) directBusSides.add(`${ce.u.id}:${side}`);
+    if (ce.busDirectTo) directBusSides.add(`${ce.v.id}:${side}`);
+    assignedBySide[side].push(ce);
+    busMaxTracks[side] = Math.max(busMaxTracks[side], ce.busTrack + 1);
+  }
+
+  // Detect steep cross-track adjacent edges that can cleanly use a 1-bend L-connector (top/bottom in LR, left/right in TD)
+  const sameRankUsedSides = new Set<string>();
+  for (const ce of classEdges) {
+    if (ce.kind !== "sameRankAdjacent") continue;
+    if (dir === "LR") {
+      const uAbove = ce.u.y < ce.v.y;
+      sameRankUsedSides.add(`${ce.u.id}:${uAbove ? "bottom" : "top"}`);
+      sameRankUsedSides.add(`${ce.v.id}:${uAbove ? "top" : "bottom"}`);
+    } else {
+      const uLeft = ce.u.x < ce.v.x;
+      sameRankUsedSides.add(`${ce.u.id}:${uLeft ? "right" : "left"}`);
+      sameRankUsedSides.add(`${ce.v.id}:${uLeft ? "left" : "right"}`);
+    }
+  }
+  const lEdgeClaims = new Map<string, number>();
+  const claimLEdgeSide = (id: string, side: Side) => {
+    const k = `${id}:${side}`;
+    lEdgeClaims.set(k, (lEdgeClaims.get(k) ?? 0) + 1);
+  };
+  const sideFreeForLEdge = (node: LayoutNode, side: Side): boolean => {
+    if (side === "top" && selfLoopNodes.has(node.id)) return false;
+    if (directBusSides.has(`${node.id}:${side}`)) return false;
+    if (sameRankUsedSides.has(`${node.id}:${side}`)) return false;
+    if (side === "top" && hasZoneOpeningAt(node)) return false;
+    return (lEdgeClaims.get(`${node.id}:${side}`) ?? 0) < 2;
+  };
+  const columnVerticallyClear = (rank: number, yA: number, yB: number, skipA: string, skipB: string): boolean => {
+    const lo = Math.min(yA, yB);
+    const hi = Math.max(yA, yB);
+    return !byRank[rank].some(
+      (o) => o.id !== skipA && o.id !== skipB && o.y - 8 < hi && o.y + o.h + 8 > lo,
+    );
+  };
+  const columnHorizontallyClear = (rank: number, xA: number, xB: number, skipA: string, skipB: string): boolean => {
+    const lo = Math.min(xA, xB);
+    const hi = Math.max(xA, xB);
+    return !byRank[rank].some(
+      (o) => o.id !== skipA && o.id !== skipB && o.x - 8 < hi && o.x + o.w + 8 > lo,
+    );
+  };
+
+  for (const ce of classEdges) {
+    if (ce.kind !== "adjacent") continue;
+    if (dir === "LR") {
+      if (Math.abs(ce.v.cy - ce.u.cy) < (ce.u.h + ce.v.h) / 2 + 24) continue;
+      const targetSideFrom: Side = ce.v.cy > ce.u.cy ? "bottom" : "top";
+      const targetSideTo: Side = ce.u.cy < ce.v.cy ? "top" : "bottom";
+      if (
+        sideFreeForLEdge(ce.u, targetSideFrom) &&
+        columnVerticallyClear(ce.u.rank, ce.u.cy, ce.v.cy, ce.u.id, ce.v.id)
+      ) {
+        ce.lEdgeMode = "exit-cross";
+        ce.lCrossSide = targetSideFrom;
+        claimLEdgeSide(ce.u.id, targetSideFrom);
+      } else if (
+        sideFreeForLEdge(ce.v, targetSideTo) &&
+        columnVerticallyClear(ce.v.rank, ce.u.cy, ce.v.cy, ce.u.id, ce.v.id)
+      ) {
+        ce.lEdgeMode = "enter-cross";
+        ce.lCrossSide = targetSideTo;
+        claimLEdgeSide(ce.v.id, targetSideTo);
+      }
+    } else {
+      if (Math.abs(ce.v.cx - ce.u.cx) < (ce.u.w + ce.v.w) / 2 + 28) continue;
+      const targetSideFrom: Side = ce.v.cx > ce.u.cx ? "right" : "left";
+      const targetSideTo: Side = ce.u.cx < ce.v.cx ? "left" : "right";
+      if (
+        sideFreeForLEdge(ce.u, targetSideFrom) &&
+        columnHorizontallyClear(ce.u.rank, ce.u.cx, ce.v.cx, ce.u.id, ce.v.id)
+      ) {
+        ce.lEdgeMode = "exit-cross";
+        ce.lCrossSide = targetSideFrom;
+        claimLEdgeSide(ce.u.id, targetSideFrom);
+      } else if (
+        sideFreeForLEdge(ce.v, targetSideTo) &&
+        columnHorizontallyClear(ce.v.rank, ce.u.cx, ce.v.cx, ce.u.id, ce.v.id)
+      ) {
+        ce.lEdgeMode = "enter-cross";
+        ce.lCrossSide = targetSideTo;
+        claimLEdgeSide(ce.v.id, targetSideTo);
+      }
+    }
+  }
+
+  // Wrap long adjacent/sameRankNonAdjacent pills cleanly into 2 compact lines when density is compact
+  if (density === "compact" && dir === "LR") {
+    for (const ce of classEdges) {
+      if (ce.kind !== "adjacent" && ce.kind !== "sameRankNonAdjacent") continue;
+      const wrapped = formatEdgeParts(ce.edge.label, ce.edge.badges, ce.lEdgeMode ? 14 : 11);
+      ce.shortLabel = wrapped.shortLabel;
+      ce.labelText = wrapped.labelText;
+      ce.pillLines = wrapped.pillLines;
+      ce.pillW = wrapped.pillW;
+      ce.pillH = wrapped.pillH;
+    }
+  }
+
+  // Now compute exact gutter lanes & label widths after smart L-edges & compact pill wrapping
+  const gutterLanes = new Map<number, number>();
+  const gutterMaxLabel = new Map<number, number>();
+  for (let r = -1; r <= maxRank; r++) {
+    gutterLanes.set(r, 0);
+    gutterMaxLabel.set(r, 0);
+  }
+  const bumpGutter = (g: number, pillW: number, addLane = true) => {
+    if (addLane) gutterLanes.set(g, (gutterLanes.get(g) ?? 0) + 1);
+    gutterMaxLabel.set(g, Math.max(gutterMaxLabel.get(g) ?? 0, pillW));
+  };
+
+  for (const ce of classEdges) {
+    if (ce.kind === "sameRankNonAdjacent") {
+      const r = ce.u.rank;
+      const gRight = r < maxRank ? r : r - 1;
+      const gLeft = r > 0 ? r - 1 : r;
+      const g = (gutterLanes.get(gRight) ?? 0) <= (gutterLanes.get(gLeft) ?? 0) ? gRight : gLeft;
+      ce.gutterIdx = g;
+      bumpGutter(g, ce.pillW, true);
+    } else if (ce.kind === "adjacent") {
+      const g = Math.min(ce.u.rank, ce.v.rank);
+      ce.gutterIdx = g;
+      if (ce.lEdgeMode) {
+        if (dir === "LR") {
+          const vertDrop = Math.abs(ce.v.cy - ce.u.cy) - (ce.u.h + ce.v.h) / 2;
+          const halfSpan = Math.floor((ce.lEdgeMode === "exit-cross" ? ce.u.w : ce.v.w) / 2);
+          const extraNeed = vertDrop >= 56 ? 0 : Math.max(0, ce.pillW - halfSpan + 12);
+          bumpGutter(g, extraNeed, false);
+        } else {
+          const horizSpan = Math.abs(ce.v.cx - ce.u.cx) - (ce.u.w + ce.v.w) / 2;
+          const halfSpan = Math.floor((ce.lEdgeMode === "exit-cross" ? ce.u.h : ce.v.h) / 2);
+          const extraNeed = horizSpan >= 56 ? 0 : Math.max(0, ce.pillH - halfSpan + 12);
+          bumpGutter(g, extraNeed, false);
+        }
+      } else {
+        bumpGutter(g, ce.pillW, true);
+      }
+    }
+  }
+
+  for (const ce of busEdges) {
+    const gOut = ce.v.rank > ce.u.rank ? ce.u.rank : ce.u.rank - 1;
+    const gIn = ce.v.rank > ce.u.rank ? ce.v.rank - 1 : ce.v.rank;
+    if (!ce.busDirectFrom) bumpGutter(gOut, 0, true);
+    if (!ce.busDirectTo) bumpGutter(gIn, 0, true);
+  }
+
+  const gutterLeftSlots = new Map<number, ClassEdge[]>();
+  const gutterRightSlots = new Map<number, ClassEdge[]>();
+  for (const ce of busEdges) {
+    const gOut = ce.v.rank > ce.u.rank ? ce.u.rank : ce.u.rank - 1;
+    const gIn = ce.v.rank > ce.u.rank ? ce.v.rank - 1 : ce.v.rank;
+    if (ce.v.rank > ce.u.rank) {
+      if (!ce.busDirectFrom) {
+        const l = gutterLeftSlots.get(gOut) ?? [];
+        l.push(ce);
+        gutterLeftSlots.set(gOut, l);
+      }
+      if (!ce.busDirectTo) {
+        const r = gutterRightSlots.get(gIn) ?? [];
+        r.push(ce);
+        gutterRightSlots.set(gIn, r);
+      }
+    } else {
+      if (!ce.busDirectFrom) {
+        const r = gutterRightSlots.get(gOut) ?? [];
+        r.push(ce);
+        gutterRightSlots.set(gOut, r);
+      }
+      if (!ce.busDirectTo) {
+        const l = gutterLeftSlots.get(gIn) ?? [];
+        l.push(ce);
+        gutterLeftSlots.set(gIn, l);
+      }
+    }
+  }
+
+  const closingChainAt = (r: number): number => {
+    if (!useBandZones || r < 0 || r > maxRank) return 0;
+    let best = 0;
+    for (const [, span] of prefixRankSpan) {
+      if (span.maxR !== r) continue;
+      let chain = 0;
+      for (let d = span.parts.length; d >= 1; d--) {
+        const anc = prefixRankSpan.get(span.parts.slice(0, d).join(" / "));
+        if (anc && anc.maxR === r) chain++;
+        else break;
+      }
+      if (chain > best) best = chain;
+    }
+    return best;
+  };
+
+  const openingChainAt = (r: number): number => {
+    if (!useBandZones || r < 0 || r > maxRank) return 0;
+    let best = 0;
+    for (const [, span] of prefixRankSpan) {
+      if (span.minR !== r) continue;
+      let chain = 0;
+      for (let d = span.parts.length; d >= 1; d--) {
+        const anc = prefixRankSpan.get(span.parts.slice(0, d).join(" / "));
+        if (anc && anc.minR === r) chain++;
+        else break;
+      }
+      if (chain > best) best = chain;
+    }
+    return best;
+  };
+
+  // Compute non-double-counted per-gutter sizes (walls added only to lane/wall channel)
+  const minGutterLR = density === "compact" ? 68 : density === "spacious" ? 152 : 128;
+  const minGutterTD = density === "compact" ? 52 : density === "spacious" ? 104 : 88;
+  const labelNeedPad = density === "compact" ? 20 : density === "spacious" ? 64 : 52;
+  const laneStep = density === "compact" ? 11 : density === "spacious" ? 18 : 16;
+  const laneBase = density === "compact" ? 36 : density === "spacious" ? 76 : 64;
+  const laneBaseTD = density === "compact" ? 36 : density === "spacious" ? 72 : 60;
+  const wallEmptyPad = density === "compact" ? 28 : 48;
+
+  const gutterSize = (r: number) => {
+    const lanes = gutterLanes.get(r) ?? 0;
+    const labelNeed = gutterMaxLabel.get(r) ?? 0;
+    const closing = closingChainAt(r);
+    const opening = openingChainAt(r + 1);
+    const wallNeed =
+      dir === "LR"
+        ? closing * zonePadX + opening * zonePadX + (closing > 0 || opening > 0 ? zoneWallGap : 0)
+        : closing * zonePadBottom + opening * zonePadTop + (closing > 0 || opening > 0 ? zoneWallGap : 0);
+    if (r < 0 || r >= maxRank) {
+      return Math.max(lanes > 0 ? Math.max(48, ceil4(lanes * 14 + 24)) : 24, wallNeed > 0 ? wallNeed + 8 : 0);
+    }
+    if (dir === "LR") {
+      const pillNeed = labelNeed > 0 ? labelNeed + labelNeedPad : 0;
+      const laneWallNeed =
+        lanes > 0 ? lanes * laneStep + laneBase + wallNeed : wallNeed > 0 ? wallNeed + wallEmptyPad : 0;
+      return Math.max(minGutterLR, ceil4(Math.max(pillNeed, laneWallNeed)));
+    }
+    const tdWallNeed =
+      lanes > 0 ? lanes * laneStep + laneBaseTD + wallNeed : wallNeed > 0 ? wallNeed + wallEmptyPad : 0;
+    return Math.max(minGutterTD, ceil4(tdWallNeed));
+  };
+
+  if (dir === "LR") {
+    for (const ce of classEdges) {
+      if (ce.kind !== "self") continue;
+      const n = ce.u;
+      const directTopCount = busEdges.filter(
+        (b) =>
+          (b.busSide ?? "top") === "top" &&
+          ((b.u.id === n.id && b.busDirectFrom) || (b.v.id === n.id && b.busDirectTo)),
+      ).length;
+      const topBusSpan = directTopCount > 0 ? Math.max(44, 24 + (directTopCount - 1) * 18) : 0;
+      const minW = directTopCount > 0 ? ceil4(topBusSpan + ce.pillW - 8) : ceil4(ce.pillW - 24);
+      if (n.w < minW) n.w = minW;
+    }
+  }
+
+  const busSpacing = density === "compact" ? 16 : density === "spacious" ? 30 : 26;
+  const busBasePad = density === "compact" ? 16 : 24;
+  const topBusBand =
+    dir === "LR" ? Math.max(selfLoopCount ? 64 : 0, busMaxTracks.top * busSpacing + (busMaxTracks.top ? 14 : 0)) : selfLoopCount ? 64 : 0;
+  const bottomBusBand = dir === "LR" ? busMaxTracks.bottom * busSpacing + (busMaxTracks.bottom ? 14 : 0) : 0;
+  const leftBusBand = dir === "TD" ? busMaxTracks.left * busSpacing + (busMaxTracks.left ? 16 : 0) : 0;
+  const rightBusBand = dir === "TD" ? busMaxTracks.right * busSpacing + (busMaxTracks.right ? 16 : 0) : 0;
+
+  const startCount = [...nodeMap.values()].filter((n) => n.start).length;
+  const marginX = density === "compact" ? 20 : density === "spacious" ? 44 : 36;
+  const marginTop = density === "compact" ? 18 : density === "spacious" ? 40 : 32;
+
+  const contentLeft =
+    marginX +
+    leftBusBand +
+    (dir === "LR" && startCount ? 36 : 0) +
+    (dir === "LR" ? Math.max(0, gutterSize(-1) - 24) : 0) +
+    (hasZones ? Math.max(zonePadX, maxZoneDepth * zonePadX) : 0);
+  const contentTop =
+    marginTop + topBusBand + (dir === "TD" && startCount ? 28 : 0) + (hasZones ? Math.max(24, maxZoneDepth * zonePadTop) : 0);
+
+  // Phase 2: Rank-axis placement (x/cx in LR, y/cy in TD) & cross-axis offset shift
+  if (dir === "LR") {
+    const rankMaxW: number[] = byRank.map((list) =>
+      Math.max(density === "compact" ? 128 : 148, ...list.map((n) => n.w)),
+    );
+    let x = contentLeft;
+    for (let r = 0; r <= maxRank; r++) {
+      for (const n of byRank[r]) {
+        n.x = x + ceil4((rankMaxW[r] - n.w) / 2);
+        n.cx = n.x + round4(n.w / 2);
+        n.y += contentTop;
+        n.cy += contentTop;
+      }
+      x += rankMaxW[r] + gutterSize(r);
+    }
+  } else {
+    const rankMaxH: number[] = byRank.map((list) =>
+      Math.max(density === "compact" ? 48 : 56, ...list.map((n) => n.h)),
+    );
+    let y = contentTop;
+    for (let r = 0; r <= maxRank; r++) {
+      for (const n of byRank[r]) {
+        n.x += contentLeft;
+        n.cx += contentLeft;
+        n.y = y + ceil4((rankMaxH[r] - n.h) / 2);
+        n.cy = n.y + round4(n.h / 2);
       }
       y += rankMaxH[r] + gutterSize(r);
     }
@@ -2155,16 +2301,60 @@ function buildSectionSvg(
 
     if (dir === "LR") {
       const fwd = ce.v.rank > ce.u.rank;
-      const exitSide: Side = fwd ? "right" : "left";
-      const enterSide: Side = fwd ? "left" : "right";
-      addPortReq(ce.u.id, { kind: "edge", ce, role: "from", side: exitSide, peerPos: ce.v.cy });
-      addPortReq(ce.v.id, { kind: "edge", ce, role: "to", side: enterSide, peerPos: ce.u.cy });
+      if (ce.lEdgeMode === "exit-cross" && ce.lCrossSide) {
+        const sign = fwd ? -1 : 1;
+        addPortReq(ce.u.id, {
+          kind: "edge",
+          ce,
+          role: "from",
+          side: ce.lCrossSide,
+          peerPos: sign * Math.abs(ce.v.cy - ce.u.cy),
+        });
+        addPortReq(ce.v.id, { kind: "edge", ce, role: "to", side: fwd ? "left" : "right", peerPos: ce.u.cy });
+      } else if (ce.lEdgeMode === "enter-cross" && ce.lCrossSide) {
+        const sign = fwd ? 1 : -1;
+        addPortReq(ce.u.id, { kind: "edge", ce, role: "from", side: fwd ? "right" : "left", peerPos: ce.v.cy });
+        addPortReq(ce.v.id, {
+          kind: "edge",
+          ce,
+          role: "to",
+          side: ce.lCrossSide,
+          peerPos: sign * Math.abs(ce.v.cy - ce.u.cy),
+        });
+      } else {
+        const exitSide: Side = fwd ? "right" : "left";
+        const enterSide: Side = fwd ? "left" : "right";
+        addPortReq(ce.u.id, { kind: "edge", ce, role: "from", side: exitSide, peerPos: ce.v.cy });
+        addPortReq(ce.v.id, { kind: "edge", ce, role: "to", side: enterSide, peerPos: ce.u.cy });
+      }
     } else {
       const fwd = ce.v.rank > ce.u.rank;
-      const exitSide: Side = fwd ? "bottom" : "top";
-      const enterSide: Side = fwd ? "top" : "bottom";
-      addPortReq(ce.u.id, { kind: "edge", ce, role: "from", side: exitSide, peerPos: ce.v.cx });
-      addPortReq(ce.v.id, { kind: "edge", ce, role: "to", side: enterSide, peerPos: ce.u.cx });
+      if (ce.lEdgeMode === "exit-cross" && ce.lCrossSide) {
+        const sign = fwd ? -1 : 1;
+        addPortReq(ce.u.id, {
+          kind: "edge",
+          ce,
+          role: "from",
+          side: ce.lCrossSide,
+          peerPos: sign * Math.abs(ce.v.cx - ce.u.cx),
+        });
+        addPortReq(ce.v.id, { kind: "edge", ce, role: "to", side: fwd ? "top" : "bottom", peerPos: ce.u.cx });
+      } else if (ce.lEdgeMode === "enter-cross" && ce.lCrossSide) {
+        const sign = fwd ? 1 : -1;
+        addPortReq(ce.u.id, { kind: "edge", ce, role: "from", side: fwd ? "bottom" : "top", peerPos: ce.v.cx });
+        addPortReq(ce.v.id, {
+          kind: "edge",
+          ce,
+          role: "to",
+          side: ce.lCrossSide,
+          peerPos: sign * Math.abs(ce.v.cx - ce.u.cx),
+        });
+      } else {
+        const exitSide: Side = fwd ? "bottom" : "top";
+        const enterSide: Side = fwd ? "top" : "bottom";
+        addPortReq(ce.u.id, { kind: "edge", ce, role: "from", side: exitSide, peerPos: ce.v.cx });
+        addPortReq(ce.v.id, { kind: "edge", ce, role: "to", side: enterSide, peerPos: ce.u.cx });
+      }
     }
   }
 
@@ -2245,7 +2435,7 @@ function buildSectionSvg(
 
   // Opposing-port alignment pass: snap near-horizontal/near-vertical adjacent edges to straight 0-bend lines
   const adjForAlign = classEdges
-    .filter((ce) => ce.kind === "adjacent")
+    .filter((ce) => ce.kind === "adjacent" && !ce.lEdgeMode)
     .sort((a, b) => {
       const pa = portCoord.get(`${a.idx}:from`)!;
       const pb = portCoord.get(`${a.idx}:to`)!;
@@ -2454,7 +2644,29 @@ function buildSectionSvg(
       const pFrom = portCoord.get(`${ce.idx}:from`)!;
       const pTo = portCoord.get(`${ce.idx}:to`)!;
       const g = ce.gutterIdx ?? Math.min(ce.u.rank, ce.v.rank);
-      if (dir === "LR") {
+      if (ce.lEdgeMode) {
+        const corner =
+          dir === "LR"
+            ? ce.lEdgeMode === "exit-cross"
+              ? { x: pFrom.x, y: pTo.y }
+              : { x: pTo.x, y: pFrom.y }
+            : ce.lEdgeMode === "exit-cross"
+              ? { x: pTo.x, y: pFrom.y }
+              : { x: pFrom.x, y: pTo.y };
+        const candPts = [pFrom, corner, pTo];
+        const hitsForeign = segmentsOf(candPts).some((s) =>
+          allNodes.some((n) => n.id !== ce.u.id && n.id !== ce.v.id && segIntersectsRect(s, n, 2)),
+        );
+        if (!hitsForeign) {
+          pts = candPts;
+        } else if (dir === "LR") {
+          const gx = laneX(g, nextGutterLane(g));
+          pts = [pFrom, { x: gx, y: pFrom.y }, { x: gx, y: pTo.y }, pTo];
+        } else {
+          const gy = laneY(g, nextGutterLane(g));
+          pts = [pFrom, { x: pFrom.x, y: gy }, { x: pTo.x, y: gy }, pTo];
+        }
+      } else if (dir === "LR") {
         if (Math.abs(pFrom.y - pTo.y) <= 2) {
           const midY = round4((pFrom.y + pTo.y) / 2);
           pts = [
@@ -2506,7 +2718,7 @@ function buildSectionSvg(
           );
           yBus = round4(
             Math.min(
-              localMinY - 24,
+              localMinY - busBasePad,
               ...overlappingInner.map((o) => o.busAxisCoord! - busSpacing),
             ),
           );
@@ -2517,7 +2729,7 @@ function buildSectionSvg(
           );
           yBus = round4(
             Math.max(
-              localMaxY + 24,
+              localMaxY + busBasePad,
               ...overlappingInner.map((o) => o.busAxisCoord! + busSpacing),
             ),
           );
@@ -2554,7 +2766,7 @@ function buildSectionSvg(
           );
           xBus = round4(
             Math.min(
-              localMinX - 24,
+              localMinX - busBasePad,
               ...overlappingInner.map((o) => o.busAxisCoord! - busSpacing),
             ),
           );
@@ -2565,7 +2777,7 @@ function buildSectionSvg(
           );
           xBus = round4(
             Math.max(
-              localMaxX + 24,
+              localMaxX + busBasePad,
               ...overlappingInner.map((o) => o.busAxisCoord! + busSpacing),
             ),
           );
@@ -2597,6 +2809,7 @@ function buildSectionSvg(
       edge: ce.edge,
       shortLabel: ce.shortLabel,
       labelText: ce.labelText,
+      pillLines: ce.pillLines,
       badgeList: ce.badgeList,
       pts,
       pathD: "",
@@ -2610,12 +2823,20 @@ function buildSectionSvg(
   // Place collision-free edge label pills BEFORE finalizing bounds so no edge label ever clips
   const placedMasks: Rect[] = [];
   const allNodeRects: Rect[] = allNodes.map((n) => ({ x: n.x, y: n.y, w: n.w, h: n.h }));
-  const zoneHeaderRects: Rect[] = zoneFrames.map((z) => ({
-    x: z.rect.x,
-    y: z.rect.y,
-    w: textWidth(z.title.toUpperCase(), 8.5, true, 0.14) + 28,
-    h: 24,
-  }));
+  const zoneHeaderLines = (title: string): string[] => {
+    const upper = title.toUpperCase();
+    return upper.length > 18 ? wrapText(upper, 18, 2) : [upper];
+  };
+  const zoneHeaderRects: Rect[] = zoneFrames.map((z) => {
+    const zLines = zoneHeaderLines(z.title);
+    const maxLW = Math.max(...zLines.map((l) => textWidth(l, zLines.length > 1 ? 8 : 9, true, 0.1)));
+    return {
+      x: z.rect.x,
+      y: z.rect.y,
+      w: ceil4(maxLW + (maxZoneDepth >= 2 ? 48 : 24)),
+      h: zLines.length > 1 ? 26 : 24,
+    };
+  });
 
   const isInsideZone = (r: Rect) =>
     zoneFrames.some(
@@ -2921,8 +3142,13 @@ function buildSectionSvg(
         ? `<rect x="${z.rect.x + 12}" y="${z.rect.y + 8}" width="22" height="14" rx="4" fill="var(--sc-pill-bg)" stroke="var(--sc-zone-stroke)" stroke-width="0.9"/><text x="${z.rect.x + 23}" y="${z.rect.y + 15}" fill="var(--sc-muted)" font-size="8" font-weight="700" font-family="${FONT_MONO}" text-anchor="middle" dominant-baseline="central">L${z.depth + 1}</text>`
         : "";
     const titleX = maxZoneDepth >= 2 ? z.rect.x + 40 : z.rect.x + 14;
+    const zLines = zoneHeaderLines(z.title);
+    const titleSvg =
+      zLines.length > 1
+        ? `<text x="${titleX}" y="${z.rect.y + 12}" fill="var(--sc-muted)" font-size="8" font-weight="700" font-family="${FONT_MONO}" letter-spacing="0.08em">${escXml(zLines[0])}</text><text x="${titleX}" y="${z.rect.y + 22}" fill="var(--sc-muted)" font-size="8" font-weight="700" font-family="${FONT_MONO}" letter-spacing="0.08em">${escXml(zLines[1])}</text>`
+        : `<text x="${titleX}" y="${z.rect.y + 18}" fill="var(--sc-muted)" font-size="9" font-weight="700" font-family="${FONT_MONO}" letter-spacing="0.10em">${escXml(zLines[0])}</text>`;
     out.push(
-      `<g class="zone-frame" data-depth="${z.depth}"><rect x="${z.rect.x}" y="${z.rect.y}" width="${z.rect.w}" height="${z.rect.h}" rx="12" fill="var(--sc-zone-fill)" stroke="var(--sc-zone-stroke)" stroke-width="${zSw}" stroke-dasharray="${zDash}"/>${levelChip}<text x="${titleX}" y="${z.rect.y + 18}" fill="var(--sc-muted)" font-size="9" font-weight="700" font-family="${FONT_MONO}" letter-spacing="0.10em">${escXml(z.title.toUpperCase())}</text></g>`,
+      `<g class="zone-frame" data-depth="${z.depth}"><rect x="${z.rect.x}" y="${z.rect.y}" width="${z.rect.w}" height="${z.rect.h}" rx="12" fill="var(--sc-zone-fill)" stroke="var(--sc-zone-stroke)" stroke-width="${zSw}" stroke-dasharray="${zDash}"/>${levelChip}${titleSvg}</g>`,
     );
   }
 
@@ -3019,7 +3245,7 @@ function buildSectionSvg(
     const labelBadgesAttr = r.badgeList.length ? ` data-badges="${escXml(r.badgeList.join(","))}"` : "";
     const parts: string[] = [
       `<g class="edge-label" data-from="${escXml(r.edge.from)}" data-to="${escXml(r.edge.to)}"${labelRulesAttr}${labelBadgesAttr}>`,
-      `<rect class="pill-bg" x="${lb.x}" y="${lb.y}" width="${lb.w}" height="${lb.h}" rx="11" fill="${lb.bg}" stroke="${pillStroke}" stroke-width="1"/>`,
+      `<rect class="pill-bg" x="${lb.x}" y="${lb.y}" width="${lb.w}" height="${lb.h}" rx="${lb.h > 24 ? 9 : 11}" fill="${lb.bg}" stroke="${pillStroke}" stroke-width="1"/>`,
     ];
     if (r.badgeList.length) {
       let cx = lb.x + 8;
@@ -3040,6 +3266,11 @@ function buildSectionSvg(
           `<text class="edge-label-text" x="${textX}" y="${lb.y + 11}" fill="${textFill}" font-size="10.5" font-weight="${fontWeight}" font-family="${FONT_SANS}" text-anchor="start" dominant-baseline="central">${escXml(r.labelText)}</text>`,
         );
       }
+    } else if (r.pillLines && r.pillLines.length > 1) {
+      parts.push(
+        `<text class="edge-label-text" x="${lb.tx}" y="${lb.y + 9.5}" fill="${textFill}" font-size="10" font-weight="${fontWeight}" font-family="${FONT_SANS}" text-anchor="middle" dominant-baseline="central">${escXml(r.pillLines[0])}</text>`,
+        `<text class="edge-label-text" x="${lb.tx}" y="${lb.y + 20.5}" fill="${textFill}" font-size="10" font-weight="${fontWeight}" font-family="${FONT_SANS}" text-anchor="middle" dominant-baseline="central">${escXml(r.pillLines[1])}</text>`,
+      );
     } else {
       parts.push(
         `<text class="edge-label-text" x="${lb.tx}" y="${lb.y + 11}" fill="${textFill}" font-size="10.5" font-weight="${fontWeight}" font-family="${FONT_SANS}" text-anchor="middle" dominant-baseline="central">${escXml(r.labelText ?? r.shortLabel)}</text>`,

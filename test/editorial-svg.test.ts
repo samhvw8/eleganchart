@@ -685,5 +685,19 @@ test("Multi-shape C4 mega-chart and 4-level C4 JSON page render all 9 shapes and
     }
   }
   const baselineArea = 4736 * 1688;
-  assert.ok(cw * ch <= baselineArea * 0.6, `expected >= 40% canvas reduction vs 4736x1688, got ${cw}x${ch}`);
+  assert.ok(cw * ch <= 3200000 && cw * ch <= baselineArea * 0.4, `expected <= 3.2M px^2 (>= 60% reduction vs 4736x1688), got ${cw}x${ch}`);
+
+  // Smart cross-axis port selection emits 1-bend L-edges (MLQL) and 2-line compact pills without truncating words
+  const lEdgePaths = [...compactMegaSvg.matchAll(/<g class="edge[^"]*"[^>]*>[\s\S]*?<path[^>]*\bd="([^"]+)"/g)]
+    .map((m) => m[1].match(/[MLQ]/g)?.join("") || "")
+    .filter((cmds) => cmds === "MLQL");
+  assert.ok(lEdgePaths.length >= 4, `expected >= 4 1-bend L-edges in C4 mega-chart, got ${lEdgePaths.length}`);
+
+  const twoLinePills = [...compactMegaSvg.matchAll(/<rect class="pill-bg"[^>]*height="30"/g)];
+  assert.ok(twoLinePills.length >= 4, `expected >= 4 compact 2-line gutter pills, got ${twoLinePills.length}`);
+
+  const checkoutSec = parseMermaid(fs.readFileSync(path.join(examplesDir, "checkout.mmd"), "utf8"));
+  const { svg: checkoutC4Svg } = renderEditorialSvg([checkoutSec], "checkout-c4", { preset: "c4" });
+  assert.ok(!checkoutC4Svg.includes("unattribut…"), "compact 2-line pill must not truncate words unnecessarily");
+  assert.ok(checkoutC4Svg.includes("unattributed"), "compact 2-line pill keeps full word unattributed");
 });

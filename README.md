@@ -9,7 +9,7 @@ Programmatic editorial SVG and interactive HTML diagram engine for **Mermaid**, 
   2. **Sequence Diagrams**: `sequenceDiagram`, JSON `sequence` (actors, lifelines, sync/dashed/async arrows, `loop`/`alt`/`opt` blocks).
   3. **ER & UML Class Cards**: `erDiagram`, `classDiagram`, JSON `er` (`PK`/`FK` fields, methods, cardinality edges).
   4. **Timelines & Layer Stacks**: `timeline`, JSON `timeline` & `layers` (staggered milestone spine and stacked architectural bands).
-- **Space-efficient 2D layout & density modes**: Recursive hierarchical rank-interval track packing (`-31%` to `-52%` smaller C4 canvases), per-gutter frame wall sizing, and `--density compact|balanced|spacious` across all four engines.
+- **Space-efficient 2D layout, smart ports & density modes**: Two-phase cross-axis placement, recursive hierarchical rank-interval track packing (`-61.9%` C4 mega area vs original 1D), smart 1-bend top/bottom L-connectors on steep transitions, two-line compact gutter pills, non-double-counted per-gutter wall sizing, and `--density compact|balanced|spacious` across all four engines.
 - **8 theme profiles & 9 one-flag presets**: Built-in `default`, `editorial-warm`, `blueprint`, `c4-classic`, `paper-mono`, `nord-frost`, `forest-sage`, and `midnight-neon` profiles plus one-flag presets (`c4`, `c4-dark`, `compact`, `report`, `slides`, `print`, `formal`, `executive`, `neon`) and custom JSON tokens.
 - **Readable orthographic routing**: Sugiyama cycle-breaking & crossing minimization, direct 2-bend outer-face bus arches, opposing-port straight alignment (`0`-bend arrows), subtle dashed back-edges, and collision-free edge labels.
 - **Interactive HTML inspector**: Shared toolbar across all families to toggle theme, zoom/search, and download standalone `.svg`.
