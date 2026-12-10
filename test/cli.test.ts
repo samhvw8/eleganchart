@@ -111,15 +111,21 @@ test("CLI presets command and --preset / --layout / --edge-style / --density ren
   const listRes = spawnSync(CLI, ["presets", "--json"], { encoding: "utf8" });
   assert.equal(listRes.status, 0, listRes.stderr);
   const parsed = JSON.parse(listRes.stdout) as {
-    presets: Array<{ name: string; layout: string; edgeStyle: string }>;
+    presets: Array<{ name: string; layout: string; edgeStyle: string; bestFor: string }>;
     profiles: string[];
     layouts: string[];
     edgeStyles: string[];
+    targets: string[];
+    layoutGuides: Record<string, unknown>;
+    edgeStyleGuides: Record<string, unknown>;
   };
   assert.equal(parsed.presets.length, 12);
+  assert.ok(parsed.presets.every((p) => Boolean(p.bestFor)));
   assert.equal(parsed.profiles.length, 8);
-  assert.deepEqual(parsed.layouts, ["flow", "bands", "columns"]);
+  assert.deepEqual(parsed.layouts, ["auto", "flow", "bands", "columns"]);
   assert.deepEqual(parsed.edgeStyles, ["rounded", "sharp", "curved"]);
+  assert.deepEqual(parsed.targets, ["auto", "report", "slides", "doc", "print", "wide", "dark"]);
+  assert.ok(parsed.layoutGuides.bands && parsed.edgeStyleGuides.sharp);
 
   const textRes = spawnSync(CLI, ["presets"], { encoding: "utf8" });
   assert.equal(textRes.status, 0, textRes.stderr);

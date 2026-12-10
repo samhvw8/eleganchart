@@ -4,16 +4,53 @@ import path from "node:path";
 export type ThemeMode = "auto" | "light" | "dark";
 export type LayoutDensity = "compact" | "balanced" | "spacious";
 export type LayoutMode = "flow" | "bands" | "columns";
+export type LayoutOption = LayoutMode | "auto";
 export type EdgeStyle = "rounded" | "sharp" | "curved";
+export type PresentationTarget = "auto" | "report" | "slides" | "doc" | "print" | "wide" | "dark";
 
 export type DiagramPreset = {
   name: string;
   description: string;
+  bestFor: string;
   profile: string;
   theme: ThemeMode;
   density: LayoutDensity;
   layout?: LayoutMode;
   edgeStyle?: EdgeStyle;
+};
+
+export const LAYOUT_GUIDES: Record<LayoutMode | "auto", { summary: string; bestFor: string }> = {
+  auto: {
+    summary: "Analyzes graph width, rank count, and nested C4 depth to pick flow, bands, or columns.",
+    bestFor: "Default choice when unsure which placement mode fits your medium",
+  },
+  flow: {
+    summary: "2D hierarchical Sugiyama layout with nested L1/L2/L3 boundary envelopes.",
+    bestFor: "Statecharts, nested C4 containers, and wide architecture posters",
+  },
+  bands: {
+    summary: "Stacks ranked stages into uniform-width horizontal rows with inter-band corridors.",
+    bestFor: "Narrow docs, READMEs, and vertical scroll reports needing <=1400px width",
+  },
+  columns: {
+    summary: "Places stages as uniform-height vertical columns separated by sharp vertical corridors.",
+    bestFor: "Side-by-side phase pipelines, widescreen 16:9 slides, and multi-column specs",
+  },
+};
+
+export const EDGE_STYLE_GUIDES: Record<EdgeStyle, { summary: string; bestFor: string }> = {
+  rounded: {
+    summary: "Orthogonal routing with 10px quadratic corner arcs.",
+    bestFor: "General architecture charts, statecharts, and editorial diagrams",
+  },
+  sharp: {
+    summary: "Crisp 0px 90-degree Manhattan corners across every corridor turn.",
+    bestFor: "Technical specs, stage columns/bands, and schematic PCB-style charts",
+  },
+  curved: {
+    summary: "Smooth quadratic Q and cubic C splines on turns and Z-jogs.",
+    bestFor: "Compact storytelling statecharts (<=12 nodes) and presentation visuals",
+  },
 };
 
 export type ThemeTokens = {
@@ -47,8 +84,9 @@ export type RenderOptions = {
   theme?: ThemeMode;
   profile?: ThemeProfile | string;
   density?: LayoutDensity;
-  layout?: LayoutMode;
+  layout?: LayoutOption;
   edgeStyle?: EdgeStyle;
+  target?: PresentationTarget;
   preset?: string;
 };
 
@@ -319,6 +357,7 @@ export const BUILTIN_PRESETS: Record<string, DiagramPreset> = {
   c4: {
     name: "c4",
     description: "Classic C4 architecture palette in space-saving compact light layout",
+    bestFor: "Wide C4 container diagrams with nested L1/L2/L3 boundaries",
     profile: "c4-classic",
     theme: "light",
     density: "compact",
@@ -326,6 +365,7 @@ export const BUILTIN_PRESETS: Record<string, DiagramPreset> = {
   "c4-dark": {
     name: "c4-dark",
     description: "Classic C4 architecture palette in dark compact layout",
+    bestFor: "Dark-mode nested C4 architecture reviews and wide screens",
     profile: "c4-classic",
     theme: "dark",
     density: "compact",
@@ -333,6 +373,7 @@ export const BUILTIN_PRESETS: Record<string, DiagramPreset> = {
   compact: {
     name: "compact",
     description: "Default crisp palette with compact spacing for large complex graphs",
+    bestFor: "Tight medium graphs when preserving classic left-to-right flow",
     profile: "default",
     theme: "auto",
     density: "compact",
@@ -340,6 +381,7 @@ export const BUILTIN_PRESETS: Record<string, DiagramPreset> = {
   report: {
     name: "report",
     description: "Editorial warm light palette with balanced spacing for HTML/PDF reports",
+    bestFor: "Long-form HTML reports and readable written engineering postmortems",
     profile: "editorial-warm",
     theme: "light",
     density: "balanced",
@@ -347,6 +389,7 @@ export const BUILTIN_PRESETS: Record<string, DiagramPreset> = {
   slides: {
     name: "slides",
     description: "Nord Frost dark compact look sized cleanly for presentation slides",
+    bestFor: "Keynotes, technical decks, and high-contrast projection on dark backgrounds",
     profile: "nord-frost",
     theme: "dark",
     density: "compact",
@@ -354,6 +397,7 @@ export const BUILTIN_PRESETS: Record<string, DiagramPreset> = {
   print: {
     name: "print",
     description: "High-contrast monochrome print palette on pure white with compact layout",
+    bestFor: "Black-and-white printouts, PDF exports, and ink-only academic papers",
     profile: "paper-mono",
     theme: "light",
     density: "compact",
@@ -361,6 +405,7 @@ export const BUILTIN_PRESETS: Record<string, DiagramPreset> = {
   formal: {
     name: "formal",
     description: "Blueprint dark precision look for TLA+ specs and Lean 4 proof trees",
+    bestFor: "TLA+ state graphs and Lean 4 formal theorem proof trees",
     profile: "blueprint",
     theme: "dark",
     density: "balanced",
@@ -368,6 +413,7 @@ export const BUILTIN_PRESETS: Record<string, DiagramPreset> = {
   executive: {
     name: "executive",
     description: "Forest sage botanical light palette for strategy and architecture docs",
+    bestFor: "Product roadmaps, timelines, and calm strategy review decks",
     profile: "forest-sage",
     theme: "light",
     density: "balanced",
@@ -375,6 +421,7 @@ export const BUILTIN_PRESETS: Record<string, DiagramPreset> = {
   neon: {
     name: "neon",
     description: "Midnight Neon high-contrast dark compact style for developer demos",
+    bestFor: "Developer blog demos and vivid dark terminal/product showcases",
     profile: "midnight-neon",
     theme: "dark",
     density: "compact",
@@ -382,6 +429,7 @@ export const BUILTIN_PRESETS: Record<string, DiagramPreset> = {
   "spec-bands": {
     name: "spec-bands",
     description: "Horizontal stacked stage bands with sharp 90-degree corridor elbows for wide systems",
+    bestFor: "Narrow docs, READMEs, and vertical-scroll specs of wide multi-rank graphs",
     profile: "default",
     theme: "light",
     density: "compact",
@@ -391,6 +439,7 @@ export const BUILTIN_PRESETS: Record<string, DiagramPreset> = {
   "spec-columns": {
     name: "spec-columns",
     description: "Vertical side-by-side stage columns with sharp 90-degree inter-column corridor elbows",
+    bestFor: "Widescreen phase-by-phase comparisons and crisp multi-column architecture views",
     profile: "default",
     theme: "light",
     density: "compact",
@@ -400,6 +449,7 @@ export const BUILTIN_PRESETS: Record<string, DiagramPreset> = {
   circuit: {
     name: "circuit",
     description: "Blueprint dark PCB-trace style with sharp 90-degree elbows and horizontal stage bands",
+    bestFor: "Dark PCB/schematic architecture specs that still fit single-screen width",
     profile: "blueprint",
     theme: "dark",
     density: "compact",
@@ -426,6 +476,35 @@ export function resolveLayoutMode(val?: string): LayoutMode {
   throw new Error(`Unsupported --layout "${val}". Use flow, bands, or columns.`);
 }
 
+export function resolveLayoutOption(val?: string): LayoutOption {
+  if (!val) return "flow";
+  const key = val.trim().toLowerCase();
+  if (key === "auto") return "auto";
+  if (key === "flow" || key === "bands" || key === "columns") {
+    return key;
+  }
+  throw new Error(`Unsupported --layout "${val}". Use auto, flow, bands, or columns.`);
+}
+
+export function resolvePresentationTarget(val?: string): PresentationTarget {
+  if (!val) return "auto";
+  const key = val.trim().toLowerCase();
+  if (
+    key === "auto" ||
+    key === "report" ||
+    key === "slides" ||
+    key === "doc" ||
+    key === "print" ||
+    key === "wide" ||
+    key === "dark"
+  ) {
+    return key;
+  }
+  throw new Error(
+    `Unsupported --target "${val}". Use auto, report, slides, doc, print, wide, or dark.`,
+  );
+}
+
 export function resolveEdgeStyle(val?: string): EdgeStyle {
   if (!val) return "rounded";
   const key = val.trim().toLowerCase();
@@ -440,7 +519,9 @@ export function resolveRenderOptions(options?: RenderOptions): {
   profile?: ThemeProfile;
   density: LayoutDensity;
   layout: LayoutMode;
+  layoutAuto: boolean;
   edgeStyle: EdgeStyle;
+  target: PresentationTarget;
   presetName?: string;
 } {
   let preset: DiagramPreset | undefined;
@@ -459,8 +540,11 @@ export function resolveRenderOptions(options?: RenderOptions): {
     throw new Error(`Unsupported --theme "${themeRaw}". Use auto, light, or dark.`);
   }
   const density = resolveLayoutDensity(options?.density ?? preset?.density ?? "balanced");
-  const layout = resolveLayoutMode(options?.layout ?? preset?.layout ?? "flow");
+  const layoutOpt = resolveLayoutOption(options?.layout ?? preset?.layout ?? "flow");
+  const layoutAuto = layoutOpt === "auto";
+  const layout: LayoutMode = layoutAuto ? "flow" : layoutOpt;
   const edgeStyle = resolveEdgeStyle(options?.edgeStyle ?? preset?.edgeStyle ?? "rounded");
+  const target = resolvePresentationTarget(options?.target ?? "auto");
   const profile = resolveThemeProfile(options?.profile ?? preset?.profile);
 
   return {
@@ -468,7 +552,9 @@ export function resolveRenderOptions(options?: RenderOptions): {
     profile,
     density,
     layout,
+    layoutAuto,
     edgeStyle,
+    target,
     presetName: preset?.name,
   };
 }

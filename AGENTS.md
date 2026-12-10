@@ -15,7 +15,8 @@ Project knowledge lives in `.okf/`. Update it in the same change as the code it 
 | `src/core/sequence-svg.ts` | Sequence diagram layout engine (lifelines, messages, loop/alt/opt blocks) |
 | `src/core/er-svg.ts` | ER & UML class card layout engine (PK/FK/methods, cardinality routing) |
 | `src/core/timeline-svg.ts` | Timeline spine & architecture layer-stack layout engines |
-| `src/core/profiles.ts` | Built-in (`default`, `editorial-warm`, `blueprint`) and custom JSON CSS-variable profiles |
+| `src/core/profiles.ts` | Built-in profiles, 12 presets (with `bestFor`), `PresentationTarget`, and CSS tokens |
+| `src/core/recommend.ts` | Measured layout recommender (`recommendGraphPresentation`, `recommendNonGraphPresentation`, `renderCompareHtml`) |
 | `src/frontends/mermaid.ts` | Multi-family Mermaid parser (`stateDiagram-v2`, `flowchart`, `sequenceDiagram`, `erDiagram`, `classDiagram`, `timeline`) |
 | `src/frontends/json.ts` | Typed JSON validator (`section`, `page`, `sequence`, `er`, `timeline`, `layers`) |
 | `src/formal/` | TLA+ (`everystate`) and Lean 4 (`v4.34.1`) analysis & themed proof rendering |

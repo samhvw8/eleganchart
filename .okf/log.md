@@ -1,6 +1,7 @@
 # Update Log
 
 ## 2026-12-10
+* 15:07 **Update**: Added measured presentation selector (recommend, compare, --layout auto, --target, --compare, bestFor metadata) with zero import cycles.
 * 14:39 **Update**: Added --layout (flow|bands|columns), --edge-style (rounded|sharp|curved), and spec-bands/spec-columns/circuit presets; updated getting-started.md and architecture.md.
 * 14:05 **Update**: Made paper-mono (--preset print) 100% monochrome across all phase, tone, badge, and bus tokens; separated Section 3/4 in readable-long-edges report
 * 12:16 **Update**: Added color-coded schematic bus lanes (--sc-bus-0..5), monochrome print overrides, origin anchor dots, pill & mid-highway chevrons, and HTML focusEdge path tracing

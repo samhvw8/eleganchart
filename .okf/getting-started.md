@@ -25,16 +25,18 @@ generated:
 
 ## CLI workflows
 
-- `eleganchart presets [--json]` — Lists all 12 built-in presets (`c4`, `c4-dark`, `compact`, `report`, `slides`, `print`, `formal`, `executive`, `neon`, `spec-bands`, `spec-columns`, `circuit`), 8 built-in theme profiles, 3 placement layouts (`flow`, `bands`, `columns`), and 3 edge styles (`rounded`, `sharp`, `curved`).
-- `eleganchart mermaid <file|-> [--format svg|html] [--preset NAME] [--layout flow|bands|columns] [--edge-style rounded|sharp|curved] [--theme auto|light|dark] [--profile NAME|<file.json>] [--density compact|balanced|spacious] [--direction LR|TD] [--title TEXT] [--out FILE]`
+- `eleganchart presets [--json]` — Lists all 12 built-in presets (each with `bestFor`), 8 theme profiles, `layoutGuides` (`auto`, `flow`, `bands`, `columns`), `edgeStyleGuides` (`rounded`, `sharp`, `curved`), and presentation targets (`auto`, `report`, `slides`, `doc`, `print`, `wide`, `dark`).
+- `eleganchart recommend <file|-> [--from auto|mermaid|json] [--target auto|report|slides|doc|print|wide|dark] [--direction LR|TD] [--json]` — Measures candidate renders (`flow`, `bands`, `columns`, `curved`, `circuit`) and prints scored recommendations with dimensions, `reason`, `tradeoff`, and exact `cliFlags`.
+- `eleganchart compare <file|-> [--target ...] [--title TEXT] [--out picker.html]` — Generates a self-contained HTML variant selector (`All Variants Grid`, tabs, **Download Active SVG**, **Copy CLI**, **Fit Width** toggle).
+- `eleganchart mermaid <file|-> [--format svg|html] [--preset NAME] [--layout auto|flow|bands|columns] [--edge-style rounded|sharp|curved] [--target ...] [--compare] [--theme auto|light|dark] [--profile NAME|<file.json>] [--density compact|balanced|spacious] [--direction LR|TD] [--title TEXT] [--out FILE]`
   - Supports `stateDiagram-v2`, `flowchart LR|TD`, `sequenceDiagram`, `erDiagram`, `classDiagram`, and `timeline`.
-- `eleganchart json <file|-> [--format svg|html] [--preset NAME] [--layout flow|bands|columns] [--edge-style rounded|sharp|curved] [--theme auto|light|dark] [--profile ...] [--density compact|balanced|spacious] [--out FILE]`
+- `eleganchart json <file|-> [--format svg|html] [--preset NAME] [--layout auto|flow|bands|columns] [--edge-style rounded|sharp|curved] [--target ...] [--compare] [--theme auto|light|dark] [--profile ...] [--density compact|balanced|spacious] [--out FILE]`
   - Supports `kind`: `section` (default), `page`, `sequence`, `er`, `timeline`, and `layers`.
 - `eleganchart render <file|-> ...` *(auto-detects `.mmd` or `.json` by extension or stdin content)*
 - `eleganchart tla <Spec.tla> [--config FILE] [--view FILE] [--preset NAME] [--layout ...] [--edge-style ...] [--theme auto|light|dark] [--profile ...] [--density ...] [--out DIR]`
 - `eleganchart lean <File.lean> <THEOREM> [--view FILE] [--tactics] [--preset NAME] [--layout ...] [--edge-style ...] [--theme auto|light|dark] [--profile ...] [--density ...] [--out DIR]`
 
-Note: `--preset` sets a coordinated `(profile, theme, density, layout, edgeStyle)` tuple, and explicit flags override individual fields.
+Note: `--preset` sets a coordinated `(profile, theme, density, layout, edgeStyle)` tuple, `--layout auto --target <audience>` runs the measured recommender, and explicit flags override individual fields.
 
 ## Supported Mermaid directives & C4 syntax
 

@@ -1,4 +1,5 @@
 export {
+  analyzeSectionTopology,
   escXml,
   renderEditorialSvg,
   renderEditorialHtml,
@@ -13,6 +14,7 @@ export {
   type EditorialPhaseColor,
   type EditorialSection,
   type EditorialTone,
+  type SectionTopology,
 } from "./core/editorial-svg.ts";
 
 export {
@@ -48,20 +50,34 @@ export {
 export {
   BUILTIN_PRESETS,
   BUILTIN_PROFILES,
+  EDGE_STYLE_GUIDES,
+  LAYOUT_GUIDES,
   resolveEdgeStyle,
   resolveLayoutDensity,
   resolveLayoutMode,
+  resolveLayoutOption,
+  resolvePresentationTarget,
   resolveRenderOptions,
   resolveThemeProfile,
   type DiagramPreset,
   type EdgeStyle,
   type LayoutDensity,
   type LayoutMode,
+  type LayoutOption,
+  type PresentationTarget,
   type RenderOptions,
   type ThemeMode,
   type ThemeProfile,
   type ThemeTokens,
 } from "./core/profiles.ts";
+
+export {
+  recommendGraphPresentation,
+  recommendNonGraphPresentation,
+  renderCompareHtml,
+  type PresentationCandidate,
+  type PresentationRecommendation,
+} from "./core/recommend.ts";
 
 export { parseJsonInput, inferSectionLegend, type ParsedJsonInput } from "./frontends/json.ts";
 export {

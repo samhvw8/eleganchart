@@ -1268,6 +1268,36 @@ function computeZoneOrder(nodes: EditorialNode[]): {
   return { zonePartsOf, zoneOrder, maxZoneDepth };
 }
 
+export type SectionTopology = {
+  nodeCount: number;
+  edgeCount: number;
+  maxRank: number;
+  zoneCount: number;
+  maxZoneDepth: number;
+  backEdgeCount: number;
+};
+
+/** Inspect structural metrics of a graph section for presentation mode selection. */
+export function analyzeSectionTopology(section: EditorialSection): SectionTopology {
+  const merged = mergeParallelEdges(section.edges);
+  const ranks = assignRanks(section.nodes, merged, section.direction);
+  const { zoneOrder, maxZoneDepth } = computeZoneOrder(section.nodes);
+  const maxRank = section.nodes.length ? Math.max(0, ...[...ranks.values()]) : 0;
+  let backEdgeCount = 0;
+  for (const e of merged) {
+    if (e.from === e.to) continue;
+    if ((ranks.get(e.to) ?? 0) < (ranks.get(e.from) ?? 0)) backEdgeCount++;
+  }
+  return {
+    nodeCount: section.nodes.length,
+    edgeCount: section.edges.length,
+    maxRank,
+    zoneCount: Math.max(0, zoneOrder.size - 1),
+    maxZoneDepth,
+    backEdgeCount,
+  };
+}
+
 function buildSectionSvg(
   section: EditorialSection,
   sectionIndex: number,

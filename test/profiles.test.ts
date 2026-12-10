@@ -15,6 +15,8 @@ import {
   resolveEdgeStyle,
   resolveLayoutDensity,
   resolveLayoutMode,
+  resolveLayoutOption,
+  resolvePresentationTarget,
   resolveRenderOptions,
   resolveThemeProfile,
   type EditorialSection,
@@ -125,6 +127,7 @@ test("Built-in 8 profiles, 9 presets, override precedence, and density scaling w
   ];
   for (const name of expectedPresets) {
     assert.ok(BUILTIN_PRESETS[name], `missing preset ${name}`);
+    assert.ok(BUILTIN_PRESETS[name].bestFor.length > 5, `missing bestFor on ${name}`);
   }
 
   const c4Resolved = resolveRenderOptions({ preset: "c4" });
@@ -159,9 +162,16 @@ test("Built-in 8 profiles, 9 presets, override precedence, and density scaling w
   assert.equal(overrideResolved.edgeStyle, "curved");
 
   assert.equal(resolveLayoutMode("BANDS"), "bands");
+  assert.equal(resolveLayoutOption("AUTO"), "auto");
+  assert.equal(resolvePresentationTarget("SLIDES"), "slides");
   assert.equal(resolveEdgeStyle("SHARP"), "sharp");
+  const autoOpts = resolveRenderOptions({ layout: "auto", target: "doc" });
+  assert.equal(autoOpts.layoutAuto, true);
+  assert.equal(autoOpts.layout, "flow");
+  assert.equal(autoOpts.target, "doc");
   assert.throws(() => resolveLayoutDensity("ultra-dense"), /Unsupported --density/);
   assert.throws(() => resolveLayoutMode("spiral"), /Unsupported --layout/);
+  assert.throws(() => resolvePresentationTarget("billboard"), /Unsupported --target/);
   assert.throws(() => resolveEdgeStyle("zigzag"), /Unsupported --edge-style/);
   assert.throws(() => resolveRenderOptions({ preset: "does-not-exist" }), /Unknown preset/);
 
