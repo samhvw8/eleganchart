@@ -133,40 +133,40 @@
         plus three presets (<code>spec-bands</code>, <code>spec-columns</code>, <code>circuit</code>) bringing total presets to 12.
       </p>
       <div class="kpis">
-        <div class="kpi"><div class="kpi-label">C4 Mega Width Reduction (bands)</div><div class="kpi-val">-55.5% (2964 &rarr; 1320px)</div></div>
-        <div class="kpi"><div class="kpi-label">C4 Mega Footprint (columns)</div><div class="kpi-val">2276 &times; 876 (-23.2% W)</div></div>
-        <div class="kpi"><div class="kpi-label">Full Suite Verification</div><div class="kpi-val">37 / 37 Passed</div></div>
-        <div class="kpi"><div class="kpi-label">Presets / Profiles / Axes</div><div class="kpi-val">12 / 8 / 3&times;3</div></div>
+        <div class="kpi"><div class="kpi-label">C4 Mega Width Reduction (bands)</div><div class="kpi-val">-68.7% (2964 &rarr; 928px)</div></div>
+        <div class="kpi"><div class="kpi-label">C4 Mega Height (columns)</div><div class="kpi-val">3276 &times; 652 (-38.0% H)</div></div>
+        <div class="kpi"><div class="kpi-label">Full Suite Verification</div><div class="kpi-val">40 / 40 Passed</div></div>
+        <div class="kpi"><div class="kpi-label">Zero Collinear / Cut / Hairpin</div><div class="kpi-val">Hybrid 2D LR+TD Grids</div></div>
       </div>
     </header>
 
     <section>
       <h2>1. Before &amp; After: 24-Node C4 FinTech Architecture</h2>
       <p class="sec-note">
-        Baseline <code>--preset c4</code> renders a single wide 11-rank <code>flow</code> canvas (2964px wide).
-        <code>--preset spec-bands</code> folds stages into stacked horizontal bands with horizontal inter-band corridors (1320px wide, zero horizontal scroll).
-        <code>--preset spec-columns</code> aligns stages into uniform vertical columns with sharp 90&deg; inter-column corridors, and <code>--preset circuit</code> pairs <code>bands</code> + <code>sharp</code> with the dark <code>blueprint</code> profile.
+        Baseline <code>--preset c4</code> renders a single wide 12-rank <code>flow</code> canvas (2964px wide).
+        <code>--preset spec-bands</code> folds stages into dynamic 2D horizontal/vertical grids inside stacked horizontal bands (928px wide, zero horizontal scroll) with unified bus corridor strips and aligned 0-bend ports.
+        <code>--preset spec-columns</code> aligns stages into uniform-height 2D vertical columns with crisp 90&deg; inter-column corridors, and <code>--preset circuit</code> pairs <code>bands</code> + <code>sharp</code> with the dark <code>blueprint</code> profile.
       </p>
       <div class="pair-grid">
         <figure class="shot">
           <div class="shot-head"><span>Before &middot; <code>--preset c4</code> (flow + rounded)</span><span class="tag">2964 &times; 1052</span></div>
           <img src="c4-flow.png" alt="C4 FinTech baseline flow layout">
-          <figcaption class="shot-cap">Wide multi-rank Sugiyama flow with 6 nested C4 boundaries and rounded corner arcs.</figcaption>
+          <figcaption class="shot-cap">Wide multi-rank Sugiyama flow with 5 nested C4 boundaries and rounded corner arcs.</figcaption>
         </figure>
         <figure class="shot">
-          <div class="shot-head"><span>After &middot; <code>--preset spec-bands</code> (bands + sharp)</span><span class="tag">1320 &times; 1692</span></div>
+          <div class="shot-head"><span>After &middot; <code>--preset spec-bands</code> (bands + sharp)</span><span class="tag">928 &times; 2290</span></div>
           <img src="c4-spec-bands.png" alt="C4 FinTech horizontal bands layout">
-          <figcaption class="shot-cap">6 stacked stage bands with parallel horizontal inter-band corridors, right/left bypass rails, and 90&deg; corners.</figcaption>
+          <figcaption class="shot-cap">6 dynamic 2D stage bands with unified non-overlapping bus corridor strips and aligned 90&deg; corners.</figcaption>
         </figure>
         <figure class="shot">
-          <div class="shot-head"><span>After &middot; <code>--preset spec-columns</code> (columns + sharp)</span><span class="tag">2276 &times; 876</span></div>
+          <div class="shot-head"><span>After &middot; <code>--preset spec-columns</code> (columns + sharp)</span><span class="tag">3276 &times; 652</span></div>
           <img src="c4-spec-columns.png" alt="C4 FinTech vertical columns layout">
-          <figcaption class="shot-cap">6 equal-height stage columns with crisp vertical corridor tracks and top/bottom horizontal bypass lanes.</figcaption>
+          <figcaption class="shot-cap">6 equal-height 2D stage columns with internal LR/TD grids and crisp vertical corridor tracks.</figcaption>
         </figure>
         <figure class="shot dark">
-          <div class="shot-head"><span>After &middot; <code>--preset circuit</code> (blueprint dark bands + sharp)</span><span class="tag">1320 &times; 1692</span></div>
+          <div class="shot-head"><span>After &middot; <code>--preset circuit</code> (blueprint dark bands + sharp)</span><span class="tag">928 &times; 2290</span></div>
           <img src="c4-circuit.png" alt="C4 FinTech dark blueprint circuit preset">
-          <figcaption class="shot-cap">PCB trace aesthetic combining <code>blueprint</code> dark tokens, horizontal stage bands, and 0px corner radius.</figcaption>
+          <figcaption class="shot-cap">PCB trace aesthetic combining <code>blueprint</code> dark tokens, dynamic 2D stage bands, and 0px corner radius.</figcaption>
         </figure>
       </div>
     </section>
@@ -183,12 +183,12 @@
           <figcaption class="shot-cap">Default left-to-right Sugiyama flow with 10px orthogonal corner arcs.</figcaption>
         </figure>
         <figure class="shot">
-          <div class="shot-head"><span>After &middot; <code>--layout bands --edge-style sharp</code></span><span class="tag">560 &times; 762</span></div>
+          <div class="shot-head"><span>After &middot; <code>--layout bands --edge-style sharp</code></span><span class="tag">560 &times; 810</span></div>
           <img src="checkout-bands.png" alt="Checkout stacked horizontal bands sharp">
-          <figcaption class="shot-cap">Compact 560px column-width layout stacking Referral, Checkout, and Settled stages.</figcaption>
+          <figcaption class="shot-cap">Compact 560px width with symmetrical band centering and aligned 0-bend straight vertical transitions.</figcaption>
         </figure>
         <figure class="shot">
-          <div class="shot-head"><span>After &middot; <code>--layout columns --edge-style sharp</code></span><span class="tag">1216 &times; 420</span></div>
+          <div class="shot-head"><span>After &middot; <code>--layout columns --edge-style sharp</code></span><span class="tag">1264 &times; 420</span></div>
           <img src="checkout-columns.png" alt="Checkout side-by-side vertical columns sharp">
           <figcaption class="shot-cap">4 aligned stage columns with sharp 90&deg; corridor steps and top/bottom bypass highways.</figcaption>
         </figure>
@@ -242,29 +242,29 @@
           <svg class="inline-chart" viewBox="0 0 600 230" xmlns="http://www.w3.org/2000/svg">
             <rect width="600" height="230" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
             <text x="16" y="24" font-size="11" font-weight="700" fill="#475569" font-family="ui-monospace, monospace">SVG CANVAS WIDTH (PX) ACROSS SAME INPUTS</text>
-            <text x="16" y="54" font-size="11" fill="#0f172a">C4 flow (before)</text>
-            <rect x="170" y="42" width="380" height="16" rx="3" fill="#94a3b8"/>
-            <text x="556" y="54" font-size="11" font-family="ui-monospace, monospace" fill="#0f172a">2964</text>
+            <text x="16" y="54" font-size="11" fill="#0f172a">C4 spec-columns</text>
+            <rect x="170" y="42" width="380" height="16" rx="3" fill="#2563eb"/>
+            <text x="556" y="54" font-size="11" font-family="ui-monospace, monospace" fill="#0f172a">3276</text>
 
-            <text x="16" y="84" font-size="11" fill="#0f172a">C4 spec-columns</text>
-            <rect x="170" y="72" width="292" height="16" rx="3" fill="#2563eb"/>
-            <text x="468" y="84" font-size="11" font-family="ui-monospace, monospace" fill="#0f172a">2276 (-23%)</text>
+            <text x="16" y="84" font-size="11" fill="#0f172a">C4 flow (before)</text>
+            <rect x="170" y="72" width="344" height="16" rx="3" fill="#94a3b8"/>
+            <text x="520" y="84" font-size="11" font-family="ui-monospace, monospace" fill="#0f172a">2964</text>
 
             <text x="16" y="114" font-size="11" fill="#0f172a">C4 spec-bands</text>
-            <rect x="170" y="102" width="169" height="16" rx="3" fill="#0f766e"/>
-            <text x="345" y="114" font-size="11" font-family="ui-monospace, monospace" fill="#0f172a">1320 (-55.5%)</text>
+            <rect x="170" y="102" width="108" height="16" rx="3" fill="#0f766e"/>
+            <text x="284" y="114" font-size="11" font-family="ui-monospace, monospace" fill="#0f172a">928 (-68.7%)</text>
 
             <text x="16" y="152" font-size="11" fill="#0f172a">Checkout columns</text>
-            <rect x="170" y="140" width="156" height="16" rx="3" fill="#3b82f6"/>
-            <text x="332" y="152" font-size="11" font-family="ui-monospace, monospace" fill="#0f172a">1216</text>
+            <rect x="170" y="140" width="147" height="16" rx="3" fill="#3b82f6"/>
+            <text x="323" y="152" font-size="11" font-family="ui-monospace, monospace" fill="#0f172a">1264</text>
 
             <text x="16" y="182" font-size="11" fill="#0f172a">Checkout flow/curved</text>
-            <rect x="170" y="170" width="116" height="16" rx="3" fill="#94a3b8"/>
-            <text x="292" y="182" font-size="11" font-family="ui-monospace, monospace" fill="#0f172a">908</text>
+            <rect x="170" y="170" width="105" height="16" rx="3" fill="#94a3b8"/>
+            <text x="281" y="182" font-size="11" font-family="ui-monospace, monospace" fill="#0f172a">908</text>
 
             <text x="16" y="212" font-size="11" fill="#0f172a">Checkout bands</text>
-            <rect x="170" y="200" width="72" height="16" rx="3" fill="#0f766e"/>
-            <text x="248" y="212" font-size="11" font-family="ui-monospace, monospace" fill="#0f172a">560 (-38.3%)</text>
+            <rect x="170" y="200" width="65" height="16" rx="3" fill="#0f766e"/>
+            <text x="241" y="212" font-size="11" font-family="ui-monospace, monospace" fill="#0f172a">560 (-38.3%)</text>
           </svg>
         </div>
       </div>
@@ -275,12 +275,12 @@
         </thead>
         <tbody>
           <tr><td>C4 FinTech Mega (<code>--preset c4</code>)</td><td>flow</td><td>rounded</td><td class="num">2964</td><td class="num">1052</td><td class="num">92,095</td></tr>
-          <tr><td>C4 FinTech Mega (<code>--preset spec-bands</code>)</td><td>bands</td><td>sharp</td><td class="num">1320</td><td class="num">1692</td><td class="num">82,099</td></tr>
-          <tr><td>C4 FinTech Mega (<code>--preset spec-columns</code>)</td><td>columns</td><td>sharp</td><td class="num">2276</td><td class="num">876</td><td class="num">80,751</td></tr>
-          <tr><td>C4 FinTech Mega (<code>--preset circuit</code>)</td><td>bands</td><td>sharp</td><td class="num">1320</td><td class="num">1692</td><td class="num">84,146</td></tr>
+          <tr><td>C4 FinTech Mega (<code>--preset spec-bands</code>)</td><td>bands</td><td>sharp</td><td class="num">928</td><td class="num">2290</td><td class="num">82,334</td></tr>
+          <tr><td>C4 FinTech Mega (<code>--preset spec-columns</code>)</td><td>columns</td><td>sharp</td><td class="num">3276</td><td class="num">652</td><td class="num">81,174</td></tr>
+          <tr><td>C4 FinTech Mega (<code>--preset circuit</code>)</td><td>bands</td><td>sharp</td><td class="num">928</td><td class="num">2290</td><td class="num">84,381</td></tr>
           <tr><td>Checkout Statechart (<code>--preset c4</code>)</td><td>flow</td><td>rounded</td><td class="num">908</td><td class="num">376</td><td class="num">39,401</td></tr>
-          <tr><td>Checkout Statechart (<code>bands + sharp</code>)</td><td>bands</td><td>sharp</td><td class="num">560</td><td class="num">762</td><td class="num">36,611</td></tr>
-          <tr><td>Checkout Statechart (<code>columns + sharp</code>)</td><td>columns</td><td>sharp</td><td class="num">1216</td><td class="num">420</td><td class="num">37,211</td></tr>
+          <tr><td>Checkout Statechart (<code>bands + sharp</code>)</td><td>bands</td><td>sharp</td><td class="num">560</td><td class="num">810</td><td class="num">36,540</td></tr>
+          <tr><td>Checkout Statechart (<code>columns + sharp</code>)</td><td>columns</td><td>sharp</td><td class="num">1264</td><td class="num">420</td><td class="num">37,218</td></tr>
           <tr><td>Checkout Statechart (<code>flow + curved</code>)</td><td>flow</td><td>curved</td><td class="num">908</td><td class="num">376</td><td class="num">36,900</td></tr>
         </tbody>
       </table>

@@ -241,6 +241,49 @@ function assertGeometricInvariants(section: EditorialSection, svg: string, ctxLa
   );
 }
 
+function assertNoCollinearEdgeOverlap(svg: string, ctxLabel: string) {
+  const g = parseSvgGeometry(svg);
+  const segsByEdge = g.edges.map((e) => {
+    const verts = simplifyCollinear(e.pts);
+    const list: Array<{ a: Pt; b: Pt }> = [];
+    for (let i = 0; i < verts.length - 1; i++) {
+      list.push({ a: verts[i], b: verts[i + 1] });
+    }
+    return { edge: e, list };
+  });
+
+  for (let i = 0; i < segsByEdge.length; i++) {
+    for (let j = i + 1; j < segsByEdge.length; j++) {
+      const eA = segsByEdge[i];
+      const eB = segsByEdge[j];
+      for (const sA of eA.list) {
+        for (const sB of eB.list) {
+          const aHoriz = Math.abs(sA.a.y - sA.b.y) < 1;
+          const bHoriz = Math.abs(sB.a.y - sB.b.y) < 1;
+          if (aHoriz && bHoriz && Math.abs(sA.a.y - sB.a.y) < 4) {
+            const ov = Math.min(Math.max(sA.a.x, sA.b.x), Math.max(sB.a.x, sB.b.x)) -
+              Math.max(Math.min(sA.a.x, sA.b.x), Math.min(sB.a.x, sB.b.x));
+            assert.ok(
+              ov <= 16,
+              `${ctxLabel}: horizontal collinear overlap (${ov.toFixed(0)}px at y=${sA.a.y}) between ${eA.edge.from}->${eA.edge.to} and ${eB.edge.from}->${eB.edge.to}`,
+            );
+          }
+          const aVert = Math.abs(sA.a.x - sA.b.x) < 1;
+          const bVert = Math.abs(sB.a.x - sB.b.x) < 1;
+          if (aVert && bVert && Math.abs(sA.a.x - sB.a.x) < 4) {
+            const ov = Math.min(Math.max(sA.a.y, sA.b.y), Math.max(sB.a.y, sB.b.y)) -
+              Math.max(Math.min(sA.a.y, sA.b.y), Math.min(sB.a.y, sB.b.y));
+            assert.ok(
+              ov <= 16,
+              `${ctxLabel}: vertical collinear overlap (${ov.toFixed(0)}px at x=${sA.a.x}) between ${eA.edge.from}->${eA.edge.to} and ${eB.edge.from}->${eB.edge.to}`,
+            );
+          }
+        }
+      }
+    }
+  }
+}
+
 function affiliateCurrentSection(): EditorialSection {
   const sec: EditorialSection = {
     id: "region-0",
@@ -732,6 +775,7 @@ test("Layout modes (bands / columns) and edge styles (sharp / curved) route clea
   const { svg: bandsSvg, width: bw } = renderEditorialSvg([megaSec], "c4-bands", { preset: "spec-bands" });
   assert.ok(bw <= 1850, `expected spec-bands width <= 1850px, got ${bw}`);
   assertGeometricInvariants(megaSec, bandsSvg, "c4 spec-bands");
+  assertNoCollinearEdgeOverlap(bandsSvg, "c4 spec-bands");
   const bandsShapes = new Set([...bandsSvg.matchAll(/data-shape="([^"]+)"/g)].map((m) => m[1]));
   assert.equal(bandsShapes.size, 9, "spec-bands preserves all 9 node shapes");
   const bandsEdgePaths = [...bandsSvg.matchAll(/<path d="([^"]+)" class="edge-stroke"/g)].map((m) => m[1]);
@@ -742,6 +786,7 @@ test("Layout modes (bands / columns) and edge styles (sharp / curved) route clea
   // 2. spec-columns stacks vertical stage columns cleanly with sharp 90deg inter-column corridor elbows
   const { svg: colsSvg } = renderEditorialSvg([megaSec], "c4-cols", { preset: "spec-columns" });
   assertGeometricInvariants(megaSec, colsSvg, "c4 spec-columns");
+  assertNoCollinearEdgeOverlap(colsSvg, "c4 spec-columns");
   const colsEdgePaths = [...colsSvg.matchAll(/<path d="([^"]+)" class="edge-stroke"/g)].map((m) => m[1]);
   assert.ok(colsEdgePaths.every((d) => !d.includes(" Q ") && !d.includes(" C ")), "spec-columns sharp edges have no Q/C curves");
 
@@ -749,6 +794,7 @@ test("Layout modes (bands / columns) and edge styles (sharp / curved) route clea
   const { svg: circuitSvg } = renderEditorialSvg([megaSec], "c4-circuit", { preset: "circuit" });
   assert.ok(circuitSvg.includes('data-theme="dark"'));
   assertGeometricInvariants(megaSec, circuitSvg, "c4 circuit");
+  assertNoCollinearEdgeOverlap(circuitSvg, "c4 circuit");
 
   // 4. checkout in bands, columns, and flow+curved
   const { svg: ckBands } = renderEditorialSvg([checkoutSec], "ck-bands", {
@@ -758,6 +804,10 @@ test("Layout modes (bands / columns) and edge styles (sharp / curved) route clea
     theme: "light",
   });
   assertGeometricInvariants(checkoutSec, ckBands, "checkout bands sharp");
+  assertNoCollinearEdgeOverlap(ckBands, "checkout bands sharp");
+  const ckBandsPaths = [...ckBands.matchAll(/<path d="([^"]+)" class="edge-stroke"/g)].map((m) => m[1]);
+  const straightCount = ckBandsPaths.filter((d) => (d.match(/\bL\b/g) ?? []).length === 1).length;
+  assert.ok(straightCount >= 3, `expected >= 3 aligned 0-bend straight arrows in checkout bands, got ${straightCount}`);
 
   const { svg: ckCols } = renderEditorialSvg([checkoutSec], "ck-cols", {
     layout: "columns",
@@ -766,6 +816,7 @@ test("Layout modes (bands / columns) and edge styles (sharp / curved) route clea
     theme: "light",
   });
   assertGeometricInvariants(checkoutSec, ckCols, "checkout columns sharp");
+  assertNoCollinearEdgeOverlap(ckCols, "checkout columns sharp");
 
   const { svg: ckCurved } = renderEditorialSvg([checkoutSec], "ck-curved", {
     layout: "flow",
