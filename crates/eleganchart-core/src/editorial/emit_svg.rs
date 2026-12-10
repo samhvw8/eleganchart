@@ -421,86 +421,127 @@ pub fn finalize_and_emit_section_svg(params: EmitParams<'_>) -> BuiltSvg {
         }
 
         if chosen.is_none() {
-            'perp_search: for item in &sorted_segs {
-                if item.len < 24.0 {
-                    continue;
-                }
-                let perps: Vec<f64> = if item.is_horiz {
-                    vec![-14.0, 14.0, -20.0, 20.0]
-                } else {
+            let half_w8 = round4(mw / 2.0 + 8.0);
+            let half_w14 = round4(mw / 2.0 + 14.0);
+            let tiers: [(f64, &[f64], Vec<f64>, Vec<f64>); 2] = [
+                (
+                    8.0,
+                    &[0.5, 0.4, 0.6, 0.3, 0.7],
+                    vec![-14.0, 14.0, -20.0, 20.0],
+                    vec![-half_w8, half_w8, -14.0, 14.0, -22.0, 22.0],
+                ),
+                (
+                    5.0,
+                    &[0.5, 0.4, 0.6, 0.3, 0.7, 0.22, 0.78],
+                    vec![-14.0, 14.0, -20.0, 20.0, -28.0, 28.0, -36.0, 36.0],
                     vec![
-                        -round4(mw / 2.0 + 8.0),
-                        round4(mw / 2.0 + 8.0),
-                        -14.0,
-                        14.0,
-                        -22.0,
-                        22.0,
-                    ]
-                };
-                for &t in &[0.5, 0.4, 0.6, 0.3, 0.7] {
-                    let bx = item.seg.x1 + (item.seg.x2 - item.seg.x1) * t;
-                    let by = item.seg.y1 + (item.seg.y2 - item.seg.y1) * t;
-                    for &perp in &perps {
-                        let cx = round4(if item.is_horiz { bx } else { bx + perp });
-                        let cy = round4(if item.is_horiz { by + perp } else { by });
-                        let cand = Rect {
-                            x: round4(cx - mw / 2.0),
-                            y: round4(cy - mh / 2.0),
-                            w: mw,
-                            h: mh,
-                        };
-                        if all_node_rects.iter().any(|&nr| rects_overlap(cand, nr, 8.0)) {
-                            continue;
-                        }
-                        if zone_header_rects
-                            .iter()
-                            .any(|&zh| rects_overlap(cand, zh, 3.0))
-                        {
-                            continue;
-                        }
-                        if placed_masks.iter().any(|&pm| rects_overlap(cand, pm, 5.0)) {
-                            continue;
-                        }
-                        let hits_other = routes.iter().enumerate().any(|(oi, other)| {
-                            oi != ri
-                                && other
-                                    .segments
-                                    .iter()
-                                    .any(|&os| seg_intersects_rect(os, cand, 3.0))
-                        });
-                        if hits_other {
-                            continue;
-                        }
-                        let mut tick: Option<TickLine> = None;
-                        if !item.is_horiz && (cx - bx).abs() > mw / 2.0 + 1.0 {
-                            let near_x = if cx > bx { cand.x } else { cand.x + cand.w };
-                            let tick_seg = TickLine {
-                                x1: round4(bx),
-                                y1: round4(cy),
-                                x2: round4(near_x),
-                                y2: round4(cy),
+                        -half_w8, half_w8, -14.0, 14.0, -22.0, 22.0, -half_w14, half_w14,
+                    ],
+                ),
+            ];
+            'perp_tiers: for (node_pad, t_cands, horiz_perps, vert_perps) in &tiers {
+                for item in &sorted_segs {
+                    if item.len < 24.0 {
+                        continue;
+                    }
+                    let perps = if item.is_horiz {
+                        horiz_perps
+                    } else {
+                        vert_perps
+                    };
+                    for &t in *t_cands {
+                        let bx = item.seg.x1 + (item.seg.x2 - item.seg.x1) * t;
+                        let by = item.seg.y1 + (item.seg.y2 - item.seg.y1) * t;
+                        for &perp in perps {
+                            let cx = round4(if item.is_horiz { bx } else { bx + perp });
+                            let cy = round4(if item.is_horiz { by + perp } else { by });
+                            let cand = Rect {
+                                x: round4(cx - mw / 2.0),
+                                y: round4(cy - mh / 2.0),
+                                w: mw,
+                                h: mh,
                             };
-                            let tick_rect = Rect {
-                                x: tick_seg.x1.min(tick_seg.x2) - 1.0,
-                                y: tick_seg.y1 - 2.0,
-                                w: (tick_seg.x2 - tick_seg.x1).abs() + 2.0,
-                                h: 4.0,
-                            };
-                            let tick_blocked = routes.iter().enumerate().any(|(oi, other)| {
+                            if all_node_rects
+                                .iter()
+                                .any(|&nr| rects_overlap(cand, nr, *node_pad))
+                            {
+                                continue;
+                            }
+                            if zone_header_rects
+                                .iter()
+                                .any(|&zh| rects_overlap(cand, zh, 3.0))
+                            {
+                                continue;
+                            }
+                            if placed_masks.iter().any(|&pm| rects_overlap(cand, pm, 5.0)) {
+                                continue;
+                            }
+                            let hits_other = routes.iter().enumerate().any(|(oi, other)| {
                                 oi != ri
                                     && other
                                         .segments
                                         .iter()
-                                        .any(|&os| seg_intersects_rect(os, tick_rect, 1.0))
+                                        .any(|&os| seg_intersects_rect(os, cand, 3.0))
                             });
-                            if tick_blocked {
+                            if hits_other {
                                 continue;
                             }
-                            tick = Some(tick_seg);
+                            let mut tick: Option<TickLine> = None;
+                            if !item.is_horiz && (cx - bx).abs() > mw / 2.0 + 1.0 {
+                                let near_x = if cx > bx { cand.x } else { cand.x + cand.w };
+                                let tick_seg = TickLine {
+                                    x1: round4(bx),
+                                    y1: round4(cy),
+                                    x2: round4(near_x),
+                                    y2: round4(cy),
+                                };
+                                let tick_rect = Rect {
+                                    x: tick_seg.x1.min(tick_seg.x2) - 1.0,
+                                    y: tick_seg.y1 - 2.0,
+                                    w: (tick_seg.x2 - tick_seg.x1).abs() + 2.0,
+                                    h: 4.0,
+                                };
+                                let tick_blocked = routes.iter().enumerate().any(|(oi, other)| {
+                                    oi != ri
+                                        && other
+                                            .segments
+                                            .iter()
+                                            .any(|&os| seg_intersects_rect(os, tick_rect, 1.0))
+                                });
+                                if tick_blocked {
+                                    continue;
+                                }
+                                tick = Some(tick_seg);
+                            } else if item.is_horiz && (cy - by).abs() > mh / 2.0 + 4.0 {
+                                let near_y = if cy > by { cand.y } else { cand.y + cand.h };
+                                let tick_seg = TickLine {
+                                    x1: round4(bx),
+                                    y1: round4(by),
+                                    x2: round4(bx),
+                                    y2: round4(near_y),
+                                };
+                                let tick_rect = Rect {
+                                    x: tick_seg.x1 - 2.0,
+                                    y: tick_seg.y1.min(tick_seg.y2) - 1.0,
+                                    w: 4.0,
+                                    h: (tick_seg.y2 - tick_seg.y1).abs() + 2.0,
+                                };
+                                let tick_blocked = routes.iter().enumerate().any(|(oi, other)| {
+                                    oi != ri
+                                        && other
+                                            .segments
+                                            .iter()
+                                            .any(|&os| seg_intersects_rect(os, tick_rect, 1.0))
+                                });
+                                if tick_blocked {
+                                    continue;
+                                }
+                                tick = Some(tick_seg);
+                            }
+                            chosen = Some(cand);
+                            chosen_tick = tick;
+                            break 'perp_tiers;
                         }
-                        chosen = Some(cand);
-                        chosen_tick = tick;
-                        break 'perp_search;
                     }
                 }
             }
@@ -522,7 +563,7 @@ pub fn finalize_and_emit_section_svg(params: EmitParams<'_>) -> BuiltSvg {
             let dx_cands = [
                 0.0, -24.0, 24.0, -48.0, 48.0, -76.0, 76.0, -108.0, 108.0, -140.0, 140.0,
             ];
-            'fallback_outer: for &dy in &dy_cands {
+            'fallback_outer_clean: for &dy in &dy_cands {
                 for &dx in &dx_cands {
                     let cand = Rect {
                         x: round4(ax + dx - mw / 2.0),
@@ -535,9 +576,37 @@ pub fn finalize_and_emit_section_svg(params: EmitParams<'_>) -> BuiltSvg {
                             .iter()
                             .any(|&zh| rects_overlap(cand, zh, 2.0))
                         && !placed_masks.iter().any(|&pm| rects_overlap(cand, pm, 4.0))
+                        && !routes.iter().enumerate().any(|(oi, other)| {
+                            oi != ri
+                                && other
+                                    .segments
+                                    .iter()
+                                    .any(|&os| seg_intersects_rect(os, cand, 3.0))
+                        })
                     {
                         chosen = Some(cand);
-                        break 'fallback_outer;
+                        break 'fallback_outer_clean;
+                    }
+                }
+            }
+            if chosen.is_none() {
+                'fallback_outer: for &dy in &dy_cands {
+                    for &dx in &dx_cands {
+                        let cand = Rect {
+                            x: round4(ax + dx - mw / 2.0),
+                            y: round4(ay + dy - mh / 2.0),
+                            w: mw,
+                            h: mh,
+                        };
+                        if !all_node_rects.iter().any(|&nr| rects_overlap(cand, nr, 4.0))
+                            && !zone_header_rects
+                                .iter()
+                                .any(|&zh| rects_overlap(cand, zh, 2.0))
+                            && !placed_masks.iter().any(|&pm| rects_overlap(cand, pm, 4.0))
+                        {
+                            chosen = Some(cand);
+                            break 'fallback_outer;
+                        }
                     }
                 }
             }

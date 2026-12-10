@@ -1,7 +1,7 @@
 use super::geometry::{round4, seg_intersects_rect, segments_of};
 use super::types::{EdgeRoute, LayoutNode, Point, Rect, Seg};
 
-fn node_rect(n: &LayoutNode) -> Rect {
+pub(super) fn node_rect(n: &LayoutNode) -> Rect {
     Rect {
         x: n.x,
         y: n.y,
@@ -10,15 +10,15 @@ fn node_rect(n: &LayoutNode) -> Rect {
     }
 }
 
-fn seg_len(s: Seg) -> f64 {
+pub(super) fn seg_len(s: Seg) -> f64 {
     (s.x2 - s.x1).hypot(s.y2 - s.y1)
 }
 
-fn is_horiz_seg(s: Seg) -> bool {
+pub(super) fn is_horiz_seg(s: Seg) -> bool {
     (s.y1 - s.y2).abs() < 0.25 && (s.x1 - s.x2).abs() > 0.5
 }
 
-fn is_vert_seg(s: Seg) -> bool {
+pub(super) fn is_vert_seg(s: Seg) -> bool {
     (s.x1 - s.x2).abs() < 0.25 && (s.y1 - s.y2).abs() > 0.5
 }
 
@@ -39,13 +39,13 @@ fn seg_piercing_nodes(s: Seg, u_id: &str, v_id: &str, nodes: &[LayoutNode], pad:
     hits
 }
 
-fn route_pierces_any(pts: &[Point], u_id: &str, v_id: &str, nodes: &[LayoutNode], pad: f64) -> bool {
+pub(super) fn route_pierces_any(pts: &[Point], u_id: &str, v_id: &str, nodes: &[LayoutNode], pad: f64) -> bool {
     segments_of(pts)
         .into_iter()
         .any(|s| !seg_piercing_nodes(s, u_id, v_id, nodes, pad).is_empty())
 }
 
-fn segs_collinear_overlap(a: Seg, b: Seg) -> bool {
+pub(super) fn segs_collinear_overlap(a: Seg, b: Seg) -> bool {
     if seg_len(a) <= 4.0 || seg_len(b) <= 4.0 {
         return false;
     }
@@ -68,7 +68,7 @@ fn segs_collinear_overlap(a: Seg, b: Seg) -> bool {
     }
 }
 
-fn segs_cross(a: Seg, b: Seg) -> bool {
+pub(super) fn segs_cross(a: Seg, b: Seg) -> bool {
     if is_horiz_seg(a) && is_vert_seg(b) {
         let bx = b.x1;
         let ay = a.y1;
@@ -88,7 +88,7 @@ fn segs_cross(a: Seg, b: Seg) -> bool {
     }
 }
 
-fn clean_points(points: &[Point]) -> Vec<Point> {
+pub(super) fn clean_points(points: &[Point]) -> Vec<Point> {
     let mut pts: Vec<Point> = Vec::with_capacity(points.len());
     for &p in points {
         let rp = Point {
@@ -118,7 +118,7 @@ fn clean_points(points: &[Point]) -> Vec<Point> {
     pts
 }
 
-fn route_has_overlap(pts: &[Point], self_idx: usize, all_segs: &[Vec<Seg>]) -> bool {
+pub(super) fn route_has_overlap(pts: &[Point], self_idx: usize, all_segs: &[Vec<Seg>]) -> bool {
     let cand_segs = segments_of(pts);
     for (ri, r_segs) in all_segs.iter().enumerate() {
         if ri == self_idx {
@@ -135,7 +135,7 @@ fn route_has_overlap(pts: &[Point], self_idx: usize, all_segs: &[Vec<Seg>]) -> b
     false
 }
 
-fn route_cross_count(pts: &[Point], self_idx: usize, all_segs: &[Vec<Seg>]) -> usize {
+pub(super) fn route_cross_count(pts: &[Point], self_idx: usize, all_segs: &[Vec<Seg>]) -> usize {
     let cand_segs = segments_of(pts);
     let mut count = 0usize;
     for (ri, r_segs) in all_segs.iter().enumerate() {

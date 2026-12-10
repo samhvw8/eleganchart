@@ -1,6 +1,7 @@
 # Update Log
 
 ## 2026-12-10
+* 22:52 **Update**: Add route_polish post-routing port/track swaps and bend simplification, direct-exit bus-side bias, cross-chunk swaps, and 2-tier pill search
 * 22:24 **Update**: Cut Rust layout edge crossings by 50.2% and enforce 0 collinear/piercing/pill defects across 412 graphs
 * 20:34 **Update**: Completed Milestone 1 of Rust + WASM migration: implemented 3-crate Cargo workspace (eleganchart-core, eleganchart-cli, eleganchart-wasm) with full Family 1 layered Sugiyama/bands/columns layout, 9 shapes, 8 profiles, 12 presets, Mermaid/JSON frontends, CLI, and wasm-bindgen build; verified 12/12 TS golden oracle parity cases, 40 seeded property fuzz graphs, CLI E2E, and Chrome PNG visual parity.
 * 18:52 **Update**: Separated browser-pure eleganchart/core ESM entrypoint from Node profile loader, modularized editorial-svg into 7 acyclic passes under src/core/editorial/, added ADR 002, standalone binary build script, and browser-purity tests.

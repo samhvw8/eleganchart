@@ -4,6 +4,7 @@ pub mod emit_svg;
 pub mod flow_layout;
 pub mod geometry;
 pub mod html_shell;
+pub mod route_polish;
 pub mod theme;
 pub mod types;
 

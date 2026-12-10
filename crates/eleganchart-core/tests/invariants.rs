@@ -494,8 +494,8 @@ fn golden_manifest_parity() {
         }
     }
     assert!(
-        golden_crossings_total <= 65,
-        "Expected golden crossings <= 65 (baseline 137), got {golden_crossings_total}"
+        golden_crossings_total <= 45,
+        "Expected golden crossings <= 45 (baseline 137, round-1 53), got {golden_crossings_total}"
     );
 }
 

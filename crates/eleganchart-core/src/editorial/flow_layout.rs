@@ -4,6 +4,7 @@ use crate::profiles::{LayoutDensity, LayoutMode};
 
 use super::banded_layout::{build_banded_section_svg, SectionLayoutOptions};
 use super::deconflict::deconflict_routes;
+use super::route_polish::{polish_routes, simplify_route_bends};
 use super::emit_svg::{finalize_and_emit_section_svg, BuiltSvg, BusAxis, EmitParams};
 use super::geometry::{
     assign_ranks, ceil4, compute_zone_order_with_edges, format_edge_parts, merge_parallel_edges,
@@ -1111,11 +1112,9 @@ pub fn build_section_svg(
             + (is_rank_side_clear(rep.v_idx, s0) as i32);
         let d1 = (is_rank_side_clear(rep.u_idx, s1) as i32)
             + (is_rank_side_clear(rep.v_idx, s1) as i32);
-        let bias = if is_side0 {
-            strength + ((d0 - d1) as f64).max(0.0) * 35.0
-        } else {
-            -(strength + ((d1 - d0) as f64).max(0.0) * 35.0)
-        };
+        let pos_bias = if is_side0 { strength } else { -strength };
+        let direct_bias = ((d0 - d1) as f64) * 120.0;
+        let bias = pos_bias + direct_bias;
         pair_intervals.push((min_r, max_r, bias));
     }
 
@@ -3822,7 +3821,9 @@ pub fn build_section_svg(
     }
 
     routes.sort_by_key(|r| r.ce.idx);
+    polish_routes(&mut routes, &nodes, &mut port_coord);
     deconflict_routes(&mut routes, &nodes);
+    simplify_route_bends(&mut routes, &nodes);
 
     for r in &mut routes {
         let path_len: f64 = r

@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::profiles::{EdgeStyle, LayoutDensity, LayoutMode, ThemeMode, ThemeProfile};
 
 use super::deconflict::deconflict_routes;
+use super::route_polish::{polish_routes, simplify_route_bends};
 use super::emit_svg::{finalize_and_emit_section_svg, BuiltSvg, BusAxis, EmitParams};
 use super::geometry::{
     assign_ranks, ceil4, compute_zone_order_with_edges, format_edge_parts, merge_parallel_edges,
@@ -807,6 +808,36 @@ pub fn build_banded_section_svg(
                         let after_cost = stage_cut_cost(si, &stage_grids[si], &after_coords);
                         if after_cost >= before_cost {
                             stage_grids[si].slices.swap(sl_idx, sl_idx + 1);
+                        }
+                    }
+                }
+
+                // Allow same-rank nodes inside multi-slice stages to swap across chunks
+                if stage_grids[si].slices.len() >= 2 {
+                    let num_sl = stage_grids[si].slices.len();
+                    for sl_a in 0..num_sl {
+                        for p_a in 0..stage_grids[si].slices[sl_a].len() {
+                            for sl_b in (sl_a + 1)..num_sl {
+                                for p_b in 0..stage_grids[si].slices[sl_b].len() {
+                                    let na = stage_grids[si].slices[sl_a][p_a];
+                                    let nb = stage_grids[si].slices[sl_b][p_b];
+                                    if nodes[na].rank != nodes[nb].rank {
+                                        continue;
+                                    }
+                                    let before_coords = compute_norm_coords(&stage_grids);
+                                    let before_cost =
+                                        stage_cut_cost(si, &stage_grids[si], &before_coords);
+                                    stage_grids[si].slices[sl_a][p_a] = nb;
+                                    stage_grids[si].slices[sl_b][p_b] = na;
+                                    let after_coords = compute_norm_coords(&stage_grids);
+                                    let after_cost =
+                                        stage_cut_cost(si, &stage_grids[si], &after_coords);
+                                    if after_cost >= before_cost {
+                                        stage_grids[si].slices[sl_a][p_a] = na;
+                                        stage_grids[si].slices[sl_b][p_b] = nb;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1671,7 +1702,7 @@ pub fn build_banded_section_svg(
                         + (can_direct_band_bus(vi, Side::Right) as i32);
                     let d_l = (can_direct_band_bus(ui, Side::Left) as i32)
                         + (can_direct_band_bus(vi, Side::Left) as i32);
-                    let direct_bias = ((d_r - d_l) as f64) * 80.0;
+                    let direct_bias = ((d_r - d_l) as f64) * 130.0;
                     let pos_bias = if avg_x < stage_mid_x - 8.0 || avg_x > stage_mid_x + 8.0 {
                         ((avg_x - stage_mid_x) / stage_span_x) * 80.0
                     } else if def_side == Side::Right {
@@ -1711,7 +1742,7 @@ pub fn build_banded_section_svg(
                         + (can_direct_col_bus(vi, Side::Top) as i32);
                     let d_b = (can_direct_col_bus(ui, Side::Bottom) as i32)
                         + (can_direct_col_bus(vi, Side::Bottom) as i32);
-                    let direct_bias = ((d_t - d_b) as f64) * 80.0;
+                    let direct_bias = ((d_t - d_b) as f64) * 130.0;
                     let pos_bias = if avg_y < stage_mid_y - 6.0 || avg_y > stage_mid_y + 6.0 {
                         ((stage_mid_y - avg_y) / stage_span_y) * 80.0
                     } else if def_side == Side::Top {
@@ -4169,7 +4200,9 @@ pub fn build_banded_section_svg(
     }
 
     routes.sort_by_key(|r| r.ce.idx);
+    polish_routes(&mut routes, &nodes, &mut port_coord);
     deconflict_routes(&mut routes, &nodes);
+    simplify_route_bends(&mut routes, &nodes);
     for r in &mut routes {
         let path_len: f64 = r
             .segments
