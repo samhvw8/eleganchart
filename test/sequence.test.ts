@@ -70,3 +70,17 @@ test("Complex nested sequence diagram preserves outer-to-inner Z-order, conditio
     assert.ok(x >= 4 && x + w <= width - 4, `pill clipped at x=${x}, w=${w}, width=${width}`);
   }
 });
+
+test("Extreme 8-actor, 3-level nested sequence saga renders outer-to-inner blocks with zero clipping", () => {
+  const src = fs.readFileSync(path.join(EXAMPLES, "extreme/microservices-saga-sequence.mmd"), "utf8");
+  const parsed = parseMermaidAny(src);
+  assert.equal(parsed.family, "sequence");
+  assert.equal(parsed.diagram.participants.length, 8);
+  const { svg, width } = renderSequenceSvg(parsed.diagram, "extreme-seq");
+  assert.equal([...svg.matchAll(/<g class="seq-block">/g)].length, 5);
+  for (const pm of svg.matchAll(/<rect class="pill-bg" x="([^"]+)" y="[^"]+" width="([^"]+)"/g)) {
+    const x = Number(pm[1]);
+    const w = Number(pm[2]);
+    assert.ok(x >= 4 && x + w <= width - 4);
+  }
+});

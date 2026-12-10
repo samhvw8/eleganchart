@@ -1,0 +1,131 @@
+{
+  "title": "Unified C4 Architecture Blueprint: Global Commerce Platform",
+  "eyebrow": "ELEGANCHART · C4 LEVELS L1 TO L3",
+  "subtitle": "Single-page multi-level C4 decomposition spanning System Context (L1), Container Boundaries (L2), and Payment Component Internals (L3)",
+  "metrics": [
+    { "label": "C4 Levels", "value": "L1 → L3", "note": "Context, Containers, Components", "focal": true },
+    { "label": "Total Nodes", "value": "33", "note": "Across 3 synchronized diagrams" },
+    { "label": "Semantic Shapes", "value": "8", "note": "person, box, hex, db, queue, diamond, sub, ext" },
+    { "label": "SLA Target", "value": "99.99%", "note": "Multi-region active-active" }
+  ],
+  "sections": [
+    {
+      "id": "c4-l1-context",
+      "title": "C4 Level 1 — System Context",
+      "subtitle": "People, core commerce platform, and external trust boundaries",
+      "direction": "LR",
+      "nodes": [
+        { "id": "buyer", "label": "Shopper", "sublabel": "Person · Mobile/Web", "shape": "person", "phaseColor": "tan", "start": true },
+        { "id": "seller", "label": "Merchant Seller", "sublabel": "Person · Catalog", "shape": "person", "phaseColor": "tan" },
+        { "id": "ops", "label": "Finance & Fraud Ops", "sublabel": "Person · Backoffice", "shape": "person", "phaseColor": "tan" },
+        { "id": "platform", "label": "Global Commerce Platform", "sublabel": "Software System", "shape": "hexagon", "phaseColor": "blue", "zone": "Core Software System", "badges": ["L1"], "end": true },
+        { "id": "psp", "label": "Stripe & Adyen PSPs", "sublabel": "External Rail", "shape": "external", "phaseColor": "pink" },
+        { "id": "tax", "label": "Avalara Tax Engine", "sublabel": "External SaaS", "shape": "external", "phaseColor": "pink" },
+        { "id": "carrier", "label": "FedEx / DHL APIs", "sublabel": "External Logistics", "shape": "external", "phaseColor": "pink" }
+      ],
+      "edges": [
+        { "from": "buyer", "to": "platform", "label": "Browse & checkout", "thick": true, "tone": "link" },
+        { "from": "seller", "to": "platform", "label": "Manage SKUs & payouts" },
+        { "from": "ops", "to": "platform", "label": "Audit holds & disputes" },
+        { "from": "platform", "to": "psp", "label": "Authorize & capture", "thick": true, "tone": "link" },
+        { "from": "platform", "to": "tax", "label": "Compute VAT / sales tax" },
+        { "from": "platform", "to": "carrier", "label": "Book labels & track", "dashed": true }
+      ],
+      "legend": [
+        { "label": "Person", "tone": "default", "phaseColor": "tan" },
+        { "label": "Core System", "tone": "default", "phaseColor": "blue" },
+        { "label": "External Dependency", "tone": "default", "phaseColor": "pink" }
+      ]
+    },
+    {
+      "id": "c4-l2-containers",
+      "title": "C4 Level 2 — Container Architecture",
+      "subtitle": "Deployable runtimes, datastores, queues, and nested cloud trust zones",
+      "direction": "LR",
+      "nodes": [
+        { "id": "shop_app", "label": "Next.js Storefront", "sublabel": "Container · Edge SSR", "shape": "box", "phaseColor": "tan", "zone": "Commerce Cloud / Edge Tier", "start": true },
+        { "id": "bff", "label": "GraphQL BFF Gateway", "sublabel": "Container · mTLS", "shape": "hexagon", "phaseColor": "yellow", "zone": "Commerce Cloud / Edge Tier" },
+        { "id": "order_svc", "label": "Order Orchestrator", "sublabel": "Container · Go", "shape": "subroutine", "phaseColor": "blue", "zone": "Commerce Cloud / Core Services" },
+        { "id": "pay_svc", "label": "Payment Service", "sublabel": "Container · Rust", "shape": "subroutine", "phaseColor": "blue", "zone": "Commerce Cloud / Core Services" },
+        { "id": "inv_svc", "label": "Inventory Allocator", "sublabel": "Container · Go", "shape": "subroutine", "phaseColor": "blue", "zone": "Commerce Cloud / Core Services" },
+        { "id": "bus", "label": "Kafka Event Backbone", "sublabel": "Async Queue", "shape": "queue", "phaseColor": "teal", "zone": "Commerce Cloud / Data Plane" },
+        { "id": "pg", "label": "CockroachDB Cluster", "sublabel": "Multi-Region SQL", "shape": "database", "phaseColor": "orange", "zone": "Commerce Cloud / Data Plane" },
+        { "id": "redis", "label": "Redis Cluster", "sublabel": "Lease & Cart Cache", "shape": "database", "phaseColor": "orange", "zone": "Commerce Cloud / Data Plane" },
+        { "id": "ext_psp", "label": "Card Acquirers", "sublabel": "External PSP", "shape": "external", "phaseColor": "pink", "end": true }
+      ],
+      "edges": [
+        { "from": "shop_app", "to": "bff", "label": "HTTPS GraphQL", "thick": true, "tone": "link" },
+        { "from": "bff", "to": "order_svc", "label": "gRPC PlaceOrder", "thick": true, "tone": "link" },
+        { "from": "bff", "to": "redis", "label": "Read cart snapshot", "dashed": true },
+        { "from": "order_svc", "to": "inv_svc", "label": "Reserve stock" },
+        { "from": "order_svc", "to": "pay_svc", "label": "Authorize funds", "thick": true, "tone": "link" },
+        { "from": "pay_svc", "to": "ext_psp", "label": "ISO 8583 / REST", "thick": true, "tone": "link" },
+        { "from": "order_svc", "to": "pg", "label": "Serializable Tx" },
+        { "from": "pay_svc", "to": "bus", "label": "Publish PaymentSettled" },
+        { "from": "inv_svc", "to": "bus", "label": "Publish StockLocked" }
+      ],
+      "legend": [
+        { "label": "Edge", "tone": "default", "phaseColor": "yellow" },
+        { "label": "Microservices", "tone": "default", "phaseColor": "blue" },
+        { "label": "Event Bus", "tone": "default", "phaseColor": "teal" },
+        { "label": "Storage", "tone": "default", "phaseColor": "orange" },
+        { "label": "External", "tone": "default", "phaseColor": "pink" }
+      ]
+    },
+    {
+      "id": "c4-l3-components",
+      "title": "C4 Level 3 — Payment Service Components",
+      "subtitle": "Internal modular architecture showing decision gates, vaults, outbox relays, and external clearing",
+      "direction": "LR",
+      "nodes": [
+        { "id": "ctrl", "label": "Authorize Controller", "sublabel": "REST / gRPC Handler", "shape": "hexagon", "phaseColor": "yellow", "start": true },
+        { "id": "idem", "label": "Idempotency Gate", "sublabel": "Dedup Check", "shape": "diamond", "phaseColor": "purple", "zone": "Payment Core / Guardrails" },
+        { "id": "risk", "label": "SCA & Fraud Scorer", "sublabel": "Policy Gate", "shape": "diamond", "phaseColor": "purple", "zone": "Payment Core / Guardrails", "tone": "warn" },
+        { "id": "fsm", "label": "Payment State Machine", "sublabel": "Verified TLA+", "shape": "circle", "phaseColor": "blue", "zone": "Payment Core / Execution", "badges": ["R1"] },
+        { "id": "adp", "label": "Acquirer Failover Adapter", "sublabel": "Circuit Breaker", "shape": "subroutine", "phaseColor": "blue", "zone": "Payment Core / Execution" },
+        { "id": "jrnl", "label": "Ledger Writer", "sublabel": "Double-Entry", "shape": "subroutine", "phaseColor": "teal", "zone": "Payment Core / Settlement" },
+        { "id": "outbox", "label": "Transactional Outbox", "sublabel": "CDC Relay", "shape": "queue", "phaseColor": "teal", "zone": "Payment Core / Settlement" },
+        { "id": "db", "label": "Ledger Postgres", "sublabel": "Append-Only", "shape": "database", "phaseColor": "orange" },
+        { "id": "psp_api", "label": "PSP Gateway", "sublabel": "External API", "shape": "external", "phaseColor": "pink", "end": true }
+      ],
+      "edges": [
+        { "from": "ctrl", "to": "idem", "label": "Verify key", "thick": true, "tone": "link" },
+        { "from": "idem", "to": "risk", "label": "New intent" },
+        { "from": "idem", "to": "ctrl", "label": "Replay cached response", "dashed": true },
+        { "from": "risk", "to": "fsm", "label": "Pass threshold", "thick": true, "tone": "link" },
+        { "from": "fsm", "to": "adp", "label": "Execute charge" },
+        { "from": "adp", "to": "psp_api", "label": "Capture + 3DS2", "thick": true, "tone": "link" },
+        { "from": "adp", "to": "jrnl", "label": "Record settlement" },
+        { "from": "jrnl", "to": "db", "label": "COMMIT tx + outbox" },
+        { "from": "jrnl", "to": "outbox", "label": "Relay event" }
+      ],
+      "legend": [
+        { "label": "Guardrails", "tone": "default", "phaseColor": "purple" },
+        { "label": "Execution", "tone": "default", "phaseColor": "blue" },
+        { "label": "Settlement", "tone": "default", "phaseColor": "teal" },
+        { "label": "Storage", "tone": "default", "phaseColor": "orange" }
+      ]
+    }
+  ],
+  "cardsHeading": "Cross-Level Architecture Invariants",
+  "cardsMeta": "4 critical safeguards",
+  "cards": [
+    {
+      "id": "R1",
+      "ruleName": "R1",
+      "title": "Single Ledger Commit per Idempotency Key",
+      "tone": "focal",
+      "summary": "L3 Payment State Machine enforces monotonic transitions so network retries never double-post ledger entries.",
+      "steps": ["Idempotency Gate locks key", "State Machine verifies Pending -> Captured", "Postgres commits journal + outbox atomically"]
+    },
+    {
+      "id": "R2",
+      "ruleName": "R2",
+      "title": "Zero Cross-Zone PAN Exposure",
+      "tone": "warn",
+      "summary": "Raw card numbers terminate inside the PCI PAN Vault; downstream analytics and audit logs store tokenized digests only."
+    }
+  ],
+  "footerLeft": "eleganchart · unified C4 blueprint",
+  "footerRight": "Offline self-contained"
+}

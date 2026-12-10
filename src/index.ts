@@ -8,6 +8,7 @@ export {
   type EditorialLegendItem,
   type EditorialMetric,
   type EditorialNode,
+  type EditorialNodeShape,
   type EditorialPage,
   type EditorialPhaseColor,
   type EditorialSection,

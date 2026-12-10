@@ -101,3 +101,23 @@ test("Mermaid parser fails loudly on unsupported diagram headers or malformed sy
   );
   assert.throws(() => parseMermaid("   \n%% comment"), /empty/);
 });
+
+test("Mermaid flowchart parses %% shape directives, bracket node shapes, {{hexagon}}, and nested C4 / paths", () => {
+  const megaSrc = fs.readFileSync(path.join(EXAMPLES, "extreme/c4-fintech-mega.mmd"), "utf8");
+  const mega = parseMermaid(megaSrc);
+  assert.equal(mega.nodes.length, 22);
+  const shapes = new Set(mega.nodes.map((n) => n.shape ?? "box"));
+  for (const s of ["person", "box", "hexagon", "database", "queue", "diamond", "subroutine", "circle", "external"]) {
+    assert.ok(shapes.has(s as any), `expected parsed shape "${s}"`);
+  }
+  assert.equal(
+    mega.nodes.find((n) => n.id === "router")?.zone,
+    "Enterprise Cloud VPC / L2 Payment Core System / L3 Checkout and Risk Components",
+  );
+
+  const hexSec = parseMermaid("flowchart LR\n  gw{{API Gateway}} --> db[(Primary DB)]");
+  assert.equal(hexSec.nodes.find((n) => n.id === "gw")?.shape, "hexagon");
+  assert.equal(hexSec.nodes.find((n) => n.id === "db")?.shape, "database");
+
+  assert.throws(() => parseMermaid("flowchart LR\n  %% shape: a=invalidshape\n  a[A] --> b[B]"), /unknown shape/);
+});

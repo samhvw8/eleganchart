@@ -409,9 +409,9 @@ export function renderErSvg(
           : z.exit + z.adj + localIdx;
 
     if (dir === "LR") {
-      const leftBound = (colRight[gutterIdx] ?? 0) + 28;
+      const leftBound = (colRight[gutterIdx] ?? 0) + 36;
       const rightBound =
-        gutterIdx + 1 <= maxRank ? (colLeft[gutterIdx + 1] ?? leftBound + 120) - 28 : leftBound + Math.max(80, total * 22);
+        gutterIdx + 1 <= maxRank ? (colLeft[gutterIdx + 1] ?? leftBound + 120) - 36 : leftBound + Math.max(80, total * 22);
       const span = Math.max(24, rightBound - leftBound);
       const exitReserve = z.exit * 22;
       const enterReserve = z.enter * 22;

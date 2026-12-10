@@ -1,0 +1,73 @@
+%% title: C4 Multi-Level FinTech Payment Platform (L1 Context -> L2 Containers -> L3 Components)
+%% shape: customer=person, merchant=person, compliance=person, waf=hexagon, apigw=hexagon, visa=external, ach=external, kyc=external
+%% phase: customer=tan:L1 Actors, merchant=tan:L1 Actors, compliance=tan:L1 Actors, waf=yellow:Edge, apigw=yellow:Edge, web=blue:Web/API, auth=blue:Identity, router=blue:Checkout, fraud=purple:Risk ML, vault=purple:Tokenization, outbox=teal:Async Bus, ledger=teal:Settlement, ach_adp=teal:Adapter, recon=teal:Reconciler, pg_tx=orange:OLTP Store, ch_olap=orange:Analytics, siem=orange:Audit Log, visa=pink:External Rail, ach=pink:External Rail, kyc=pink:External Rail
+%% badge: apigw=R1, fraud=R2, ledger=R3, recon=R4
+%% tone: fraud=warn, compliance=closed
+flowchart LR
+  customer[Retail Customer]
+  merchant[Merchant Operator]
+  compliance[Compliance Officer]
+
+  subgraph vpc [Enterprise Cloud VPC]
+    subgraph edge [L2 Edge and API Perimeter]
+      waf[Cloudflare WAF and DDoS]
+      apigw[Zero-Trust API Gateway]
+      auth[[OIDC and mTLS Service]]
+    end
+
+    subgraph paycore [L2 Payment Core System]
+      web[Checkout SPA Container]
+      subgraph c3risk [L3 Checkout and Risk Components]
+        router{Payment Method Router}
+        fraud{Real-Time Risk Scorer}
+        vault[[PCI PAN Token Vault]]
+        dedup((24h Idempotency Guard))
+      end
+      subgraph c3settle [L3 Settlement and Ledger Components]
+        outbox([Kafka Tx Outbox Bus])
+        ledger[[Double-Entry Ledger Core]]
+        ach_adp[[Rail Settlement Worker]]
+        recon[[T+1 Clearing Reconciler]]
+      end
+    end
+
+    subgraph data [L2 Data and Telemetry Plane]
+      pg_tx[(Primary Tx Postgres)]
+      ch_olap[(ClickHouse Risk OLAP)]
+      siem[(WORM Audit Ledger)]
+      alert([PagerDuty Alert Bus])
+    end
+  end
+
+  visa[Visa / Mastercard Rail]
+  ach[FedNow / ACH Clearing]
+  kyc[OFAC & KYC Provider]
+
+  customer ==>|HTTPS TLS 1.3| waf
+  merchant ==>|Admin Portal| waf
+  waf ==>|Filtered L7| apigw
+  apigw -->|Verify JWT| auth
+  apigw ==>|Serve UI & API| web
+  web -->|POST /authorize| router
+  router -->|Check duplicate| dedup
+  dedup -.->|Cache hit replay| web
+  router -->|Tokenize PAN| vault
+  vault -->|Persist token| pg_tx
+  router ==>|Score basket| fraud
+  fraud -->|Query features| ch_olap
+  fraud -.->|Sanctions check| kyc
+  fraud -.->|Manual review hold| alert
+  compliance -->|Approve or reject| alert
+  fraud ==>|Risk pass commit| ledger
+  ledger -->|Atomic journal| pg_tx
+  ledger ==>|Emit domain event| outbox
+  outbox -->|Stream telemetry| ch_olap
+  outbox -->|Immutable trail| siem
+  outbox ==>|Dispatch rail cmd| ach_adp
+  ach_adp ==>|ISO 8583 auth| visa
+  ach_adp -->|Batch pain.001| ach
+  visa -.->|Chargeback webhook| waf
+  ach -.->|Clearing file| recon
+  recon -->|Compare batches| ledger
+  recon -->|Audit variance| siem
+  recon -.->|Escalate break| alert

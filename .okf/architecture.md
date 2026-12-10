@@ -19,19 +19,19 @@ sources:
 - resource: file:///Users/samhv/workspace/tools/eleganchart/src/formal/runner.ts
 generated:
   by: manual:authoring
-  at: '2026-12-09T23:18:00+07:00'
+  at: '2026-12-10T10:14:00+07:00'
 ---
 
 # Architecture
 
 All inputs dispatch from [src/frontends/mermaid.ts](file:///Users/samhv/workspace/tools/eleganchart/src/frontends/mermaid.ts) (`parseMermaidAny`) and [src/frontends/json.ts](file:///Users/samhv/workspace/tools/eleganchart/src/frontends/json.ts) (`parseJsonInput`) into four typed IR & rendering families that share [src/core/profiles.ts](file:///Users/samhv/workspace/tools/eleganchart/src/core/profiles.ts) CSS tokens and the unified `renderHtmlShell` inspector in [src/core/editorial-svg.ts](file:///Users/samhv/workspace/tools/eleganchart/src/core/editorial-svg.ts).
 
-## Core layout pipeline (Family 1: Layered Directed Graphs)
+## Core layout pipeline (Family 1: Layered Directed Graphs & Multi-Level C4)
 
 1. **Merge & cycle-break**: Merges parallel same-direction edges (`u -> v`) before layout; runs DFS cycle breaking and longest-path rank assignment (`roots` in rank `0`, terminal sinks pulled toward downstream ranks).
-2. **Crossing minimization**: Alternates forward/backward weighted barycenter passes with adjacent-swap sifting and phase/zone grouping.
-3. **Direct outer-face bus ports & spacing**: Assigns skip-rank (`|v.rank - u.rank| >= 2`) arches to local-span concentric outer tracks, attaches top/bottom bus arches directly (`2` bends) when nodes sit on outer rank positions without zone frames, widens self-loop host cards cleanly when sharing top faces, and aligns opposing ports within `40px` to produce `0`-bend straight connectors.
-4. **Collision-free pills & optical styling**: Guarantees `0` dropped edge labels and `0` pill-to-unrelated-edge intersections via midpoint heuristics, perpendicular fallbacks, inline `R1`/`R2` rule chips, tinted `.phase-pill` badges, concentric bullseye terminal markers, and dashed back-edges.
+2. **Hierarchical tree-DFS crossing minimization & band zones**: Parses `" / "`-delimited nested zone paths into a prefix tree so nested C4 containers stay contiguous across every rank; when multi-zone or nested boundaries appear, band-aligned layout allocates isolated vertical/horizontal bands with level-aware header gaps, places unzoned nodes inside active zone rank spans cleanly outside zoned bands, and computes bottom-up bounding envelopes (`L1`/`L2`/`L3`).
+3. **Multi-shape node geometry & sloped-perimeter ports**: Supports 9 `EditorialNodeShape` variants (`box`, `person`, `database`, `queue`, `diamond`, `hexagon`, `subroutine`, `circle`, `external`) with shape-specific sizing (`data-shape` attribute) and projects `diamond` / `hexagon` port coordinates onto their exact outer perimeter walls.
+4. **Direct outer-face bus ports & collision-free pills**: Assigns skip-rank arches to local-span concentric outer tracks, aligns opposing ports within `40px` to produce `0`-bend connectors, protects nested `.zone-frame` header strips (`zoneHeaderRects`), and guarantees `0` dropped edge labels and `0` hairpins.
 5. **Theming & HTML inspector**: `svgThemeStyle` and `renderHtmlShell` emit CSS custom properties supporting `@media (prefers-color-scheme: dark)` plus `data-theme="light|dark"` and pluggable [theme profiles](file:///Users/samhv/workspace/tools/eleganchart/src/core/profiles.ts), plus toolbar buttons (`Theme`, `Download SVG`, `Clear focus`) and interactive controls.
 
 ## Phase 2 & 3 layout families

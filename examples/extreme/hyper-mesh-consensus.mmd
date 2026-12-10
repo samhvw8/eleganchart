@@ -1,0 +1,64 @@
+%% title: Ultra-Dense Distributed Consensus & Replication Mesh
+%% phase: ingress=tan:Ingress, validate=tan:Ingress, route=tan:Ingress, leader=blue:Consensus, raft_log=blue:Consensus, quorum=blue:Consensus, snapshot=blue:Consensus, wal=purple:Storage, memtable=purple:Storage, sstable=purple:Storage, compact=purple:Storage, tx_mgr=teal:Execution, lock_tbl=teal:Execution, mvcc=teal:Execution, cdc=orange:Replication, kafka=orange:Replication, replica_a=orange:Replication, replica_b=orange:Replication, heal=pink:Recovery, dead=pink:Recovery
+%% tone: heal=warn, dead=focal, replica_b=closed
+%% badge: leader=R1, quorum=R2, wal=R3, dead=R4
+flowchart LR
+  ingress((Client Write))
+  validate{Schema Check}
+  route([Shard Router])
+
+  subgraph plane_ctrl [Control and Raft Consensus Plane]
+    leader[[Shard Leader FSM]]
+    raft_log[(Raft Append Log)]
+    quorum{Majority Quorum?}
+    snapshot[[Log Compactor]]
+  end
+
+  subgraph plane_store [LSM Storage Engine]
+    wal[(Write-Ahead Log)]
+    memtable[Active MemTable]
+    sstable[(Immutable SSTables)]
+    compact[[Background Compaction]]
+  end
+
+  subgraph plane_exec [Transaction & MVCC Plane]
+    tx_mgr[[2PC Coordinator]]
+    lock_tbl[(Fencing Lock Table)]
+    mvcc[(MVCC Version Store)]
+  end
+
+  cdc([CDC Outbox Stream])
+  kafka([Geo Kafka Topic])
+  replica_a[(Follower Region A)]
+  replica_b[(Follower Region B)]
+  heal{Split-Brain Probe}
+  dead[Quorum Halted DLQ]
+
+  ingress ==>|Batch RPC| validate
+  validate -->|OK| route
+  validate -.->|Malformed| dead
+  route ==>|Route by key| leader
+  leader -->|Lock epoch| lock_tbl
+  lock_tbl -->|Granted| tx_mgr
+  tx_mgr -->|Prepare| mvcc
+  leader ==>|Propose entry| raft_log
+  raft_log -->|Broadcast| quorum
+  quorum -->|Heartbeat| leader
+  quorum ==>|Commit idx| wal
+  quorum -.->|Lost majority| heal
+  heal -->|Step down| leader
+  heal -.->|Fence expired| dead
+  wal -->|Flush| memtable
+  memtable -->|Freeze L0| sstable
+  sstable -->|Merge sort| compact
+  compact -.->|Trim prefix| snapshot
+  snapshot -->|Truncate| raft_log
+  wal ==>|Tail stream| cdc
+  mvcc -->|Attach timestamp| cdc
+  cdc ==>|Partitioned| kafka
+  kafka ==>|Sync lag <10ms| replica_a
+  kafka ==>|Async DR| replica_b
+  replica_a -->|ACK term| quorum
+  replica_b -.->|Lag alert| heal
+  tx_mgr -->|Heartbeat| tx_mgr
+  compact -->|Prune tombstones| compact

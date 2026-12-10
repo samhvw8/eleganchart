@@ -2,6 +2,7 @@ import type {
   EditorialEdge,
   EditorialLegendItem,
   EditorialNode,
+  EditorialNodeShape,
   EditorialPhaseColor,
   EditorialSection,
   EditorialTone,
@@ -38,6 +39,18 @@ const VALID_TONES = new Set<EditorialTone>([
   "warn",
   "link",
   "closed",
+]);
+
+const VALID_SHAPES = new Set<EditorialNodeShape>([
+  "box",
+  "person",
+  "database",
+  "queue",
+  "diamond",
+  "hexagon",
+  "subroutine",
+  "circle",
+  "external",
 ]);
 
 function stripQuotes(s: string): string {
@@ -191,6 +204,23 @@ class GraphBuilder {
           .filter(Boolean);
         this.ensureNode(id).badges = badges;
       }
+      return;
+    }
+    if (key === "shape") {
+      for (const item of splitCommaItems(val)) {
+        const eq = item.indexOf("=");
+        if (eq <= 0) {
+          throw new Error(`Line ${lineNo}: invalid %% shape directive "${item}" (expected id=shape).`);
+        }
+        const id = item.slice(0, eq).trim();
+        const shapeRaw = item.slice(eq + 1).trim().toLowerCase();
+        if (!VALID_SHAPES.has(shapeRaw as EditorialNodeShape)) {
+          throw new Error(
+            `Line ${lineNo}: unknown shape "${shapeRaw}". Expected one of [${[...VALID_SHAPES].join(", ")}].`,
+          );
+        }
+        this.ensureNode(id).shape = shapeRaw as EditorialNodeShape;
+      }
     }
   }
 
@@ -271,22 +301,24 @@ function parseFlowNodeToken(
   if (!t) {
     throw new Error(`Line ${lineNo}: empty node reference.`);
   }
-  const patterns: RegExp[] = [
-    /^([A-Za-z_][A-Za-z0-9_.-]*)\(\[(.+)\]\)$/, // id([pill])
-    /^([A-Za-z_][A-Za-z0-9_.-]*)\(\((.+)\)\)$/, // id((circle))
-    /^([A-Za-z_][A-Za-z0-9_.-]*)\[\[(.+)\]\]$/, // id[[subroutine]]
-    /^([A-Za-z_][A-Za-z0-9_.-]*)\[\((.+)\)\]$/, // id[(db)]
-    /^([A-Za-z_][A-Za-z0-9_.-]*)\[(.+)\]$/, // id[box]
-    /^([A-Za-z_][A-Za-z0-9_.-]*)\((.+)\)$/, // id(round)
-    /^([A-Za-z_][A-Za-z0-9_.-]*)\{(.+)\}$/, // id{diamond}
+  const patterns: Array<{ re: RegExp; shape?: EditorialNodeShape }> = [
+    { re: /^([A-Za-z_][A-Za-z0-9_.-]*)\(\[(.+)\]\)$/, shape: "queue" }, // id([pill/queue])
+    { re: /^([A-Za-z_][A-Za-z0-9_.-]*)\(\((.+)\)\)$/, shape: "circle" }, // id((circle))
+    { re: /^([A-Za-z_][A-Za-z0-9_.-]*)\[\[(.+)\]\]$/, shape: "subroutine" }, // id[[subroutine]]
+    { re: /^([A-Za-z_][A-Za-z0-9_.-]*)\[\((.+)\)\]$/, shape: "database" }, // id[(db)]
+    { re: /^([A-Za-z_][A-Za-z0-9_.-]*)\{\{(.+)\}\}$/, shape: "hexagon" }, // id{{hexagon}}
+    { re: /^([A-Za-z_][A-Za-z0-9_.-]*)\[(.+)\]$/ }, // id[box]
+    { re: /^([A-Za-z_][A-Za-z0-9_.-]*)\((.+)\)$/ }, // id(round)
+    { re: /^([A-Za-z_][A-Za-z0-9_.-]*)\{(.+)\}$/, shape: "diamond" }, // id{diamond}
   ];
-  for (const re of patterns) {
+  for (const { re, shape } of patterns) {
     const m = t.match(re);
     if (m) {
       const id = m[1];
       const lbl = stripQuotes(m[2]);
       const n = builder.ensureNode(id, zone);
       if (lbl) n.label = lbl;
+      if (shape && !n.shape) n.shape = shape;
       return id;
     }
   }
@@ -330,7 +362,7 @@ function parseStateDiagram(
 ): EditorialSection {
   const b = new GraphBuilder("LR");
   const zoneStack: string[] = [];
-  const curZone = () => (zoneStack.length ? zoneStack[zoneStack.length - 1] : undefined);
+  const curZone = () => (zoneStack.length ? zoneStack.join(" / ") : undefined);
 
   for (let i = startLineIdx; i < lines.length; i++) {
     const lineNo = i + 1;
@@ -444,7 +476,7 @@ function parseFlowchart(
 ): EditorialSection {
   const b = new GraphBuilder(headerDir);
   const zoneStack: string[] = [];
-  const curZone = () => (zoneStack.length ? zoneStack[zoneStack.length - 1] : undefined);
+  const curZone = () => (zoneStack.length ? zoneStack.join(" / ") : undefined);
 
   for (let i = startLineIdx; i < lines.length; i++) {
     const lineNo = i + 1;

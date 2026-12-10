@@ -99,3 +99,23 @@ test("Complex multi-tenant billing ER routes crowded gutters and skip-rank edges
     }
   }
 });
+
+test("Extreme 12-entity, 21-relation ERP ER schema renders cleanly with zero overlapping pills or vertical trunks", () => {
+  const src = fs.readFileSync(path.join(EXAMPLES, "extreme/enterprise-erp-er.mmd"), "utf8");
+  const parsed = parseMermaidAny(src);
+  assert.equal(parsed.family, "er");
+  assert.equal(parsed.diagram.entities.length, 12);
+  assert.equal(parsed.diagram.relations.length, 21);
+  const { svg } = renderErSvg(parsed.diagram, "erp-er");
+  const pills = [...svg.matchAll(/<rect class="pill-bg" x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/g)].map(
+    (m) => ({ x: Number(m[1]), y: Number(m[2]), w: Number(m[3]), h: Number(m[4]) }),
+  );
+  assert.equal(pills.length, 21);
+  for (let i = 0; i < pills.length; i++) {
+    for (let j = i + 1; j < pills.length; j++) {
+      const a = pills[i];
+      const b = pills[j];
+      assert.equal(a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y, false);
+    }
+  }
+});

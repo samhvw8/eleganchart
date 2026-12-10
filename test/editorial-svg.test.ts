@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { parseJsonInput, parseMermaid } from "../src/index.ts";
 import {
   type EditorialEdge,
   type EditorialNode,
@@ -628,4 +631,39 @@ test("Property fuzz: 40 seeded cyclic/acyclic graphs satisfy all geometric invar
     const { svg } = renderEditorialSvg([sec], `fuzz-${trial}`);
     assertGeometricInvariants(sec, svg, `fuzz-${trial}-${direction}`);
   }
+});
+
+test("Multi-shape C4 mega-chart and 4-level C4 JSON page render all 9 shapes and nested boundaries without overlap", () => {
+  const examplesDir = path.resolve(import.meta.dirname, "../examples");
+  const megaSec = parseMermaid(fs.readFileSync(path.join(examplesDir, "extreme/c4-fintech-mega.mmd"), "utf8"));
+  const { svg: megaSvg } = renderEditorialSvg([megaSec], "c4-mega", { profile: "editorial-warm" });
+  const megaShapes = new Set([...megaSvg.matchAll(/data-shape="([^"]+)"/g)].map((m) => m[1]));
+  assert.equal(megaShapes.size, 9, `expected all 9 shapes in C4 mega-chart, got ${[...megaShapes].join(",")}`);
+  const megaZones = [...megaSvg.matchAll(/<g class="zone-frame" data-depth="(\d+)"><rect x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/g)].map(
+    (m) => ({ depth: Number(m[1]), x: Number(m[2]), y: Number(m[3]), w: Number(m[4]), h: Number(m[5]) }),
+  );
+  assert.equal(megaZones.length, 6, "expected all 6 nested C4 boundaries (L1/L2/L3) in c4-fintech-mega");
+  for (let i = 0; i < megaZones.length; i++) {
+    for (let j = i + 1; j < megaZones.length; j++) {
+      const a = megaZones[i];
+      const b = megaZones[j];
+      if (!rectsOverlap(a, b, 0)) continue;
+      const aInB = b.x <= a.x && b.y <= a.y && b.x + b.w >= a.x + a.w && b.y + b.h >= a.y + a.h;
+      const bInA = a.x <= b.x && a.y <= b.y && a.x + a.w >= b.x + b.w && a.y + a.h >= b.y + b.h;
+      assert.ok(aInB || bInA, "zone frames may only overlap when strictly nested");
+    }
+  }
+
+  const pageParsed = parseJsonInput(fs.readFileSync(path.join(examplesDir, "extreme/c4-ecommerce-levels.json"), "utf8"));
+  assert.equal(pageParsed.kind, "page");
+  const pageHtml = renderEditorialHtml(pageParsed.page, { theme: "light", profile: "editorial-warm" });
+  const pageShapes = new Set([...pageHtml.matchAll(/data-shape="([^"]+)"/g)].map((m) => m[1]));
+  assert.equal(pageShapes.size, 9);
+  const pageZones = [...pageHtml.matchAll(/<g class="zone-frame"/g)];
+  assert.equal(pageZones.length, 9);
+
+  const meshSec = parseMermaid(fs.readFileSync(path.join(examplesDir, "extreme/hyper-mesh-consensus.mmd"), "utf8"));
+  const { svg: meshSvg } = renderEditorialSvg([meshSec], "hyper-mesh", { theme: "dark", profile: "blueprint" });
+  assert.equal([...meshSvg.matchAll(/<g class="zone-frame"/g)].length, 3);
+  assert.equal(new Set([...meshSvg.matchAll(/data-shape="([^"]+)"/g)].map((m) => m[1])).size, 6);
 });

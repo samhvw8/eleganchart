@@ -19,6 +19,17 @@ export type EditorialPhaseColor =
   | "orange"
   | "pink";
 
+export type EditorialNodeShape =
+  | "box"
+  | "person"
+  | "database"
+  | "queue"
+  | "diamond"
+  | "hexagon"
+  | "subroutine"
+  | "circle"
+  | "external";
+
 export type EditorialNode = {
   id: string;
   label: string;
@@ -26,6 +37,7 @@ export type EditorialNode = {
   sublabelLines?: string[];
   tag?: string;
   badges?: string[];
+  shape?: EditorialNodeShape;
   tone?: EditorialTone;
   phaseColor?: EditorialPhaseColor;
   dashed?: boolean;
@@ -1068,10 +1080,15 @@ function nodeSize(
   );
   const totalBadgesW =
     badgeWidths.reduce((s, bw) => s + bw, 0) + Math.max(0, badgeWidths.length - 1) * 4;
-  const hasHeaderStrip = Boolean(n.tag || badgeWidths.length);
+  const shape = n.shape ?? "box";
+  const hasTopPersonIcon = shape === "person";
+  const hasHeaderStrip = Boolean(n.tag || badgeWidths.length || hasTopPersonIcon);
   const headerW =
-    (tagW ? tagW + 10 : 0) + (totalBadgesW ? totalBadgesW + (tagW ? 10 : 10) : 0) + 12;
-  const endPad = n.end ? 22 : 0;
+    (hasTopPersonIcon ? 22 : 0) +
+    (tagW ? tagW + 10 : 0) +
+    (totalBadgesW ? totalBadgesW + 10 : 0) +
+    12;
+  const endPad = n.end ? 22 : shape === "external" ? 16 : 0;
 
   let w = ceil4(Math.max(148, maxTitleW + 36 + endPad, maxSubW + 32, headerW + endPad));
   let h = ceil4(
@@ -1081,6 +1098,24 @@ function nodeSize(
       (hasHeaderStrip ? 20 : 0),
   );
   h = Math.max(56, h);
+
+  if (shape === "database") {
+    w = Math.max(w, 156);
+    h = ceil4(h + 16);
+  } else if (shape === "queue") {
+    w = ceil4(w + 22);
+  } else if (shape === "diamond") {
+    w = ceil4(Math.max(w + 52, 184));
+    h = ceil4(Math.max(h + 26, 86));
+  } else if (shape === "hexagon") {
+    w = ceil4(w + 28);
+  } else if (shape === "subroutine") {
+    w = ceil4(w + 24);
+  } else if (shape === "circle") {
+    w = ceil4(w + 16);
+  } else if (shape === "person") {
+    h = ceil4(h + 6);
+  }
 
   if (dir === "LR") {
     const portGap = portsLeftRight >= 2 ? 24 : 14;
@@ -1165,10 +1200,48 @@ function buildSectionSvg(
   const byRank: LayoutNode[][] = Array.from({ length: maxRank + 1 }, () => []);
   for (const n of nodeMap.values()) byRank[n.rank].push(n);
 
-  const zoneOrder = new Map<string, number>();
+  const zonePartsOf = (z?: string): string[] =>
+    z ? z.split(" / ").map((s) => s.trim()).filter(Boolean) : [];
+
+  // Build hierarchical tree-DFS order so nested C4 boundaries stay contiguous across every rank
+  type ZoneTreeNode = { children: Map<string, ZoneTreeNode>; fullPath?: string };
+  const zoneTreeRoot: ZoneTreeNode = { children: new Map() };
+  const distinctZonedPaths = new Set<string>();
+  let maxZoneDepth = 0;
   for (const n of section.nodes) {
-    const zk = n.zone ?? "";
-    if (!zoneOrder.has(zk)) zoneOrder.set(zk, zoneOrder.size);
+    const parts = zonePartsOf(n.zone);
+    if (!parts.length) continue;
+    distinctZonedPaths.add(parts.join(" / "));
+    maxZoneDepth = Math.max(maxZoneDepth, parts.length);
+    let cur = zoneTreeRoot;
+    for (let pi = 0; pi < parts.length; pi++) {
+      const part = parts[pi];
+      let next = cur.children.get(part);
+      if (!next) {
+        next = { children: new Map() };
+        cur.children.set(part, next);
+      }
+      cur = next;
+    }
+    cur.fullPath = parts.join(" / ");
+  }
+
+  const zoneOrder = new Map<string, number>();
+  const walkZoneTree = (node: ZoneTreeNode) => {
+    if (node.fullPath && !zoneOrder.has(node.fullPath)) {
+      zoneOrder.set(node.fullPath, zoneOrder.size);
+    }
+    for (const child of node.children.values()) {
+      walkZoneTree(child);
+    }
+  };
+  walkZoneTree(zoneTreeRoot);
+  zoneOrder.set("", zoneOrder.size);
+
+  // Normalize stored n.zone strings identically to " / "-joined paths
+  for (const n of nodeMap.values()) {
+    const parts = zonePartsOf(n.zone);
+    n.zone = parts.length ? parts.join(" / ") : undefined;
   }
 
   orderRanks(byRank, mergedEdges, zoneOrder);
@@ -1399,17 +1472,21 @@ function buildSectionSvg(
     }
   }
 
+  const hasZones = [...nodeMap.values()].some((n) => n.zone);
+  const useBandZones = hasZones && (distinctZonedPaths.size >= 2 || maxZoneDepth >= 2);
+  const zoneWallPad = useBandZones ? Math.min(48, maxZoneDepth * 16) : 0;
+
   // Compute node spacing and gutter sizes
   const gutterSize = (r: number) => {
     const lanes = gutterLanes.get(r) ?? 0;
     const labelNeed = gutterMaxLabel.get(r) ?? 0;
     if (r < 0 || r >= maxRank) {
-      return lanes > 0 ? Math.max(52, ceil4(lanes * 14 + 28)) : 28;
+      return Math.max(lanes > 0 ? Math.max(52, ceil4(lanes * 14 + 28)) : 28, zoneWallPad > 0 ? zoneWallPad + 16 : 0);
     }
     if (dir === "LR") {
-      return Math.max(128, ceil4(Math.max(labelNeed + 56, lanes * 16 + 64)));
+      return Math.max(128, ceil4(Math.max(labelNeed + 56, lanes * 16 + 64)) + zoneWallPad);
     }
-    return Math.max(88, ceil4(lanes * 16 + 60));
+    return Math.max(88, ceil4(lanes * 16 + 60) + zoneWallPad);
   };
 
   // Check if adjacent nodes in same rank share a direct edge (needs extra breathing room for pill)
@@ -1421,6 +1498,21 @@ function buildSectionSvg(
     );
 
   const selfLoopCount = classEdges.filter((ce) => ce.kind === "self").length;
+  const selfLoopNodesSet = new Set(classEdges.filter((ce) => ce.kind === "self").map((ce) => ce.u.id));
+  if (dir === "LR") {
+    for (const ce of classEdges) {
+      if (ce.kind !== "self") continue;
+      const n = ce.u;
+      const directTopCount = busEdges.filter(
+        (b) =>
+          (b.busSide ?? "top") === "top" &&
+          ((b.u.id === n.id && b.busDirectFrom) || (b.v.id === n.id && b.busDirectTo)),
+      ).length;
+      const topBusSpan = directTopCount > 0 ? Math.max(44, 24 + (directTopCount - 1) * 18) : 0;
+      const minW = directTopCount > 0 ? ceil4(topBusSpan + ce.pillW - 8) : ceil4(ce.pillW - 24);
+      if (n.w < minW) n.w = minW;
+    }
+  }
   const busSpacing = 26;
   const topBusBand =
     dir === "LR" ? Math.max(selfLoopCount ? 64 : 0, busMaxTracks.top * busSpacing + (busMaxTracks.top ? 14 : 0)) : selfLoopCount ? 64 : 0;
@@ -1428,7 +1520,6 @@ function buildSectionSvg(
   const leftBusBand = dir === "TD" ? busMaxTracks.left * busSpacing + (busMaxTracks.left ? 16 : 0) : 0;
   const rightBusBand = dir === "TD" ? busMaxTracks.right * busSpacing + (busMaxTracks.right ? 16 : 0) : 0;
 
-  const hasZones = [...nodeMap.values()].some((n) => n.zone);
   const startCount = [...nodeMap.values()].filter((n) => n.start).length;
   const marginX = 36;
   const marginTop = 32;
@@ -1438,11 +1529,182 @@ function buildSectionSvg(
     leftBusBand +
     (dir === "LR" && startCount ? 36 : 0) +
     (dir === "LR" ? Math.max(0, gutterSize(-1) - 28) : 0) +
-    (hasZones ? 16 : 0);
+    (hasZones ? Math.max(16, maxZoneDepth * 16) : 0);
   const contentTop =
-    marginTop + topBusBand + (dir === "TD" && startCount ? 28 : 0) + (hasZones ? 28 : 0);
+    marginTop + topBusBand + (dir === "TD" && startCount ? 28 : 0) + (hasZones ? Math.max(28, maxZoneDepth * 32) : 0);
 
-  if (dir === "LR") {
+  if (useBandZones) {
+    const zonedLeaves = [...distinctZonedPaths].sort(
+      (a, b) => (zoneOrder.get(a) ?? 0) - (zoneOrder.get(b) ?? 0),
+    );
+    const commonPrefixLen = (a: string[], b: string[]) => {
+      let i = 0;
+      while (i < a.length && i < b.length && a[i] === b[i]) i++;
+      return i;
+    };
+    const zonedNodesAll = [...nodeMap.values()].filter((n) => Boolean(n.zone));
+    const zonedMinRank = zonedNodesAll.length ? Math.min(...zonedNodesAll.map((n) => n.rank)) : 0;
+    const zonedMaxRank = zonedNodesAll.length ? Math.max(...zonedNodesAll.map((n) => n.rank)) : -1;
+    const isRankInsideZones = (r: number) => r >= zonedMinRank && r <= zonedMaxRank;
+
+    if (dir === "LR") {
+      const rankMaxW: number[] = byRank.map((list) => Math.max(148, ...list.map((n) => n.w)));
+      const bandMap = new Map<string, { start: number; size: number }>();
+      let cursor = contentTop;
+      let prevParts: string[] = [];
+
+      const memberSpanLR = (members: LayoutNode[]) => {
+        let sum = 0;
+        for (let i = 0; i < members.length; i++) {
+          const selfGap = selfLoopNodesSet.has(members[i].id) ? 64 : 0;
+          if (i > 0) sum += Math.max(hasDirectSameAdj(members[i - 1], members[i]) ? 58 : 32, selfGap);
+          else if (selfGap) sum += 56;
+          sum += members[i].h;
+        }
+        return sum;
+      };
+
+      for (const zk of zonedLeaves) {
+        let bandH = 64;
+        for (const list of byRank) {
+          const members = list.filter((n) => n.zone === zk);
+          if (!members.length) continue;
+          bandH = Math.max(bandH, memberSpanLR(members));
+        }
+        const parts = zonePartsOf(zk);
+        if (prevParts.length) {
+          const lcp = commonPrefixLen(prevParts, parts);
+          const closing = prevParts.length - lcp;
+          const opening = parts.length - lcp;
+          cursor += closing * 20 + 26 + opening * 38;
+        }
+        bandMap.set(zk, { start: cursor, size: bandH });
+        cursor += bandH;
+        prevParts = parts;
+      }
+      const zonedBottom = cursor + prevParts.length * 20;
+
+      let x = contentLeft;
+      for (let r = 0; r <= maxRank; r++) {
+        const list = byRank[r];
+        const rankHasZoned = isRankInsideZones(r);
+        for (const zk of zonedLeaves) {
+          const members = list.filter((n) => n.zone === zk);
+          if (!members.length) continue;
+          const band = bandMap.get(zk)!;
+          const totalH = memberSpanLR(members);
+          let y = ceil4(band.start + Math.max(0, (band.size - totalH) / 2));
+          for (let i = 0; i < members.length; i++) {
+            const selfGap = selfLoopNodesSet.has(members[i].id) ? 64 : 0;
+            if (i > 0) y += Math.max(hasDirectSameAdj(members[i - 1], members[i]) ? 58 : 32, selfGap);
+            else if (selfGap) y += 56;
+            const n = members[i];
+            n.x = x + ceil4((rankMaxW[r] - n.w) / 2);
+            n.y = y;
+            n.cx = n.x + round4(n.w / 2);
+            n.cy = n.y + round4(n.h / 2);
+            y += n.h;
+          }
+        }
+        const unzoned = list.filter((n) => !n.zone);
+        if (unzoned.length) {
+          const totalH = memberSpanLR(unzoned);
+          let y = rankHasZoned
+            ? ceil4(zonedBottom + 48)
+            : ceil4(contentTop + Math.max(0, (zonedBottom - contentTop - totalH) / 2));
+          for (let i = 0; i < unzoned.length; i++) {
+            const selfGap = selfLoopNodesSet.has(unzoned[i].id) ? 64 : 0;
+            if (i > 0) y += Math.max(hasDirectSameAdj(unzoned[i - 1], unzoned[i]) ? 68 : 40, selfGap);
+            else if (selfGap) y += 56;
+            const n = unzoned[i];
+            n.x = x + ceil4((rankMaxW[r] - n.w) / 2);
+            n.y = y;
+            n.cx = n.x + round4(n.w / 2);
+            n.cy = n.y + round4(n.h / 2);
+            y += n.h;
+          }
+        }
+        x += rankMaxW[r] + gutterSize(r);
+      }
+    } else {
+      const rankMaxH: number[] = byRank.map((list) => Math.max(56, ...list.map((n) => n.h)));
+      const bandMap = new Map<string, { start: number; size: number }>();
+      let cursor = contentLeft;
+      let prevParts: string[] = [];
+
+      for (const zk of zonedLeaves) {
+        let bandW = 148;
+        for (const list of byRank) {
+          const members = list.filter((n) => n.zone === zk);
+          if (!members.length) continue;
+          let sum = 0;
+          for (let i = 0; i < members.length; i++) {
+            if (i > 0) sum += hasDirectSameAdj(members[i - 1], members[i]) ? 120 : 34;
+            sum += members[i].w;
+          }
+          bandW = Math.max(bandW, sum);
+        }
+        const parts = zonePartsOf(zk);
+        if (prevParts.length) {
+          const lcp = commonPrefixLen(prevParts, parts);
+          const closing = prevParts.length - lcp;
+          const opening = parts.length - lcp;
+          cursor += closing * 20 + 28 + opening * 24;
+        }
+        bandMap.set(zk, { start: cursor, size: bandW });
+        cursor += bandW;
+        prevParts = parts;
+      }
+      const zonedRight = cursor + prevParts.length * 20;
+
+      let y = contentTop;
+      for (let r = 0; r <= maxRank; r++) {
+        const list = byRank[r];
+        const rankHasZoned = isRankInsideZones(r);
+        for (const zk of zonedLeaves) {
+          const members = list.filter((n) => n.zone === zk);
+          if (!members.length) continue;
+          const band = bandMap.get(zk)!;
+          let totalW = 0;
+          for (let i = 0; i < members.length; i++) {
+            if (i > 0) totalW += hasDirectSameAdj(members[i - 1], members[i]) ? 120 : 34;
+            totalW += members[i].w;
+          }
+          let x = ceil4(band.start + Math.max(0, (band.size - totalW) / 2));
+          for (let i = 0; i < members.length; i++) {
+            if (i > 0) x += hasDirectSameAdj(members[i - 1], members[i]) ? 120 : 34;
+            const n = members[i];
+            n.x = x;
+            n.y = y + ceil4((rankMaxH[r] - n.h) / 2);
+            n.cx = n.x + round4(n.w / 2);
+            n.cy = n.y + round4(n.h / 2);
+            x += n.w;
+          }
+        }
+        const unzoned = list.filter((n) => !n.zone);
+        if (unzoned.length) {
+          let totalW = 0;
+          for (let i = 0; i < unzoned.length; i++) {
+            if (i > 0) totalW += hasDirectSameAdj(unzoned[i - 1], unzoned[i]) ? 140 : 40;
+            totalW += unzoned[i].w;
+          }
+          let x = rankHasZoned
+            ? ceil4(zonedRight + 40)
+            : ceil4(contentLeft + Math.max(0, (zonedRight - contentLeft - totalW) / 2));
+          for (let i = 0; i < unzoned.length; i++) {
+            if (i > 0) x += hasDirectSameAdj(unzoned[i - 1], unzoned[i]) ? 140 : 40;
+            const n = unzoned[i];
+            n.x = x;
+            n.y = y + ceil4((rankMaxH[r] - n.h) / 2);
+            n.cx = n.x + round4(n.w / 2);
+            n.cy = n.y + round4(n.h / 2);
+            x += n.w;
+          }
+        }
+        y += rankMaxH[r] + gutterSize(r);
+      }
+    }
+  } else if (dir === "LR") {
     // Ensure nodes carrying a self-loop have enough horizontal clearance for their pill + any direct top-bus ports
     for (const ce of classEdges) {
       if (ce.kind !== "self") continue;
@@ -1555,31 +1817,50 @@ function buildSectionSvg(
     }
   }
 
-  // Compute safe zone frames
-  const zoneFrames: { title: string; rect: Rect }[] = [];
+  // Compute safe hierarchical zone frames bottom-up (deepest C4 containers first -> outermost parent last)
+  const zoneFrames: { title: string; fullPath: string; depth: number; rect: Rect }[] = [];
   if (hasZones) {
-    const byZone = new Map<string, LayoutNode[]>();
+    const prefixMap = new Map<string, string[]>();
     for (const n of nodeMap.values()) {
-      if (!n.zone) continue;
-      const arr = byZone.get(n.zone) ?? [];
-      arr.push(n);
-      byZone.set(n.zone, arr);
+      const parts = zonePartsOf(n.zone);
+      for (let d = 1; d <= parts.length; d++) {
+        const key = parts.slice(0, d).join(" / ");
+        if (!prefixMap.has(key)) prefixMap.set(key, parts.slice(0, d));
+      }
     }
-    for (const [zTitle, members] of byZone) {
-      const minX = Math.min(...members.map((m) => m.x)) - 18;
-      const minY = Math.min(...members.map((m) => m.y)) - 34;
-      const maxX = Math.max(...members.map((m) => m.x + m.w)) + 18;
-      const maxY = Math.max(...members.map((m) => m.y + m.h)) + 18;
-      const rect: Rect = { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+    const isUnderPrefix = (pathStr: string | undefined, prefix: string): boolean =>
+      pathStr === prefix || Boolean(pathStr && pathStr.startsWith(`${prefix} / `));
+
+    const sortedPrefixes = [...prefixMap.entries()].sort((a, b) => b[1].length - a[1].length);
+    for (const [pk, parts] of sortedPrefixes) {
+      const members = [...nodeMap.values()].filter((n) => isUnderPrefix(n.zone, pk));
+      if (!members.length) continue;
       const memberIds = new Set(members.map((m) => m.id));
+      const childFrames = zoneFrames.filter(
+        (zf) => zf.depth === parts.length && isUnderPrefix(zf.fullPath, pk),
+      );
+      const minX = Math.min(...members.map((m) => m.x), ...childFrames.map((cf) => cf.rect.x)) - 18;
+      const minY = Math.min(...members.map((m) => m.y), ...childFrames.map((cf) => cf.rect.y)) - 34;
+      const maxX = Math.max(...members.map((m) => m.x + m.w), ...childFrames.map((cf) => cf.rect.x + cf.rect.w)) + 18;
+      const maxY = Math.max(...members.map((m) => m.y + m.h), ...childFrames.map((cf) => cf.rect.y + cf.rect.h)) + 18;
+      const rect: Rect = { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+
       const enclosesForeign = [...nodeMap.values()].some(
         (other) => !memberIds.has(other.id) && rectsOverlap(rect, other, 2),
       );
-      const overlapsZone = zoneFrames.some((zf) => rectsOverlap(rect, zf.rect, 4));
-      if (!enclosesForeign && !overlapsZone) {
-        zoneFrames.push({ title: zTitle, rect });
+      const overlapsNonFamily = zoneFrames.some(
+        (zf) => !isUnderPrefix(zf.fullPath, pk) && !isUnderPrefix(pk, zf.fullPath) && rectsOverlap(rect, zf.rect, 4),
+      );
+      if (!enclosesForeign && !overlapsNonFamily) {
+        zoneFrames.push({
+          title: parts[parts.length - 1],
+          fullPath: pk,
+          depth: parts.length - 1,
+          rect,
+        });
       }
     }
+    zoneFrames.sort((a, b) => a.depth - b.depth);
   }
 
   const allNodes = [...nodeMap.values()];
@@ -1837,6 +2118,34 @@ function buildSectionSvg(
           pFrom.x = snapped;
           pTo.x = snapped;
         }
+      }
+    }
+  }
+
+  // Project ports on sloped polygons (diamond / hexagon) onto exact perimeter points
+  for (const [, list] of portOrderByGroup) {
+    for (const entry of list) {
+      const req = entry.req;
+      const node = req.kind === "start" ? req.node : req.role === "from" ? req.ce.u : req.ce.v;
+      const shape = node.shape ?? "box";
+      if (shape !== "diamond" && shape !== "hexagon") continue;
+      const pt = portCoord.get(portKey(req));
+      if (!pt) continue;
+      if (shape === "diamond") {
+        if (req.side === "left" || req.side === "right") {
+          const ratio = Math.min(0.85, Math.abs(pt.y - node.cy) / Math.max(1, node.h / 2));
+          const inset = round4((node.w / 2) * ratio);
+          pt.x = req.side === "left" ? node.x + inset : node.x + node.w - inset;
+        } else {
+          const ratio = Math.min(0.85, Math.abs(pt.x - node.cx) / Math.max(1, node.w / 2));
+          const inset = round4((node.h / 2) * ratio);
+          pt.y = req.side === "top" ? node.y + inset : node.y + node.h - inset;
+        }
+      } else if (shape === "hexagon" && (req.side === "left" || req.side === "right")) {
+        const cut = 14;
+        const ratio = Math.min(1, Math.abs(pt.y - node.cy) / Math.max(1, node.h / 2));
+        const inset = round4(cut * ratio);
+        pt.x = req.side === "left" ? node.x + inset : node.x + node.w - inset;
       }
     }
   }
@@ -2422,10 +2731,17 @@ function buildSectionSvg(
   );
   out.push(`<rect width="${svgW}" height="${contentBottom}" fill="url(#${mPrefix}grid)"/>`);
 
-  // Zone frames
+  // Zone frames (outermost containers first, nested C4 sub-boundaries inside)
   for (const z of zoneFrames) {
+    const zDash = z.depth === 0 ? "6,4" : z.depth === 1 ? "4,3" : "2,2";
+    const zSw = z.depth === 0 ? "1.25" : "1.05";
+    const levelChip =
+      maxZoneDepth >= 2
+        ? `<rect x="${z.rect.x + 12}" y="${z.rect.y + 8}" width="22" height="14" rx="4" fill="var(--sc-pill-bg)" stroke="var(--sc-zone-stroke)" stroke-width="0.9"/><text x="${z.rect.x + 23}" y="${z.rect.y + 15}" fill="var(--sc-muted)" font-size="8" font-weight="700" font-family="${FONT_MONO}" text-anchor="middle" dominant-baseline="central">L${z.depth + 1}</text>`
+        : "";
+    const titleX = maxZoneDepth >= 2 ? z.rect.x + 40 : z.rect.x + 14;
     out.push(
-      `<g class="zone-frame"><rect x="${z.rect.x}" y="${z.rect.y}" width="${z.rect.w}" height="${z.rect.h}" rx="10" fill="var(--sc-zone-fill)" stroke="var(--sc-zone-stroke)" stroke-width="1" stroke-dasharray="4,3"/><text x="${z.rect.x + 14}" y="${z.rect.y + 18}" fill="var(--sc-muted)" font-size="9" font-weight="600" font-family="${FONT_MONO}" letter-spacing="0.12em">${escXml(z.title.toUpperCase())}</text></g>`,
+      `<g class="zone-frame" data-depth="${z.depth}"><rect x="${z.rect.x}" y="${z.rect.y}" width="${z.rect.w}" height="${z.rect.h}" rx="12" fill="var(--sc-zone-fill)" stroke="var(--sc-zone-stroke)" stroke-width="${zSw}" stroke-dasharray="${zDash}"/>${levelChip}<text x="${titleX}" y="${z.rect.y + 18}" fill="var(--sc-muted)" font-size="9" font-weight="700" font-family="${FONT_MONO}" letter-spacing="0.10em">${escXml(z.title.toUpperCase())}</text></g>`,
     );
   }
 
@@ -2435,17 +2751,19 @@ function buildSectionSvg(
     const pt = portCoord.get(`start:${n.id}`);
     if (dir === "LR") {
       const sy = pt ? pt.y + shiftY : n.cy;
+      const tx = pt ? pt.x + shiftX : n.x;
       const sx = n.x - 28;
       out.push(
-        `<line x1="${sx + 6}" y1="${sy}" x2="${n.x - 1}" y2="${sy}" stroke="var(--sc-arrow)" stroke-width="1.5" marker-end="url(#${mPrefix}arrow)"/>`,
+        `<line x1="${sx + 6}" y1="${sy}" x2="${tx - 1}" y2="${sy}" stroke="var(--sc-arrow)" stroke-width="1.5" marker-end="url(#${mPrefix}arrow)"/>`,
       );
       out.push(`<circle cx="${sx}" cy="${sy}" r="8.5" fill="var(--sc-start-ring)"/>`);
       out.push(`<circle cx="${sx}" cy="${sy}" r="5" fill="var(--sc-start)"/>`);
     } else {
       const sx = pt ? pt.x + shiftX : n.cx;
+      const ty = pt ? pt.y + shiftY : n.y;
       const sy = n.y - 24;
       out.push(
-        `<line x1="${sx}" y1="${sy + 6}" x2="${sx}" y2="${n.y - 1}" stroke="var(--sc-arrow)" stroke-width="1.5" marker-end="url(#${mPrefix}arrow)"/>`,
+        `<line x1="${sx}" y1="${sy + 6}" x2="${sx}" y2="${ty - 1}" stroke="var(--sc-arrow)" stroke-width="1.5" marker-end="url(#${mPrefix}arrow)"/>`,
       );
       out.push(`<circle cx="${sx}" cy="${sy}" r="8.5" fill="var(--sc-start-ring)"/>`);
       out.push(`<circle cx="${sx}" cy="${sy}" r="5" fill="var(--sc-start)"/>`);
@@ -2555,75 +2873,140 @@ function buildSectionSvg(
     const n = allNodes[ni];
     const tone = n.tone ?? "default";
     const p = resolveNodePalette(n);
-    const dash = n.dotted ? ` stroke-dasharray="3,3"` : n.dashed ? ` stroke-dasharray="6,4"` : "";
+    const shape = n.shape ?? "box";
+    const dash = n.dotted ? ` stroke-dasharray="3,3"` : n.dashed || shape === "external" ? ` stroke-dasharray="5,3.5"` : "";
     const sw = tone === "focal" || tone === "warn" || tone === "link" ? "1.8" : "1.2";
     const rulesAttr = n.rules?.length ? ` data-rules="${escXml(n.rules.join(","))}"` : "";
     const badgesAttr = n.badges?.length ? ` data-badges="${escXml(n.badges.join(","))}"` : "";
     const isHealthyPhase =
       Boolean(n.phaseColor) &&
       (n.tone === undefined || n.tone === "default" || n.tone === "muted");
+    const boxAttrs = `data-x="${n.x}" data-y="${n.y}" data-w="${n.w}" data-h="${n.h}"`;
 
     out.push(
-      `<g class="node ${p.cssClass}" data-id="${escXml(n.id)}"${rulesAttr}${badgesAttr}>`,
+      `<g class="node ${p.cssClass}" data-id="${escXml(n.id)}" data-shape="${escXml(shape)}"${rulesAttr}${badgesAttr}>`,
     );
     if (n.detail || n.label) {
       out.push(`  <title>${escXml(n.detail ? `${n.label} — ${n.detail}` : n.label)}</title>`);
     }
-    out.push(
-      `  <rect class="node-bg" x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="10" fill="${p.fill}" stroke="${p.stroke}" stroke-width="${sw}"${dash} filter="url(#${mPrefix}shadow)"/>`,
-    );
-    // Crisp left accent strip clipped cleanly to node corner radius
-    out.push(
-      `  <rect x="${n.x}" y="${n.y}" width="4.5" height="${n.h}" fill="${p.accent}" clip-path="url(#${mPrefix}clip-${ni})"/>`,
-    );
 
-    if (n.tag) {
+    if (shape === "database") {
+      const ry = 8.5;
+      const topY = n.y + ry;
+      const botY = n.y + n.h - ry;
+      const dBody = `M ${n.x} ${topY} A ${round4(n.w / 2)} ${ry} 0 0 1 ${n.x + n.w} ${topY} L ${n.x + n.w} ${botY} A ${round4(n.w / 2)} ${ry} 0 0 1 ${n.x} ${botY} Z`;
+      out.push(
+        `  <path class="node-bg" ${boxAttrs} d="${dBody}" fill="${p.fill}" stroke="${p.stroke}" stroke-width="${sw}"${dash} filter="url(#${mPrefix}shadow)"/>`,
+        `  <path d="M ${n.x} ${topY} A ${round4(n.w / 2)} ${ry} 0 0 0 ${n.x + n.w} ${topY}" fill="none" stroke="${p.stroke}" stroke-width="${sw}" stroke-opacity="0.72"/>`,
+      );
+    } else if (shape === "queue") {
+      const rx = 8;
+      const leftX = n.x + rx;
+      const rightX = n.x + n.w - rx;
+      const dQueue = `M ${leftX} ${n.y} L ${rightX} ${n.y} A ${rx} ${round4(n.h / 2)} 0 0 1 ${rightX} ${n.y + n.h} L ${leftX} ${n.y + n.h} A ${rx} ${round4(n.h / 2)} 0 0 1 ${leftX} ${n.y} Z`;
+      out.push(
+        `  <path class="node-bg" ${boxAttrs} d="${dQueue}" fill="${p.fill}" stroke="${p.stroke}" stroke-width="${sw}"${dash} filter="url(#${mPrefix}shadow)"/>`,
+        `  <ellipse cx="${rightX}" cy="${n.cy}" rx="${rx}" ry="${round4(n.h / 2)}" fill="${p.pillFill}" stroke="${p.stroke}" stroke-width="${sw}" stroke-opacity="0.82"/>`,
+      );
+    } else if (shape === "diamond") {
+      const pts = `${n.cx},${n.y} ${n.x + n.w},${n.cy} ${n.cx},${n.y + n.h} ${n.x},${n.cy}`;
+      out.push(
+        `  <polygon class="node-bg" ${boxAttrs} points="${pts}" fill="${p.fill}" stroke="${p.stroke}" stroke-width="${sw}" stroke-linejoin="round"${dash} filter="url(#${mPrefix}shadow)"/>`,
+      );
+    } else if (shape === "hexagon") {
+      const cut = 14;
+      const pts = `${n.x + cut},${n.y} ${n.x + n.w - cut},${n.y} ${n.x + n.w},${n.cy} ${n.x + n.w - cut},${n.y + n.h} ${n.x + cut},${n.y + n.h} ${n.x},${n.cy}`;
+      out.push(
+        `  <polygon class="node-bg" ${boxAttrs} points="${pts}" fill="${p.fill}" stroke="${p.stroke}" stroke-width="${sw}" stroke-linejoin="round"${dash} filter="url(#${mPrefix}shadow)"/>`,
+      );
+    } else {
+      const rx = shape === "circle" ? round4(Math.min(34, n.h / 2)) : 10;
+      out.push(
+        `  <rect class="node-bg" x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="${rx}" fill="${p.fill}" stroke="${p.stroke}" stroke-width="${sw}"${dash} filter="url(#${mPrefix}shadow)"/>`,
+      );
+      if (shape === "subroutine") {
+        out.push(
+          `  <line x1="${n.x + 11}" y1="${n.y + 4}" x2="${n.x + 11}" y2="${n.y + n.h - 4}" stroke="${p.stroke}" stroke-width="1.15" stroke-opacity="0.72"/>`,
+          `  <line x1="${n.x + n.w - 11}" y1="${n.y + 4}" x2="${n.x + n.w - 11}" y2="${n.y + n.h - 4}" stroke="${p.stroke}" stroke-width="1.15" stroke-opacity="0.72"/>`,
+        );
+      } else if (shape === "box" || shape === "person") {
+        out.push(
+          `  <rect x="${n.x}" y="${n.y}" width="4.5" height="${n.h}" fill="${p.accent}" clip-path="url(#${mPrefix}clip-${ni})"/>`,
+        );
+      } else if (shape === "external" && !n.end) {
+        out.push(
+          `  <text x="${n.x + n.w - 12}" y="${n.y + 14}" fill="${p.subText}" font-size="10.5" font-weight="700" font-family="${FONT_MONO}" text-anchor="middle" dominant-baseline="central">↗</text>`,
+        );
+      }
+    }
+
+    let tagStartX = n.x + (shape === "hexagon" || shape === "subroutine" || shape === "circle" ? 18 : 11);
+    if (shape === "person") {
+      const px = n.x + 17;
+      const py = n.y + 11;
+      out.push(
+        `  <circle cx="${px}" cy="${py}" r="3.4" fill="none" stroke="${p.stroke}" stroke-width="1.25"/>`,
+        `  <path d="M ${px - 5.5} ${py + 8.5} Q ${px} ${py + 3.5} ${px + 5.5} ${py + 8.5}" fill="none" stroke="${p.stroke}" stroke-width="1.25" stroke-linecap="round"/>`,
+      );
+      tagStartX = n.x + 28;
+    }
+
+    if (n.tag && shape !== "diamond") {
       const tw = ceil4(textWidth(n.tag, 7.5, true, 0.08) + 12);
       out.push(
-        `  <rect x="${n.x + 11}" y="${n.y + 7}" width="${tw}" height="14" rx="4" fill="var(--sc-tag-bg)" stroke="${p.tagStroke}" stroke-width="0.9"/>`,
+        `  <rect x="${tagStartX}" y="${n.y + 7}" width="${tw}" height="14" rx="4" fill="var(--sc-tag-bg)" stroke="${p.tagStroke}" stroke-width="0.9"/>`,
       );
       out.push(
-        `  <text x="${n.x + 11 + round4(tw / 2)}" y="${n.y + 14}" fill="${p.text}" font-size="7.5" font-weight="600" font-family="${FONT_MONO}" text-anchor="middle" dominant-baseline="central" letter-spacing="0.08em">${escXml(n.tag)}</text>`,
+        `  <text x="${tagStartX + round4(tw / 2)}" y="${n.y + 14}" fill="${p.text}" font-size="7.5" font-weight="600" font-family="${FONT_MONO}" text-anchor="middle" dominant-baseline="central" letter-spacing="0.08em">${escXml(n.tag)}</text>`,
       );
     }
 
     if (n.badges?.length) {
-      let rxCursor = n.x + n.w - 9 - (n.end ? 22 : 0);
+      let rxCursor =
+        n.x +
+        n.w -
+        (shape === "hexagon" || shape === "queue" || shape === "subroutine" ? 18 : shape === "diamond" ? 26 : 9) -
+        (n.end ? 22 : 0);
+      const badgeY = shape === "database" ? n.y + 17 : shape === "diamond" ? n.y + 16 : n.y + 7;
       for (let bi = n.badges.length - 1; bi >= 0; bi--) {
         const badge = n.badges[bi];
         const isRuleBadge = /^R\d+$/i.test(badge);
         const bw = Math.max(22, ceil4(textWidth(badge, 7.5, true, 0.06) + 10));
-        const bx = rxCursor - bw;
+        const bx = shape === "diamond" ? round4(n.cx - bw / 2) : rxCursor - bw;
         const bStroke = isRuleBadge ? "var(--sc-badge-stroke)" : p.tagStroke;
         const bFill = isRuleBadge ? "var(--sc-badge-fill)" : "var(--sc-badge-neutral-fill)";
         const bText = isRuleBadge ? "var(--sc-badge-text)" : p.text;
         out.push(
-          `  <rect x="${bx}" y="${n.y + 7}" width="${bw}" height="14" rx="4" fill="${bFill}" stroke="${bStroke}" stroke-width="0.9"/>`,
+          `  <rect x="${bx}" y="${badgeY}" width="${bw}" height="14" rx="4" fill="${bFill}" stroke="${bStroke}" stroke-width="0.9"/>`,
         );
         out.push(
-          `  <text x="${bx + round4(bw / 2)}" y="${n.y + 14}" fill="${bText}" font-size="7.5" font-family="${FONT_MONO}" font-weight="600" text-anchor="middle" dominant-baseline="central" letter-spacing="0.06em">${escXml(badge)}</text>`,
+          `  <text x="${bx + round4(bw / 2)}" y="${badgeY + 7}" fill="${bText}" font-size="7.5" font-family="${FONT_MONO}" font-weight="600" text-anchor="middle" dominant-baseline="central" letter-spacing="0.06em">${escXml(badge)}</text>`,
         );
         rxCursor = bx - 4;
       }
     }
 
     if (n.end) {
+      const ex = n.x + n.w - (shape === "queue" || shape === "circle" ? 18 : 15);
+      const ey = shape === "database" ? n.y + 22 : n.y + 14;
       out.push(
-        `  <circle cx="${n.x + n.w - 15}" cy="${n.y + 14}" r="6.5" fill="none" stroke="${p.stroke}" stroke-width="1.2"/>`,
+        `  <circle cx="${ex}" cy="${ey}" r="6.5" fill="none" stroke="${p.stroke}" stroke-width="1.2"/>`,
       );
-      out.push(`  <circle cx="${n.x + n.w - 15}" cy="${n.y + 14}" r="3.5" fill="${p.stroke}"/>`);
+      out.push(`  <circle cx="${ex}" cy="${ey}" r="3.5" fill="${p.stroke}"/>`);
     }
 
-    const bodyTop = n.y + (n.tag || n.badges?.length ? 28 : 10);
+    const topPad = shape === "database" ? 18 : shape === "person" ? 26 : n.tag || n.badges?.length ? 28 : 10;
+    const bodyTop = n.y + topPad;
     const totalTextH =
       n.titleLines.length * 17 +
       (n.subLines.length ? n.subLines.length * 14 + (isHealthyPhase ? 8 : 3) : 0);
-    const availH = n.y + n.h - bodyTop - 6;
+    const availH = n.y + n.h - bodyTop - (shape === "database" ? 12 : 6);
     let ty = bodyTop + Math.max(11, Math.round((availH - totalTextH) / 2) + 12);
+    const textCenterX = shape === "queue" ? n.cx - 4 : shape === "box" || shape === "person" ? n.cx + 2 : n.cx;
 
     for (const line of n.titleLines) {
       out.push(
-        `  <text x="${n.cx + 2}" y="${ty}" fill="var(--sc-ink)" font-size="13" font-weight="600" font-family="${FONT_SANS}" text-anchor="middle">${escXml(line)}</text>`,
+        `  <text x="${textCenterX}" y="${ty}" fill="var(--sc-ink)" font-size="13" font-weight="600" font-family="${FONT_SANS}" text-anchor="middle">${escXml(line)}</text>`,
       );
       ty += 17;
     }
@@ -2631,19 +3014,19 @@ function buildSectionSvg(
       if (isHealthyPhase && n.subLines.length === 1) {
         const sline = n.subLines[0];
         const pw = Math.max(44, ceil4(textWidth(sline, 9.5, false, 0.02) + 18));
-        const px = round4(n.cx + 2 - pw / 2);
+        const px = round4(textCenterX - pw / 2);
         const py = ty - 9;
         out.push(
           `  <rect class="phase-pill" x="${px}" y="${py}" width="${pw}" height="17" rx="8.5" fill="${p.pillFill}"/>`,
         );
         out.push(
-          `  <text x="${n.cx + 2}" y="${py + 8.5}" fill="${p.subText}" font-size="9.5" font-weight="600" font-family="${FONT_SANS}" text-anchor="middle" dominant-baseline="central">${escXml(sline)}</text>`,
+          `  <text x="${textCenterX}" y="${py + 8.5}" fill="${p.subText}" font-size="9.5" font-weight="600" font-family="${FONT_SANS}" text-anchor="middle" dominant-baseline="central">${escXml(sline)}</text>`,
         );
       } else {
         ty += 2;
         for (const sline of n.subLines) {
           out.push(
-            `  <text x="${n.cx + 2}" y="${ty}" fill="${p.subText}" font-size="10" font-weight="500" font-family="${FONT_SANS}" text-anchor="middle">${escXml(sline)}</text>`,
+            `  <text x="${textCenterX}" y="${ty}" fill="${p.subText}" font-size="10" font-weight="500" font-family="${FONT_SANS}" text-anchor="middle">${escXml(sline)}</text>`,
           );
           ty += 14;
         }

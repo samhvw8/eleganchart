@@ -1,0 +1,97 @@
+%% title: Enterprise ERP Supply Chain & General Ledger Schema
+%% phase: ORG=tan:Org, DEPARTMENT=tan:Org, EMPLOYEE=tan:Org, PROJECT=blue:Planning, VENDOR=purple:Procurement, PURCHASE_ORDER=purple:Procurement, PO_LINE=purple:Procurement, WAREHOUSE=teal:Logistics, INVENTORY_LOT=teal:Logistics, SHIPMENT=teal:Logistics, GL_ACCOUNT=orange:Accounting, JOURNAL_ENTRY=orange:Accounting
+erDiagram
+  ORG {
+    uuid id PK
+    string legal_code UK
+    string currency
+  }
+  DEPARTMENT {
+    uuid id PK
+    uuid org_id FK
+    uuid parent_dept_id FK
+    string cost_center UK
+  }
+  EMPLOYEE {
+    uuid id PK
+    uuid org_id FK
+    uuid department_id FK
+    uuid manager_id FK
+    string badge_no UK
+  }
+  PROJECT {
+    uuid id PK
+    uuid department_id FK
+    uuid lead_id FK
+    string code UK
+  }
+  VENDOR {
+    uuid id PK
+    uuid org_id FK
+    string tax_id UK
+    string status
+  }
+  PURCHASE_ORDER {
+    uuid id PK
+    uuid vendor_id FK
+    uuid project_id FK
+    uuid buyer_id FK
+    int total_cents
+  }
+  PO_LINE {
+    uuid id PK
+    uuid po_id FK
+    string sku
+    int qty_ordered
+  }
+  WAREHOUSE {
+    uuid id PK
+    uuid org_id FK
+    string region_code UK
+  }
+  INVENTORY_LOT {
+    uuid id PK
+    uuid warehouse_id FK
+    uuid po_line_id FK
+    int qty_on_hand
+  }
+  SHIPMENT {
+    uuid id PK
+    uuid warehouse_id FK
+    uuid po_id FK
+    string tracking_no UK
+  }
+  GL_ACCOUNT {
+    uuid id PK
+    uuid org_id FK
+    string account_code UK
+    string normal_side
+  }
+  JOURNAL_ENTRY {
+    uuid id PK
+    uuid gl_account_id FK
+    uuid po_id FK
+    uuid shipment_id FK
+    int amount_cents
+  }
+  ORG ||--o{ DEPARTMENT : "structures"
+  DEPARTMENT ||--o{ DEPARTMENT : "sub-dept"
+  ORG ||--o{ EMPLOYEE : "employs"
+  DEPARTMENT ||--o{ EMPLOYEE : "assigns"
+  EMPLOYEE ||--o{ EMPLOYEE : "reports to"
+  DEPARTMENT ||--o{ PROJECT : "funds"
+  EMPLOYEE ||--o{ PROJECT : "leads"
+  ORG ||--o{ VENDOR : "approves"
+  VENDOR ||--o{ PURCHASE_ORDER : "fulfills"
+  PROJECT ||--o{ PURCHASE_ORDER : "budgets"
+  EMPLOYEE ||--o{ PURCHASE_ORDER : "places PO"
+  PURCHASE_ORDER ||--|{ PO_LINE : "itemizes"
+  ORG ||--o{ WAREHOUSE : "operates"
+  WAREHOUSE ||--o{ INVENTORY_LOT : "stores"
+  PO_LINE ||--o{ INVENTORY_LOT : "receives lot"
+  WAREHOUSE ||--o{ SHIPMENT : "dispatches"
+  PURCHASE_ORDER ||--o{ SHIPMENT : "tracked by"
+  ORG ||--o{ GL_ACCOUNT : "charts"
+  GL_ACCOUNT ||--o{ JOURNAL_ENTRY : "posts"
+  PURCHASE_ORDER ||--o{ JOURNAL_ENTRY : "accrues"
+  SHIPMENT ||--o{ JOURNAL_ENTRY : "recognizes"

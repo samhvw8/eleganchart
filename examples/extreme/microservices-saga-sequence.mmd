@@ -1,0 +1,49 @@
+%% title: 8-Service Checkout & Fulfillment Orchestration (3-Level Nested Blocks)
+%% phase: cust=tan:Client, web=tan:Client, gw=yellow:Edge, order=blue:Orchestrator, inv=purple:Inventory, pay=orange:Payments, kafka=teal:Event Bus, ledger=teal:Accounting
+sequenceDiagram
+  actor cust as Customer
+  participant web as Storefront Web
+  participant gw as API Gateway
+  participant order as Order Svc
+  participant inv as Inventory Svc
+  participant pay as Payment Svc
+  participant kafka as Kafka Bus
+  participant ledger as Ledger Core
+  cust->>web: Click Pay Now
+  web->>gw: POST /v3/checkout/confirm
+  gw->>gw: Validate mTLS + JWT scope
+  gw->>order: StartCheckoutSaga
+  Note right of order: Saga timeout budget 12s
+  critical Distributed Saga Execution
+    par Reserve stock and pre-auth risk
+      order->>inv: ReserveSKU (qty=3, ttl=60s)
+      inv-->>order: Reservation lease #8841
+    and Score payment risk
+      order->>pay: PreAuthCard (tokenized)
+      pay->>pay: Evaluate 3DS & velocity rules
+      pay-->>order: PreAuthApproved (auth_id)
+    end
+    alt Reservation and pre-auth succeeded
+      order->>pay: CaptureFunds (idempotency_key)
+      loop Retry capture on transient 503
+        pay-->>order: Pending settlement ack
+        order->>pay: Poll capture receipt
+      end
+      pay-->>order: Captured $249.00
+      opt Post immutable journal & event
+        pay->>ledger: PostDoubleEntryJournal
+        ledger->>ledger: Verify debit == credit
+        ledger-->>pay: Journal ID #99102
+        order->>kafka: Publish OrderConfirmed v2
+      end
+    else Any downstream leg failed
+      order->>inv: ReleaseReservation #8841
+      inv-->>order: Stock unlocked
+      order->>pay: VoidPreAuth (auth_id)
+      pay-->>order: Void confirmed
+    end
+  end
+  Note left of ledger: T+1 reconciliation picks up Journal #99102
+  order-->>gw: 201 OrderConfirmed
+  gw-->>web: Return receipt payload
+  web-->>cust: Render confirmation page

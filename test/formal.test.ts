@@ -146,3 +146,24 @@ test("CLI lean subcommand elaborates multi-lemma ComplexProof.lean with branchin
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("CLI tla subcommand checks DistributedLock.tla multi-client fencing lease live with exit 0", () => {
+  const spec = path.join(ROOT, "examples/formal/DistributedLock.tla");
+  const cfg = path.join(ROOT, "examples/formal/DistributedLock.cfg");
+  const view = path.join(ROOT, "examples/formal/lock-view.mjs");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "eleganchart-lock-"));
+  const outDir = path.join(tmp, "out");
+  try {
+    const res = spawnSync(
+      CLI,
+      ["tla", spec, "--config", cfg, "--view", view, "--theme", "light", "--profile", "editorial-warm", "--out", outDir],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    assert.ok(res.stdout.includes("MutualExclusion"));
+    assert.ok(fs.existsSync(path.join(outDir, "chart.svg")));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
