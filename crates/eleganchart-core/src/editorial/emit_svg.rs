@@ -515,8 +515,15 @@ pub fn finalize_and_emit_section_svg(params: EmitParams<'_>) -> BuiltSvg {
             let anchor = sorted_segs[0].seg;
             let ax = round4((anchor.x1 + anchor.x2) / 2.0);
             let ay = round4((anchor.y1 + anchor.y2) / 2.0);
-            'fallback_outer: for &dy in &[0.0, -14.0, 14.0, -26.0, 26.0, -38.0, 38.0, -52.0, 52.0] {
-                for &dx in &[0.0, -24.0, 24.0, -48.0, 48.0] {
+            let dy_cands = [
+                0.0, -14.0, 14.0, -26.0, 26.0, -38.0, 38.0, -52.0, 52.0, -68.0, 68.0, -88.0, 88.0,
+                -112.0, 112.0, -140.0, 140.0,
+            ];
+            let dx_cands = [
+                0.0, -24.0, 24.0, -48.0, 48.0, -76.0, 76.0, -108.0, 108.0, -140.0, 140.0,
+            ];
+            'fallback_outer: for &dy in &dy_cands {
+                for &dx in &dx_cands {
                     let cand = Rect {
                         x: round4(ax + dx - mw / 2.0),
                         y: round4(ay + dy - mh / 2.0),
@@ -531,6 +538,31 @@ pub fn finalize_and_emit_section_svg(params: EmitParams<'_>) -> BuiltSvg {
                     {
                         chosen = Some(cand);
                         break 'fallback_outer;
+                    }
+                }
+            }
+            if chosen.is_none() {
+                let dy_wide = [
+                    0.0, -18.0, 18.0, -36.0, 36.0, -56.0, 56.0, -80.0, 80.0, -110.0, 110.0,
+                    -145.0, 145.0, -180.0, 180.0,
+                ];
+                let dx_wide = [
+                    0.0, -28.0, 28.0, -56.0, 56.0, -90.0, 90.0, -135.0, 135.0, -180.0, 180.0,
+                ];
+                'fallback_relaxed: for &dy in &dy_wide {
+                    for &dx in &dx_wide {
+                        let cand = Rect {
+                            x: round4(ax + dx - mw / 2.0),
+                            y: round4(ay + dy - mh / 2.0),
+                            w: mw,
+                            h: mh,
+                        };
+                        if !all_node_rects.iter().any(|&nr| rects_overlap(cand, nr, 1.5))
+                            && !placed_masks.iter().any(|&pm| rects_overlap(cand, pm, 1.5))
+                        {
+                            chosen = Some(cand);
+                            break 'fallback_relaxed;
+                        }
                     }
                 }
             }

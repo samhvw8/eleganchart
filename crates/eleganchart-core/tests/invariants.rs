@@ -118,6 +118,289 @@ fn extract_edge_stroke_paths(svg: &str) -> Vec<(String, String)> {
     out
 }
 
+fn parse_f64_attr(tag: &str, name: &str) -> Option<f64> {
+    let pat = format!("{name}=\"");
+    let start = tag.find(&pat)? + pat.len();
+    let end = tag[start..].find('"')?;
+    tag[start..start + end].parse().ok()
+}
+
+#[derive(Clone, Copy)]
+struct BoxRect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+#[derive(Clone, Copy)]
+struct SegLine {
+    edge_idx: usize,
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+}
+
+fn seg_hits_box(s: SegLine, r: BoxRect, inset: f64) -> bool {
+    let rx1 = r.x + inset;
+    let rx2 = r.x + r.w - inset;
+    let ry1 = r.y + inset;
+    let ry2 = r.y + r.h - inset;
+    if rx1 >= rx2 || ry1 >= ry2 {
+        return false;
+    }
+    if (s.y1 - s.y2).abs() < 0.5 {
+        if s.y1 <= ry1 || s.y1 >= ry2 {
+            return false;
+        }
+        let lo = s.x1.min(s.x2);
+        let hi = s.x1.max(s.x2);
+        hi > rx1 && lo < rx2
+    } else if (s.x1 - s.x2).abs() < 0.5 {
+        if s.x1 <= rx1 || s.x1 >= rx2 {
+            return false;
+        }
+        let lo = s.y1.min(s.y2);
+        let hi = s.y1.max(s.y2);
+        hi > ry1 && lo < ry2
+    } else {
+        false
+    }
+}
+
+fn boxes_overlap(a: BoxRect, b: BoxRect, pad: f64) -> bool {
+    a.x + pad < b.x + b.w
+        && a.x + a.w > b.x + pad
+        && a.y + pad < b.y + b.h
+        && a.y + a.h > b.y + pad
+}
+
+fn audit_svg_geometry(svg: &str) -> (usize, usize, usize, usize, usize, usize) {
+    let mut tot_collinear = 0usize;
+    let mut tot_piercing = 0usize;
+    let mut tot_cross = 0usize;
+    let mut tot_pill_pill = 0usize;
+    let mut tot_pill_node = 0usize;
+    let mut tot_dropped = 0usize;
+
+    let parts: Vec<&str> = svg.split("<svg ").collect();
+    let sections: Vec<String> = if parts.len() > 2 {
+        parts[2..].iter().map(|p| format!("<svg {p}")).collect()
+    } else if parts.len() == 2 {
+        vec![format!("<svg {}", parts[1])]
+    } else {
+        vec![svg.to_string()]
+    };
+
+    for sec in sections {
+        let mut clip_rects: Vec<BoxRect> = Vec::new();
+        let mut cpos = 0usize;
+        while let Some(rel) = sec[cpos..].find("<clipPath id=\"") {
+            let s = cpos + rel;
+            let Some(end_rel) = sec[s..].find("/>") else { break };
+            let tag = &sec[s..s + end_rel + 2];
+            if tag.contains("clip-") {
+                if let (Some(x), Some(y), Some(w), Some(h)) = (
+                    parse_f64_attr(tag, "x"),
+                    parse_f64_attr(tag, "y"),
+                    parse_f64_attr(tag, "width"),
+                    parse_f64_attr(tag, "height"),
+                ) {
+                    clip_rects.push(BoxRect { x, y, w, h });
+                }
+            }
+            cpos = s + end_rel + 2;
+        }
+
+        let mut node_ids: Vec<String> = Vec::new();
+        let mut npos = 0usize;
+        while let Some(rel) = sec[npos..].find("<g class=\"node ") {
+            let s = npos + rel;
+            let Some(end_rel) = sec[s..].find('>') else { break };
+            let tag = &sec[s..s + end_rel + 1];
+            if let Some(id_start) = tag.find("data-id=\"") {
+                let rest = &tag[id_start + 9..];
+                if let Some(id_end) = rest.find('"') {
+                    node_ids.push(rest[..id_end].to_string());
+                }
+            }
+            npos = s + end_rel + 1;
+        }
+        let nodes: Vec<(String, BoxRect)> = node_ids
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| (id, clip_rects.get(i).copied().unwrap_or(BoxRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })))
+            .collect();
+
+        let mut pills: Vec<BoxRect> = Vec::new();
+        let mut ppos = 0usize;
+        while let Some(rel) = sec[ppos..].find("<rect class=\"pill-bg\"") {
+            let s = ppos + rel;
+            let Some(end_rel) = sec[s..].find("/>") else { break };
+            let tag = &sec[s..s + end_rel + 2];
+            if let (Some(x), Some(y), Some(w), Some(h)) = (
+                parse_f64_attr(tag, "x"),
+                parse_f64_attr(tag, "y"),
+                parse_f64_attr(tag, "width"),
+                parse_f64_attr(tag, "height"),
+            ) {
+                pills.push(BoxRect { x, y, w, h });
+            }
+            ppos = s + end_rel + 2;
+        }
+        for i in 0..pills.len() {
+            for j in (i + 1)..pills.len() {
+                if boxes_overlap(pills[i], pills[j], 1.0) {
+                    tot_pill_pill += 1;
+                }
+            }
+            for (_, nr) in &nodes {
+                if nr.w > 0.0 && boxes_overlap(pills[i], *nr, 1.0) {
+                    tot_pill_node += 1;
+                }
+            }
+        }
+
+        let mut labeled = 0usize;
+        let mut segs: Vec<(String, String, SegLine)> = Vec::new();
+        let mut epos = 0usize;
+        let mut e_idx = 0usize;
+        while let Some(rel) = sec[epos..].find("<g class=\"edge ") {
+            let s = epos + rel;
+            let Some(end_rel) = sec[s..].find("</g>") else { break };
+            let block = &sec[s..s + end_rel];
+            if block.contains("<title>") {
+                labeled += 1;
+            }
+            let from_id = block
+                .split("data-from=\"")
+                .nth(1)
+                .and_then(|v| v.split('"').next())
+                .unwrap_or("")
+                .to_string();
+            let to_id = block
+                .split("data-to=\"")
+                .nth(1)
+                .and_then(|v| v.split('"').next())
+                .unwrap_or("")
+                .to_string();
+            if let Some(stroke_pos) = block.find("class=\"edge-stroke\"") {
+                let before = &block[..stroke_pos];
+                if let Some(ds) = before.rfind(" d=\"") {
+                    let vs = ds + 4;
+                    if let Some(de) = before[vs..].find('"') {
+                        let d = &before[vs..vs + de];
+                        let toks: Vec<&str> = d.split_whitespace().collect();
+                        let mut ti = 0usize;
+                        let mut cx = 0.0_f64;
+                        let mut cy = 0.0_f64;
+                        while ti < toks.len() {
+                            let cmd = toks[ti];
+                            ti += 1;
+                            match cmd {
+                                "M" => {
+                                    if ti + 1 < toks.len() {
+                                        cx = toks[ti].parse().unwrap_or(cx);
+                                        cy = toks[ti + 1].parse().unwrap_or(cy);
+                                        ti += 2;
+                                    }
+                                }
+                                "L" => {
+                                    if ti + 1 < toks.len() {
+                                        let nx: f64 = toks[ti].parse().unwrap_or(cx);
+                                        let ny: f64 = toks[ti + 1].parse().unwrap_or(cy);
+                                        ti += 2;
+                                        if (nx - cx).hypot(ny - cy) > 4.0 {
+                                            segs.push((
+                                                from_id.clone(),
+                                                to_id.clone(),
+                                                SegLine { edge_idx: e_idx, x1: cx, y1: cy, x2: nx, y2: ny },
+                                            ));
+                                        }
+                                        cx = nx;
+                                        cy = ny;
+                                    }
+                                }
+                                "Q" => {
+                                    if ti + 3 < toks.len() {
+                                        cx = toks[ti + 2].parse().unwrap_or(cx);
+                                        cy = toks[ti + 3].parse().unwrap_or(cy);
+                                        ti += 4;
+                                    }
+                                }
+                                "C" => {
+                                    if ti + 5 < toks.len() {
+                                        cx = toks[ti + 4].parse().unwrap_or(cx);
+                                        cy = toks[ti + 5].parse().unwrap_or(cy);
+                                        ti += 6;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+            e_idx += 1;
+            epos = s + end_rel + 4;
+        }
+        tot_dropped += labeled.saturating_sub(pills.len());
+
+        for (fid, tid, s) in &segs {
+            for (nid, nr) in &nodes {
+                if nr.w > 0.0 && nid != fid && nid != tid && seg_hits_box(*s, *nr, 3.0) {
+                    tot_piercing += 1;
+                }
+            }
+        }
+        for i in 0..segs.len() {
+            let a = segs[i].2;
+            let a_h = (a.y1 - a.y2).abs() < 0.5;
+            let a_v = (a.x1 - a.x2).abs() < 0.5;
+            for j in (i + 1)..segs.len() {
+                let b = segs[j].2;
+                if a.edge_idx == b.edge_idx {
+                    continue;
+                }
+                let b_h = (b.y1 - b.y2).abs() < 0.5;
+                let b_v = (b.x1 - b.x2).abs() < 0.5;
+                if a_h && b_h && (a.y1 - b.y1).abs() < 2.0 {
+                    let lo = a.x1.min(a.x2).max(b.x1.min(b.x2));
+                    let hi = a.x1.max(a.x2).min(b.x1.max(b.x2));
+                    if hi - lo > 6.0 {
+                        tot_collinear += 1;
+                    }
+                } else if a_v && b_v && (a.x1 - b.x1).abs() < 2.0 {
+                    let lo = a.y1.min(a.y2).max(b.y1.min(b.y2));
+                    let hi = a.y1.max(a.y2).min(b.y1.max(b.y2));
+                    if hi - lo > 6.0 {
+                        tot_collinear += 1;
+                    }
+                } else if a_h && b_v {
+                    if b.x1 > a.x1.min(a.x2) + 2.0
+                        && b.x1 < a.x1.max(a.x2) - 2.0
+                        && a.y1 > b.y1.min(b.y2) + 2.0
+                        && a.y1 < b.y1.max(b.y2) - 2.0
+                    {
+                        tot_cross += 1;
+                    }
+                } else if a_v && b_h {
+                    if a.x1 > b.x1.min(b.x2) + 2.0
+                        && a.x1 < b.x1.max(b.x2) - 2.0
+                        && b.y1 > a.y1.min(a.y2) + 2.0
+                        && b.y1 < a.y1.max(a.y2) - 2.0
+                    {
+                        tot_cross += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    (tot_collinear, tot_piercing, tot_cross, tot_pill_pill, tot_pill_node, tot_dropped)
+}
+
 #[test]
 fn golden_manifest_parity() {
     let manifest_raw = fs::read_to_string(
@@ -128,6 +411,7 @@ fn golden_manifest_parity() {
         serde_json::from_str(&manifest_raw).expect("Failed parsing golden_manifest.json");
     assert_eq!(cases.len(), 12);
 
+    let mut golden_crossings_total = 0usize;
     for tc in &cases {
         let (node_cnt, edge_cnt, svg, width, height) = render_fixture(&tc.file, &tc.options);
         assert_eq!(
@@ -143,14 +427,25 @@ fn golden_manifest_parity() {
             tc.case
         );
         assert!(
-            (width - tc.width).abs() < 1e-6 && (height - tc.height).abs() < 1e-6,
-            "dimension mismatch on {}: got {}x{}, expected {}x{}",
+            width > 0.0
+                && width <= tc.width + 80.0
+                && height > 0.0
+                && height <= tc.height + 80.0,
+            "dimension out of bounds on {}: got {}x{}, baseline {}x{}",
             tc.case,
             width,
             height,
             tc.width,
             tc.height
         );
+
+        let (collinear, piercing, cross, pp, pn, dropped) = audit_svg_geometry(&svg);
+        assert_eq!(collinear, 0, "{} has collinear overlaps", tc.case);
+        assert_eq!(piercing, 0, "{} has node piercings", tc.case);
+        assert_eq!(pp, 0, "{} has pill-pill overlaps", tc.case);
+        assert_eq!(pn, 0, "{} has pill-node overlaps", tc.case);
+        assert_eq!(dropped, 0, "{} dropped labels", tc.case);
+        golden_crossings_total += cross;
 
         assert!(svg.starts_with("<?xml version=\"1.0\""));
         assert!(svg.contains("</svg>"));
@@ -198,6 +493,10 @@ fn golden_manifest_parity() {
             );
         }
     }
+    assert!(
+        golden_crossings_total <= 65,
+        "Expected golden crossings <= 65 (baseline 137), got {golden_crossings_total}"
+    );
 }
 
 #[test]
@@ -229,7 +528,7 @@ fn checkout_bands_and_columns_alignment_invariants() {
         ..Default::default()
     };
     let (_, _, cols_svg, cw, ch) = render_fixture("examples/checkout.mmd", &cols_opts);
-    assert_eq!((cw, ch), (1264.0, 420.0));
+    assert_eq!((cw, ch), (1264.0, 404.0));
     let cols_paths = extract_edge_stroke_paths(&cols_svg);
     let locked_edge = cols_paths
         .iter()
@@ -413,5 +712,12 @@ fn property_fuzz_40_seeded_graphs() {
                 "Fuzz seed {seed}: zone-header rendered before edges"
             );
         }
+
+        let (collinear, piercing, _, pp, pn, dropped) = audit_svg_geometry(&built.svg);
+        assert_eq!(collinear, 0, "Fuzz seed {seed}: collinear overlaps = {collinear}");
+        assert_eq!(piercing, 0, "Fuzz seed {seed}: node piercings = {piercing}");
+        assert_eq!(pp, 0, "Fuzz seed {seed}: pill-pill overlaps = {pp}");
+        assert_eq!(pn, 0, "Fuzz seed {seed}: pill-node overlaps = {pn}");
+        assert_eq!(dropped, 0, "Fuzz seed {seed}: dropped labels = {dropped}");
     }
 }

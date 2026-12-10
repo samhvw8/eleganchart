@@ -1,4 +1,5 @@
 pub mod banded_layout;
+pub mod deconflict;
 pub mod emit_svg;
 pub mod flow_layout;
 pub mod geometry;

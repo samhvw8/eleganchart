@@ -2,10 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::profiles::{EdgeStyle, LayoutDensity, LayoutMode, ThemeMode, ThemeProfile};
 
+use super::deconflict::deconflict_routes;
 use super::emit_svg::{finalize_and_emit_section_svg, BuiltSvg, BusAxis, EmitParams};
 use super::geometry::{
-    assign_ranks, ceil4, compute_zone_order, format_edge_parts, merge_parallel_edges, node_size,
-    order_ranks, round4, seg_intersects_rect, segments_of, text_width, zone_parts_of,
+    assign_ranks, ceil4, compute_zone_order_with_edges, format_edge_parts, merge_parallel_edges,
+    node_size, order_ranks, partition_two_page_intervals, round4, seg_intersects_rect, segments_of,
+    text_width, zone_parts_of,
 };
 use super::types::{
     ClassEdge, Direction, EdgeKind, EdgeRoute, EditorialNode, EditorialSection, EditorialTone,
@@ -35,6 +37,7 @@ struct StageDims {
     content_w: f64,
     content_h: f64,
     skip_pad: f64,
+    top_skip_pad: f64,
     left_skip_pad: f64,
     right_skip_pad: f64,
 }
@@ -160,7 +163,7 @@ pub fn build_banded_section_svg(
         };
     }
 
-    let (zone_order, _) = compute_zone_order(&section.nodes);
+    let (zone_order, _) = compute_zone_order_with_edges(&section.nodes, &merged_edges);
     let ranks = assign_ranks(&section.nodes, &merged_edges, Direction::LR);
     let max_rank = ranks.values().copied().max().unwrap_or(0);
 
@@ -310,7 +313,7 @@ pub fn build_banded_section_svg(
         .collect();
 
     // Build dynamic 2D internal rank grid for every stage (mixes LR & TD based on content)
-    let stage_grids: Vec<StageGrid> = stages
+    let mut stage_grids: Vec<StageGrid> = stages
         .iter()
         .map(|st| {
             let mut rank_buckets: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -413,6 +416,403 @@ pub fn build_banded_section_svg(
             }
         })
         .collect();
+
+    // Rung 4 (part 1): Exact Serpentine Stage Orientation DP before 2D slice sweeps.
+    // For multi-slice stages oriented perpendicular to inter-stage flow (LR inside bands, TD inside columns),
+    // choose per-stage slice reversal to minimize inter-stage corridor crossings (unchanged on 0 crossings).
+    {
+        let mut adj_edges: Vec<(usize, usize)> = Vec::new();
+        for edge in &merged_edges {
+            if let (Some(&ui), Some(&vi)) =
+                (node_idx_by_id.get(&edge.from), node_idx_by_id.get(&edge.to))
+            {
+                if ui != vi && stage_of[ui].abs_diff(stage_of[vi]) == 1 {
+                    adj_edges.push((ui, vi));
+                }
+            }
+        }
+        let flip_candidates: Vec<usize> = stage_grids
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(_, g)| {
+                g.slices.len() >= 2
+                    && ((is_bands && g.internal_dir == Direction::LR)
+                        || (!is_bands && g.internal_dir == Direction::TD))
+            })
+            .map(|(si, _)| si)
+            .collect();
+
+        if !adj_edges.is_empty() && !flip_candidates.is_empty() && flip_candidates.len() <= 8 {
+            let eval_flips = |mask: usize| -> (usize, usize) {
+                let mut pos_x: Vec<f64> = vec![0.0; nodes.len()];
+                let mut pos_y: Vec<f64> = vec![0.0; nodes.len()];
+                for (si, grid) in stage_grids.iter().enumerate() {
+                    let rev = flip_candidates
+                        .iter()
+                        .position(|&fs| fs == si)
+                        .map(|bit| (mask & (1 << bit)) != 0)
+                        .unwrap_or(false);
+                    let num_sl = grid.slices.len().max(1);
+                    for (raw_sl, slice) in grid.slices.iter().enumerate() {
+                        let sl_idx = if rev { num_sl - 1 - raw_sl } else { raw_sl };
+                        let m = slice.len().max(1) as f64;
+                        let u_sl = (sl_idx as f64 + 0.5) / (num_sl as f64);
+                        for (p_idx, &ni) in slice.iter().enumerate() {
+                            let u_p = (p_idx as f64 + 0.5) / m;
+                            if grid.internal_dir == Direction::TD {
+                                pos_x[ni] = u_p;
+                                pos_y[ni] = u_sl;
+                            } else {
+                                pos_x[ni] = u_sl;
+                                pos_y[ni] = u_p;
+                            }
+                        }
+                    }
+                }
+                let mut cross = 0usize;
+                let mut span_sum = 0.0_f64;
+                for ci in 0..stages.len().saturating_sub(1) {
+                    let ce: Vec<(f64, f64)> = adj_edges
+                        .iter()
+                        .filter_map(|&(u, v)| {
+                            let su = stage_of[u];
+                            let sv = stage_of[v];
+                            if su.min(sv) == ci && su.max(sv) == ci + 1 {
+                                let (a, b) = if su == ci { (u, v) } else { (v, u) };
+                                let ca = if is_bands { pos_x[a] } else { pos_y[a] };
+                                let cb = if is_bands { pos_x[b] } else { pos_y[b] };
+                                Some((ca, cb))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    for i in 0..ce.len() {
+                        span_sum += (ce[i].0 - ce[i].1).abs();
+                        for j in (i + 1)..ce.len() {
+                            if (ce[i].0 + 1e-6 < ce[j].0 && ce[i].1 > ce[j].1 + 1e-6)
+                                || (ce[i].0 > ce[j].0 + 1e-6 && ce[i].1 + 1e-6 < ce[j].1)
+                            {
+                                cross += 1;
+                            }
+                        }
+                    }
+                }
+                (cross, (span_sum * 100.0) as usize)
+            };
+
+            let (base_cross, base_span) = eval_flips(0);
+            if base_cross > 0 {
+                let mut best_mask = 0usize;
+                let mut best_val = (base_cross, base_span);
+                for mask in 1..(1usize << flip_candidates.len()) {
+                    let val = eval_flips(mask);
+                    if val.0 < best_val.0 || (val.0 == best_val.0 && val.1 < best_val.1) {
+                        best_val = val;
+                        best_mask = mask;
+                    }
+                }
+                if best_val.0 < base_cross && best_mask != 0 {
+                    for (bit, &si) in flip_candidates.iter().enumerate() {
+                        if (best_mask & (1 << bit)) != 0 {
+                            stage_grids[si].slices.reverse();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Rung 2: 2D stage-local slice & node-order crossing minimization sweeps.
+    // Reorder nodes within each slice along its spatial axis and (for single-rank wrapped stages)
+    // adjacent wrapped slices using weighted neighbor barycenters + exact crossing-reducing swaps.
+    {
+        let mut adj_list: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+        for edge in &merged_edges {
+            if let (Some(&ui), Some(&vi)) =
+                (node_idx_by_id.get(&edge.from), node_idx_by_id.get(&edge.to))
+            {
+                if ui != vi {
+                    adj_list[ui].push(vi);
+                    adj_list[vi].push(ui);
+                }
+            }
+        }
+
+        let compute_norm_coords = |grids: &[StageGrid]| -> Vec<(f64, f64, usize, usize)> {
+            let mut out = vec![(0.0, 0.0, 0, 0); nodes.len()];
+            for (si, grid) in grids.iter().enumerate() {
+                let num_sl = grid.slices.len().max(1) as f64;
+                for (sl_idx, slice) in grid.slices.iter().enumerate() {
+                    let m = slice.len().max(1) as f64;
+                    let u_sl = (sl_idx as f64 + 0.5) / num_sl;
+                    for (p_idx, &ni) in slice.iter().enumerate() {
+                        let u_p = (p_idx as f64 + 0.5) / m;
+                        let (nx, ny) = if is_bands {
+                            if grid.internal_dir == Direction::TD {
+                                (u_p, (si as f64) + u_sl)
+                            } else {
+                                (u_sl, (si as f64) + u_p)
+                            }
+                        } else if grid.internal_dir == Direction::TD {
+                            ((si as f64) + u_p, u_sl)
+                        } else {
+                            ((si as f64) + u_sl, u_p)
+                        };
+                        out[ni] = (nx, ny, sl_idx, p_idx);
+                    }
+                }
+            }
+            out
+        };
+
+        let slice_pair_crossings = |a: usize,
+                                    b: usize,
+                                    si: usize,
+                                    axis_is_x: bool,
+                                    coords: &[(f64, f64, usize, usize)]|
+         -> usize {
+            let (ax, ay, _, _) = coords[a];
+            let (bx, by, _, _) = coords[b];
+            let mut cross = 0usize;
+            for &pa in &adj_list[a] {
+                if pa == b {
+                    continue;
+                }
+                let (pax, pay, psl_a, _) = coords[pa];
+                for &pb in &adj_list[b] {
+                    if pb == a || pb == pa {
+                        continue;
+                    }
+                    let (pbx, pby, psl_b, _) = coords[pb];
+                    if axis_is_x {
+                        let a_up = pay < ay - 1e-6;
+                        let a_dn = pay > ay + 1e-6;
+                        let b_up = pby < by - 1e-6;
+                        let b_dn = pby > by + 1e-6;
+                        if (a_up && b_dn && !is_bands) || (a_dn && b_up && !is_bands) {
+                            // Vertical crossing ignored on horizontal slice
+                        }
+                        if (a_up && b_up) || (a_dn && b_dn) {
+                            if pax > pbx + 1e-6 {
+                                cross += 2;
+                            }
+                        } else if !is_bands && stage_of[pa] != si && stage_of[pb] != si {
+                            // In columns TD stages, edges going left/right along x pass siblings:
+                            // a (on left) reaching right past b AND b (on right) reaching left past a crosses.
+                            if pax > bx + 1e-6 && pbx < ax - 1e-6 {
+                                cross += 2;
+                            }
+                        } else if stage_of[pa] == si && stage_of[pb] == si && psl_a == psl_b {
+                            if pax > pbx + 1e-6 {
+                                cross += 1;
+                            }
+                        }
+                    } else {
+                        let a_lt = pax < ax - 1e-6;
+                        let a_rt = pax > ax + 1e-6;
+                        let b_lt = pbx < bx - 1e-6;
+                        let b_rt = pbx > bx + 1e-6;
+                        if (a_lt && b_lt) || (a_rt && b_rt) {
+                            if pay > pby + 1e-6 {
+                                cross += 2;
+                            }
+                        } else if is_bands && stage_of[pa] != si && stage_of[pb] != si {
+                            if pay > by + 1e-6 && pby < ay - 1e-6 {
+                                cross += 2;
+                            }
+                        } else if stage_of[pa] == si && stage_of[pb] == si && psl_a == psl_b {
+                            if pay > pby + 1e-6 {
+                                cross += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            // Also check single-edge pass-through in columns TD or bands LR
+            if axis_is_x && !is_bands {
+                for &pa in &adj_list[a] {
+                    if stage_of[pa] > si {
+                        cross += 1;
+                    }
+                }
+                for &pb in &adj_list[b] {
+                    if stage_of[pb] < si {
+                        cross += 1;
+                    }
+                }
+            } else if !axis_is_x && is_bands {
+                for &pa in &adj_list[a] {
+                    if stage_of[pa] > si {
+                        cross += 1;
+                    }
+                }
+                for &pb in &adj_list[b] {
+                    if stage_of[pb] < si {
+                        cross += 1;
+                    }
+                }
+            }
+            cross
+        };
+
+        let single_rank_stage: Vec<bool> = stages
+            .iter()
+            .map(|st| {
+                st.first()
+                    .map(|&f| st.iter().all(|&ni| nodes[ni].rank == nodes[f].rank))
+                    .unwrap_or(false)
+            })
+            .collect();
+
+        let stage_cut_cost =
+            |si: usize, grid: &StageGrid, coords: &[(f64, f64, usize, usize)]| -> usize {
+                let axis_is_x = grid.internal_dir == Direction::TD;
+                let mut cost = 0usize;
+                for slice in &grid.slices {
+                    for i in 0..slice.len() {
+                        for j in (i + 1)..slice.len() {
+                            cost += slice_pair_crossings(slice[i], slice[j], si, axis_is_x, coords);
+                        }
+                    }
+                }
+                // Cross-slice distance cost inside the stage + adjacent-stage delta
+                for sl_idx in 0..grid.slices.len() {
+                    for &ni in &grid.slices[sl_idx] {
+                        for &peer in &adj_list[ni] {
+                            let (nx, ny, _, _) = coords[ni];
+                            let (px, py, _, _) = coords[peer];
+                            if is_bands {
+                                cost += (((nx - px).abs() * 4.0) as usize)
+                                    + if stage_of[peer] == si {
+                                        ((ny - py).abs() * 2.0) as usize
+                                    } else {
+                                        0
+                                    };
+                            } else {
+                                cost += (((ny - py).abs() * 4.0) as usize)
+                                    + if stage_of[peer] == si {
+                                        ((nx - px).abs() * 2.0) as usize
+                                    } else {
+                                        0
+                                    };
+                            }
+                        }
+                    }
+                }
+                cost
+            };
+
+        for sweep in 0..8 {
+            let stage_order: Vec<usize> = if sweep % 2 == 0 {
+                (0..stage_grids.len()).collect()
+            } else {
+                (0..stage_grids.len()).rev().collect()
+            };
+            for si in stage_order {
+                let coords = compute_norm_coords(&stage_grids);
+                let grid = &mut stage_grids[si];
+                let axis_is_x = grid.internal_dir == Direction::TD;
+                for sl_idx in 0..grid.slices.len() {
+                    if grid.slices[sl_idx].len() < 2 {
+                        continue;
+                    }
+                    let slice_len = grid.slices[sl_idx].len();
+                    let mut keyed: Vec<(f64, usize, usize)> = grid.slices[sl_idx]
+                        .iter()
+                        .enumerate()
+                        .map(|(orig_i, &ni)| {
+                            let mut w_sum = 0.0_f64;
+                            let mut tot_w = 0.0_f64;
+                            let (self_x, self_y, _, _) = coords[ni];
+                            let self_axis = if axis_is_x { self_x } else { self_y };
+                            for &peer in &adj_list[ni] {
+                                let (px, py, psl, _) = coords[peer];
+                                let peer_axis = if axis_is_x { px } else { py };
+                                let w = if stage_of[peer] != si {
+                                    1.5
+                                } else if psl != sl_idx {
+                                    1.2
+                                } else {
+                                    0.6
+                                };
+                                w_sum += peer_axis * w;
+                                tot_w += w;
+                            }
+                            let bary = if tot_w > 0.0 {
+                                w_sum / tot_w
+                            } else {
+                                self_axis
+                            };
+                            (bary, orig_i, ni)
+                        })
+                        .collect();
+                    keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                    let candidate: Vec<usize> = keyed.into_iter().map(|(_, _, ni)| ni).collect();
+                    let cur_cross: usize = (0..slice_len)
+                        .flat_map(|i| ((i + 1)..slice_len).map(move |j| (i, j)))
+                        .map(|(i, j)| {
+                            slice_pair_crossings(
+                                grid.slices[sl_idx][i],
+                                grid.slices[sl_idx][j],
+                                si,
+                                axis_is_x,
+                                &coords,
+                            )
+                        })
+                        .sum();
+                    let cand_cross: usize = (0..slice_len)
+                        .flat_map(|i| ((i + 1)..slice_len).map(move |j| (i, j)))
+                        .map(|(i, j)| {
+                            slice_pair_crossings(
+                                candidate[i],
+                                candidate[j],
+                                si,
+                                axis_is_x,
+                                &coords,
+                            )
+                        })
+                        .sum();
+                    if cand_cross < cur_cross {
+                        grid.slices[sl_idx] = candidate;
+                    }
+                    // Adjacent-swap polish on strict crossing improvement
+                    for _ in 0..slice_len {
+                        let mut swapped = false;
+                        for i in 0..(slice_len - 1) {
+                            let a = grid.slices[sl_idx][i];
+                            let b = grid.slices[sl_idx][i + 1];
+                            let c_ab = slice_pair_crossings(a, b, si, axis_is_x, &coords);
+                            let c_ba = slice_pair_crossings(b, a, si, axis_is_x, &coords);
+                            if c_ba < c_ab {
+                                grid.slices[sl_idx].swap(i, i + 1);
+                                swapped = true;
+                            }
+                        }
+                        if !swapped {
+                            break;
+                        }
+                    }
+                }
+
+                // For single-rank wrapped stages, allow adjacent equal-rank slices to swap
+                if single_rank_stage[si] && stage_grids[si].slices.len() >= 2 {
+                    let num_sl = stage_grids[si].slices.len();
+                    for sl_idx in 0..(num_sl - 1) {
+                        let before_coords = compute_norm_coords(&stage_grids);
+                        let before_cost = stage_cut_cost(si, &stage_grids[si], &before_coords);
+                        stage_grids[si].slices.swap(sl_idx, sl_idx + 1);
+                        let after_coords = compute_norm_coords(&stage_grids);
+                        let after_cost = stage_cut_cost(si, &stage_grids[si], &after_coords);
+                        if after_cost >= before_cost {
+                            stage_grids[si].slices.swap(sl_idx, sl_idx + 1);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     let mut sub_slice_of: Vec<usize> = vec![0; nodes.len()];
     let mut pos_in_slice_of: Vec<usize> = vec![0; nodes.len()];
@@ -649,26 +1049,83 @@ pub fn build_banded_section_svg(
     }
 
     // Assign clean left/right sides for intra-stage skips in columns so 2D rows don't wrap across siblings
+    // 2-page partitioning of intra-stage skip edges (bands: Bottom vs Top, columns: Right vs Left)
     let mut same_rank_skip_side: BTreeMap<usize, Side> = BTreeMap::new();
+    let mut intra_skip_top_counts: Vec<usize> = vec![0; stages.len()];
+    let mut intra_skip_bot_counts: Vec<usize> = vec![0; stages.len()];
     let mut intra_skip_left_counts: Vec<usize> = vec![0; stages.len()];
     let mut intra_skip_right_counts: Vec<usize> = vec![0; stages.len()];
-    for be in &band_edges {
-        if be.ce.kind != EdgeKind::SameRankNonAdjacent {
-            continue;
+    {
+        let mut skips_by_stage: Vec<Vec<usize>> = vec![Vec::new(); stages.len()];
+        for (bi, be) in band_edges.iter().enumerate() {
+            if be.ce.kind == EdgeKind::SameRankNonAdjacent {
+                skips_by_stage[stage_of[be.u_idx]].push(bi);
+            }
         }
-        let su = stage_of[be.u_idx];
-        if is_bands {
-            same_rank_skip_side.insert(be.ce.idx, Side::Bottom);
-        } else if stage_grids[su].internal_dir == Direction::TD
-            && pos_in_slice_of[be.u_idx] == 0
-            && pos_in_slice_of[be.v_idx] == 0
-            && stage_grids[su].slices.iter().any(|sl| sl.len() > 1)
-        {
-            same_rank_skip_side.insert(be.ce.idx, Side::Left);
-            intra_skip_left_counts[su] += 1;
-        } else {
-            same_rank_skip_side.insert(be.ce.idx, Side::Right);
-            intra_skip_right_counts[su] += 1;
+        for (su, list) in skips_by_stage.into_iter().enumerate() {
+            if list.is_empty() {
+                continue;
+            }
+            let grid = &stage_grids[su];
+            let num_sl = grid.slices.len().max(1) as f64;
+            let coord_of = |ni: usize| -> f64 {
+                let sl = sub_slice_of[ni];
+                let p = pos_in_slice_of[ni];
+                let m = grid.slices[sl].len().max(1) as f64;
+                if is_bands {
+                    if grid.internal_dir == Direction::TD {
+                        (p as f64 + 0.5) / m
+                    } else {
+                        (sl as f64 + 0.5) / num_sl
+                    }
+                } else if grid.internal_dir == Direction::TD {
+                    (sl as f64 + 0.5) / num_sl
+                } else {
+                    (p as f64 + 0.5) / m
+                }
+            };
+            let intervals: Vec<(f64, f64, f64)> = list
+                .iter()
+                .map(|&bi| {
+                    let ui = band_edges[bi].u_idx;
+                    let vi = band_edges[bi].v_idx;
+                    let a = coord_of(ui);
+                    let b = coord_of(vi);
+                    let bias = if is_bands {
+                        // side 0 = Top, side 1 = Bottom (prefer Bottom unless conflicts require Top)
+                        -0.25
+                    } else if grid.internal_dir == Direction::TD
+                        && pos_in_slice_of[ui] == 0
+                        && pos_in_slice_of[vi] == 0
+                        && grid.slices.iter().any(|sl| sl.len() > 1)
+                    {
+                        // side 0 = Left, side 1 = Right
+                        0.25
+                    } else {
+                        -0.25
+                    };
+                    (a.min(b), a.max(b), bias)
+                })
+                .collect();
+            let chosen = partition_two_page_intervals(&intervals);
+            for (k, &bi) in list.iter().enumerate() {
+                let s = if is_bands {
+                    if chosen[k] == 0 {
+                        intra_skip_top_counts[su] += 1;
+                        Side::Top
+                    } else {
+                        intra_skip_bot_counts[su] += 1;
+                        Side::Bottom
+                    }
+                } else if chosen[k] == 0 {
+                    intra_skip_left_counts[su] += 1;
+                    Side::Left
+                } else {
+                    intra_skip_right_counts[su] += 1;
+                    Side::Right
+                };
+                same_rank_skip_side.insert(band_edges[bi].ce.idx, s);
+            }
         }
     }
 
@@ -785,12 +1242,18 @@ pub fn build_banded_section_svg(
             } else {
                 0.0
             };
+            let top_skip_pad = if is_bands && intra_skip_top_counts[si] > 0 {
+                (intra_skip_top_counts[si] as f64) * intra_track_step + 14.0
+            } else {
+                0.0
+            };
+            let bot_skip_pad = if is_bands && intra_skip_bot_counts[si] > 0 {
+                (intra_skip_bot_counts[si] as f64) * intra_track_step + 14.0
+            } else {
+                0.0
+            };
             let skip_pad = if is_bands {
-                if intra_skip_counts[si] > 0 {
-                    (intra_skip_counts[si] as f64) * intra_track_step + 14.0
-                } else {
-                    0.0
-                }
+                top_skip_pad + bot_skip_pad
             } else {
                 left_skip_pad + right_skip_pad
             };
@@ -831,6 +1294,7 @@ pub fn build_banded_section_svg(
                     content_w: content_w.max(title_w - inner_pad_x * 2.0),
                     content_h,
                     skip_pad,
+                    top_skip_pad,
                     left_skip_pad,
                     right_skip_pad,
                 }
@@ -866,6 +1330,7 @@ pub fn build_banded_section_svg(
                     content_w: content_w.max(title_w - inner_pad_x * 2.0),
                     content_h,
                     skip_pad,
+                    top_skip_pad,
                     left_skip_pad,
                     right_skip_pad,
                 }
@@ -893,7 +1358,7 @@ pub fn build_banded_section_svg(
             let grid = &stage_grids[si];
 
             if d.internal_dir == Direction::TD {
-                let mut ry = rect.y + inner_pad_top;
+                let mut ry = rect.y + inner_pad_top + d.top_skip_pad;
                 for (r_idx, row) in grid.slices.iter().enumerate() {
                     let rw = d.slice_sizes[r_idx];
                     let rh = d.slice_cross_sizes[r_idx];
@@ -917,8 +1382,10 @@ pub fn build_banded_section_svg(
                 let raw_w = d.slice_cross_sizes.iter().sum::<f64>() + d.gutters.iter().sum::<f64>();
                 let raw_h = d.content_h - d.skip_pad;
                 let mut cx = rect.x + round4((rect.w - raw_w) / 2.0);
-                let base_y =
-                    rect.y + inner_pad_top + round4((d.content_h - d.skip_pad - raw_h) / 2.0);
+                let base_y = rect.y
+                    + inner_pad_top
+                    + d.top_skip_pad
+                    + round4((d.content_h - d.skip_pad - raw_h) / 2.0);
                 for (c_idx, col) in grid.slices.iter().enumerate() {
                     let cw = d.slice_cross_sizes[c_idx];
                     let ch = d.slice_sizes[c_idx];
@@ -1065,7 +1532,276 @@ pub fn build_banded_section_svg(
     }
 
     let mut edge_ports: BTreeMap<usize, (Side, Side)> = BTreeMap::new();
-    for be in &band_edges {
+    let stage_mid_x = stage_rects[0].x + stage_rects[0].w / 2.0;
+    let stage_mid_y = stage_rects[0].y + stage_rects[0].h / 2.0;
+    let stage_span_x = stage_rects[0].w.max(1.0);
+    let stage_span_y = stage_rects[0].h.max(1.0);
+
+    // Precompute sorted interval-packed intra-stage skip tracks BEFORE port requests
+    let mut intra_skip_track_map: BTreeMap<usize, usize> = BTreeMap::new();
+    {
+        let mut by_stage_side: BTreeMap<(usize, &'static str), Vec<(usize, f64, usize, usize)>> =
+            BTreeMap::new();
+        for be in &band_edges {
+            if be.ce.kind != EdgeKind::SameRankNonAdjacent {
+                continue;
+            }
+            let su = stage_of[be.u_idx];
+            let span = if is_bands {
+                (nodes[be.u_idx].cx - nodes[be.v_idx].cx).abs()
+            } else {
+                (nodes[be.u_idx].cy - nodes[be.v_idx].cy).abs()
+            };
+            let s = same_rank_skip_side
+                .get(&be.ce.idx)
+                .copied()
+                .unwrap_or(if is_bands { Side::Bottom } else { Side::Right });
+            by_stage_side
+                .entry((su, side_key(s)))
+                .or_default()
+                .push((be.ce.idx, span, be.u_idx, be.v_idx));
+        }
+        for (_, mut items) in by_stage_side {
+            items.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+            let mut tracks: Vec<Vec<(f64, f64)>> = Vec::new();
+            for (ce_idx, _, ui, vi) in items {
+                let (a, b) = if is_bands {
+                    (nodes[ui].cx.min(nodes[vi].cx), nodes[ui].cx.max(nodes[vi].cx))
+                } else {
+                    (nodes[ui].cy.min(nodes[vi].cy), nodes[ui].cy.max(nodes[vi].cy))
+                };
+                let t = tracks
+                    .iter()
+                    .position(|spans| !spans.iter().any(|&(sa, sb)| a < sb + 4.0 && sa < b + 4.0))
+                    .unwrap_or_else(|| {
+                        tracks.push(Vec::new());
+                        tracks.len() - 1
+                    });
+                tracks[t].push((a, b));
+                intra_skip_track_map.insert(ce_idx, t);
+            }
+        }
+    }
+
+    // Precompute outer bus sides (via 2-page book embedding) and nested track indices BEFORE port requests
+    let can_direct_band_bus = |ni: usize, side: Side| -> bool {
+        if !is_bands || (side != Side::Left && side != Side::Right) {
+            return false;
+        }
+        let su = stage_of[ni];
+        !stages[su].iter().any(|&s| {
+            s != ni
+                && nodes[s].y + nodes[s].h > nodes[ni].y - 4.0
+                && nodes[s].y < nodes[ni].y + nodes[ni].h + 4.0
+                && if side == Side::Left {
+                    nodes[s].x < nodes[ni].x
+                } else {
+                    nodes[s].x + nodes[s].w > nodes[ni].x + nodes[ni].w
+                }
+        })
+    };
+
+    let can_direct_col_bus = |ni: usize, side: Side| -> bool {
+        if is_bands || (side != Side::Top && side != Side::Bottom) {
+            return false;
+        }
+        let su = stage_of[ni];
+        !stages[su].iter().any(|&s| {
+            s != ni
+                && nodes[s].x + nodes[s].w > nodes[ni].x - 4.0
+                && nodes[s].x < nodes[ni].x + nodes[ni].w + 4.0
+                && if side == Side::Top {
+                    nodes[s].y < nodes[ni].y
+                } else {
+                    nodes[s].y + nodes[s].h > nodes[ni].y + nodes[ni].h
+                }
+        })
+    };
+
+    let can_col_horiz_wall = |ni: usize, side: Side| -> bool {
+        if is_bands || (side != Side::Left && side != Side::Right) {
+            return false;
+        }
+        let su = stage_of[ni];
+        !stages[su].iter().any(|&s| {
+            s != ni
+                && nodes[s].y + nodes[s].h > nodes[ni].y - 4.0
+                && nodes[s].y < nodes[ni].y + nodes[ni].h + 4.0
+                && if side == Side::Left {
+                    nodes[s].x < nodes[ni].x
+                } else {
+                    nodes[s].x + nodes[s].w > nodes[ni].x + nodes[ni].w
+                }
+        })
+    };
+
+    if !bus_indices.is_empty() {
+        let mut bands_bal: isize = 0;
+        let mut cols_bal: isize = 0;
+        let bus_intervals: Vec<(f64, f64, f64)> = bus_indices
+            .iter()
+            .map(|&bi| {
+                let ui = band_edges[bi].u_idx;
+                let vi = band_edges[bi].v_idx;
+                let su = stage_of[ui];
+                let sv = stage_of[vi];
+                let fwd = sv > su;
+                if is_bands {
+                    let avg_x = (nodes[ui].cx + nodes[vi].cx) / 2.0;
+                    // side 0 = Right, side 1 = Left
+                    let def_side = if avg_x < stage_mid_x - 8.0 {
+                        Side::Left
+                    } else if avg_x > stage_mid_x + 8.0 {
+                        Side::Right
+                    } else if fwd && bands_bal <= 0 {
+                        Side::Right
+                    } else if !fwd && bands_bal >= 0 {
+                        Side::Left
+                    } else if bands_bal <= 0 {
+                        Side::Right
+                    } else {
+                        Side::Left
+                    };
+                    if def_side == Side::Left {
+                        bands_bal -= 1;
+                    } else {
+                        bands_bal += 1;
+                    }
+                    let d_r = (can_direct_band_bus(ui, Side::Right) as i32)
+                        + (can_direct_band_bus(vi, Side::Right) as i32);
+                    let d_l = (can_direct_band_bus(ui, Side::Left) as i32)
+                        + (can_direct_band_bus(vi, Side::Left) as i32);
+                    let direct_bias = ((d_r - d_l) as f64) * 80.0;
+                    let pos_bias = if avg_x < stage_mid_x - 8.0 || avg_x > stage_mid_x + 8.0 {
+                        ((avg_x - stage_mid_x) / stage_span_x) * 80.0
+                    } else if def_side == Side::Right {
+                        0.15
+                    } else {
+                        -0.15
+                    };
+                    let raw_bias = direct_bias + pos_bias;
+                    let bias = if raw_bias.abs() < 0.05 {
+                        if def_side == Side::Right { 0.15 } else { -0.15 }
+                    } else {
+                        raw_bias
+                    };
+                    (nodes[ui].cy.min(nodes[vi].cy), nodes[ui].cy.max(nodes[vi].cy), bias)
+                } else {
+                    let avg_y = (nodes[ui].cy + nodes[vi].cy) / 2.0;
+                    // side 0 = Top, side 1 = Bottom
+                    let def_side = if avg_y < stage_mid_y - 6.0 {
+                        Side::Top
+                    } else if avg_y > stage_mid_y + 6.0 {
+                        Side::Bottom
+                    } else if fwd && cols_bal <= 0 {
+                        Side::Top
+                    } else if !fwd && cols_bal >= 0 {
+                        Side::Bottom
+                    } else if cols_bal <= 0 {
+                        Side::Top
+                    } else {
+                        Side::Bottom
+                    };
+                    if def_side == Side::Top {
+                        cols_bal -= 1;
+                    } else {
+                        cols_bal += 1;
+                    }
+                    let d_t = (can_direct_col_bus(ui, Side::Top) as i32)
+                        + (can_direct_col_bus(vi, Side::Top) as i32);
+                    let d_b = (can_direct_col_bus(ui, Side::Bottom) as i32)
+                        + (can_direct_col_bus(vi, Side::Bottom) as i32);
+                    let direct_bias = ((d_t - d_b) as f64) * 80.0;
+                    let pos_bias = if avg_y < stage_mid_y - 6.0 || avg_y > stage_mid_y + 6.0 {
+                        ((stage_mid_y - avg_y) / stage_span_y) * 80.0
+                    } else if def_side == Side::Top {
+                        0.15
+                    } else {
+                        -0.15
+                    };
+                    let raw_bias = direct_bias + pos_bias;
+                    let bias = if raw_bias.abs() < 0.05 {
+                        if def_side == Side::Top { 0.15 } else { -0.15 }
+                    } else {
+                        raw_bias
+                    };
+                    (nodes[ui].cx.min(nodes[vi].cx), nodes[ui].cx.max(nodes[vi].cx), bias)
+                }
+            })
+            .collect();
+
+        let bus_sides = partition_two_page_intervals(&bus_intervals);
+        for (k, &bi) in bus_indices.iter().enumerate() {
+            let s = if is_bands {
+                if bus_sides[k] == 0 {
+                    Side::Right
+                } else {
+                    Side::Left
+                }
+            } else if bus_sides[k] == 0 {
+                Side::Top
+            } else {
+                Side::Bottom
+            };
+            band_edges[bi].ce.bus_side = Some(s);
+            let ui = band_edges[bi].u_idx;
+            let vi = band_edges[bi].v_idx;
+            if is_bands {
+                band_edges[bi].ce.bus_direct_from = can_direct_band_bus(ui, s);
+                band_edges[bi].ce.bus_direct_to = can_direct_band_bus(vi, s);
+            } else {
+                band_edges[bi].ce.bus_direct_from = can_direct_col_bus(ui, s);
+                band_edges[bi].ce.bus_direct_to = can_direct_col_bus(vi, s);
+            }
+        }
+
+        let mut sorted_bus = bus_indices.clone();
+        sorted_bus.sort_by(|&a, &b| {
+            let ca = &band_edges[a].ce;
+            let cb = &band_edges[b].ce;
+            let da = if is_bands {
+                (nodes[band_edges[a].u_idx].cy - nodes[band_edges[a].v_idx].cy).abs()
+            } else {
+                (nodes[band_edges[a].u_idx].cx - nodes[band_edges[a].v_idx].cx).abs()
+            };
+            let db = if is_bands {
+                (nodes[band_edges[b].u_idx].cy - nodes[band_edges[b].v_idx].cy).abs()
+            } else {
+                (nodes[band_edges[b].u_idx].cx - nodes[band_edges[b].v_idx].cx).abs()
+            };
+            (ca.max_r - ca.min_r)
+                .cmp(&(cb.max_r - cb.min_r))
+                .then_with(|| da.total_cmp(&db))
+                .then_with(|| ca.min_r.cmp(&cb.min_r))
+                .then_with(|| ca.idx.cmp(&cb.idx))
+        });
+
+        let mut side0_tracks: Vec<Vec<(usize, usize)>> = Vec::new();
+        let mut side1_tracks: Vec<Vec<(usize, usize)>> = Vec::new();
+        for bi in sorted_bus {
+            let side = band_edges[bi].ce.bus_side.unwrap_or(Side::Right);
+            let is_s0 = if is_bands {
+                side != Side::Left
+            } else {
+                side != Side::Bottom
+            };
+            let tracks = if is_s0 { &mut side0_tracks } else { &mut side1_tracks };
+            let min_r = band_edges[bi].ce.min_r;
+            let max_r = band_edges[bi].ce.max_r;
+            let t = tracks
+                .iter()
+                .position(|spans| !spans.iter().any(|&(a, b)| min_r <= b && a <= max_r))
+                .unwrap_or_else(|| {
+                    tracks.push(Vec::new());
+                    tracks.len() - 1
+                });
+            tracks[t].push((min_r, max_r));
+            band_edges[bi].ce.bus_track = Some(t);
+        }
+    }
+
+    let mut col_bus_exit_wall: BTreeMap<(usize, &'static str), Side> = BTreeMap::new();
+    for be in &mut band_edges {
         if be.ce.kind == EdgeKind::SelfLoop {
             continue;
         }
@@ -1128,30 +1864,167 @@ pub fn build_banded_section_svg(
             EdgeKind::Bus => {
                 let fwd = sv > su;
                 if is_bands {
-                    if fwd {
-                        (Side::Bottom, Side::Top)
+                    let side = be.ce.bus_side.unwrap_or(Side::Right);
+                    let f_side = if be.ce.bus_direct_from {
+                        side
+                    } else if su == 0 {
+                        Side::Top
+                    } else if su + 1 == stages.len() {
+                        Side::Bottom
+                    } else if fwd {
+                        Side::Bottom
                     } else {
-                        (Side::Top, Side::Bottom)
-                    }
-                } else if fwd {
-                    (Side::Top, Side::Top)
+                        Side::Top
+                    };
+                    let t_side = if be.ce.bus_direct_to {
+                        side
+                    } else if sv == 0 {
+                        Side::Top
+                    } else if sv + 1 == stages.len() {
+                        Side::Bottom
+                    } else if fwd {
+                        Side::Top
+                    } else {
+                        Side::Bottom
+                    };
+                    (f_side, t_side)
                 } else {
-                    (Side::Bottom, Side::Bottom)
+                    let side = be.ce.bus_side.unwrap_or(Side::Top);
+                    let f_side = if be.ce.bus_direct_from {
+                        side
+                    } else {
+                        let pref = if su == 0 {
+                            Side::Left
+                        } else if su + 1 == stages.len() {
+                            Side::Right
+                        } else if fwd {
+                            Side::Right
+                        } else {
+                            Side::Left
+                        };
+                        let opp = if pref == Side::Right { Side::Left } else { Side::Right };
+                        if can_col_horiz_wall(ui, pref) {
+                            col_bus_exit_wall.insert((be.ce.idx, "out"), pref);
+                            pref
+                        } else if can_col_horiz_wall(ui, opp) {
+                            col_bus_exit_wall.insert((be.ce.idx, "out"), opp);
+                            opp
+                        } else {
+                            side
+                        }
+                    };
+                    let t_side = if be.ce.bus_direct_to {
+                        side
+                    } else {
+                        let pref = if sv == 0 {
+                            Side::Left
+                        } else if sv + 1 == stages.len() {
+                            Side::Right
+                        } else if fwd {
+                            Side::Left
+                        } else {
+                            Side::Right
+                        };
+                        let opp = if pref == Side::Right { Side::Left } else { Side::Right };
+                        if can_col_horiz_wall(vi, pref) {
+                            col_bus_exit_wall.insert((be.ce.idx, "in"), pref);
+                            pref
+                        } else if can_col_horiz_wall(vi, opp) {
+                            col_bus_exit_wall.insert((be.ce.idx, "in"), opp);
+                            opp
+                        } else {
+                            side
+                        }
+                    };
+                    (f_side, t_side)
                 }
             }
             EdgeKind::SelfLoop => unreachable!(),
         };
 
         edge_ports.insert(be.ce.idx, (from_side, to_side));
-        let u_peer = if from_side == Side::Left || from_side == Side::Right {
-            nodes[vi].cy
+        let (u_peer, v_peer) = if be.ce.kind == EdgeKind::Bus && !is_bands {
+            let track_f = be.ce.bus_track.unwrap_or(0) as f64;
+            let bus_side = be.ce.bus_side.unwrap_or(Side::Top);
+            let up = if col_bus_exit_wall.contains_key(&(be.ce.idx, "out")) {
+                if bus_side == Side::Top {
+                    -10000.0 - track_f * 10.0
+                } else {
+                    10000.0 + track_f * 10.0
+                }
+            } else if sv < su {
+                -100000.0 + track_f * 100.0
+            } else {
+                100000.0 - track_f * 100.0
+            };
+            let vp = if col_bus_exit_wall.contains_key(&(be.ce.idx, "in")) {
+                if bus_side == Side::Top {
+                    -10000.0 - track_f * 10.0
+                } else {
+                    10000.0 + track_f * 10.0
+                }
+            } else if su < sv {
+                -100000.0 + track_f * 100.0
+            } else {
+                100000.0 - track_f * 100.0
+            };
+            (up, vp)
+        } else if be.ce.kind == EdgeKind::Bus && is_bands {
+            let track_f = be.ce.bus_track.unwrap_or(0) as f64;
+            let side = be.ce.bus_side.unwrap_or(Side::Right);
+            let up = if be.ce.bus_direct_from {
+                if sv < su {
+                    -100000.0 + track_f * 100.0
+                } else {
+                    100000.0 - track_f * 100.0
+                }
+            } else if side == Side::Left {
+                -10000.0 - track_f * 10.0
+            } else {
+                10000.0 + track_f * 10.0
+            };
+            let vp = if be.ce.bus_direct_to {
+                if su < sv {
+                    -100000.0 + track_f * 100.0
+                } else {
+                    100000.0 - track_f * 100.0
+                }
+            } else if side == Side::Left {
+                -10000.0 - track_f * 10.0
+            } else {
+                10000.0 + track_f * 10.0
+            };
+            (up, vp)
+        } else if be.ce.kind == EdgeKind::SameRankNonAdjacent {
+            let track_f = intra_skip_track_map.get(&be.ce.idx).copied().unwrap_or(0) as f64;
+            let (u_pos, v_pos) = if is_bands {
+                (nodes[ui].cx, nodes[vi].cx)
+            } else {
+                (nodes[ui].cy, nodes[vi].cy)
+            };
+            let up = if v_pos < u_pos {
+                -100000.0 + track_f * 100.0
+            } else {
+                100000.0 - track_f * 100.0
+            };
+            let vp = if u_pos < v_pos {
+                -100000.0 + track_f * 100.0
+            } else {
+                100000.0 - track_f * 100.0
+            };
+            (up, vp)
         } else {
-            nodes[vi].cx
-        };
-        let v_peer = if to_side == Side::Left || to_side == Side::Right {
-            nodes[ui].cy
-        } else {
-            nodes[ui].cx
+            let up = if from_side == Side::Left || from_side == Side::Right {
+                nodes[vi].cy
+            } else {
+                nodes[vi].cx
+            };
+            let vp = if to_side == Side::Left || to_side == Side::Right {
+                nodes[ui].cy
+            } else {
+                nodes[ui].cx
+            };
+            (up, vp)
         };
         add_port_req(
             ui,
@@ -1590,8 +2463,7 @@ pub fn build_banded_section_svg(
         }
     }
 
-    // Order tracks in a corridor/gutter so an edge leaving the near wall completes its turn
-    // before another edge dropping to/from the far wall crosses that same perpendicular line.
+    // Order tracks in a corridor/gutter using exact Manhattan pairwise crossing minimization.
     let order_gutter_tracks = |list: &[usize], horiz_gutter: bool| -> Vec<usize> {
         if list.len() <= 1 {
             return list.to_vec();
@@ -1611,44 +2483,87 @@ pub fn build_banded_section_svg(
             va.total_cmp(&vb)
         });
         let n = base.len();
-        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
-        let mut indeg: Vec<usize> = vec![0; n];
         let near_side = if horiz_gutter {
             Side::Bottom
         } else {
             Side::Right
         };
         let far_side = if horiz_gutter { Side::Top } else { Side::Left };
-        let legs: Vec<(Option<f64>, Option<f64>)> = base
+        struct TrackEdgeGeom {
+            near_c: Option<f64>,
+            far_c: Option<f64>,
+            bar_lo: f64,
+            bar_hi: f64,
+        }
+        let geoms: Vec<TrackEdgeGeom> = base
             .iter()
             .map(|&bi| {
                 let idx = band_edges[bi].ce.idx;
                 let pf = port_coord[&format!("{idx}:from")];
                 let pt = port_coord[&format!("{idx}:to")];
                 let (fs, ts) = edge_ports[&idx];
-                let near = if fs == near_side {
-                    Some(if horiz_gutter { pf.x } else { pf.y })
+                let cf = if horiz_gutter { pf.x } else { pf.y };
+                let ct = if horiz_gutter { pt.x } else { pt.y };
+                let near_c = if fs == near_side {
+                    Some(cf)
                 } else if ts == near_side {
-                    Some(if horiz_gutter { pt.x } else { pt.y })
+                    Some(ct)
                 } else {
                     None
                 };
-                let far = if fs == far_side {
-                    Some(if horiz_gutter { pf.x } else { pf.y })
+                let far_c = if fs == far_side {
+                    Some(cf)
                 } else if ts == far_side {
-                    Some(if horiz_gutter { pt.x } else { pt.y })
+                    Some(ct)
                 } else {
                     None
                 };
-                (near, far)
+                TrackEdgeGeom {
+                    near_c,
+                    far_c,
+                    bar_lo: cf.min(ct),
+                    bar_hi: cf.max(ct),
+                }
             })
             .collect();
+
+        // Exact crossing + stem-overlap cost when edge i's track is placed BEFORE (nearer near_side) edge j's track
+        let pair_cost = |i: usize, j: usize| -> i64 {
+            let mut cost = 0i64;
+            let gi = &geoms[i];
+            let gj = &geoms[j];
+            if let Some(fc) = gi.far_c {
+                if fc > gj.bar_lo + 1.0 && fc < gj.bar_hi - 1.0 {
+                    cost += 10;
+                }
+            }
+            if let Some(nc) = gj.near_c {
+                if nc > gi.bar_lo + 1.0 && nc < gi.bar_hi - 1.0 {
+                    cost += 10;
+                }
+            }
+            if let (Some(fi), Some(nj)) = (gi.far_c, gj.near_c) {
+                if (fi - nj).abs() < 12.0 {
+                    cost += 100;
+                }
+            }
+            if let (Some(ni), Some(fj)) = (gi.near_c, gj.far_c) {
+                if (ni - fj).abs() < 12.0 {
+                    cost -= 5;
+                }
+            }
+            cost
+        };
+
+        // Initial topological ordering respecting near-before-far
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut indeg: Vec<usize> = vec![0; n];
         for i in 0..n {
             for j in 0..n {
                 if i == j {
                     continue;
                 }
-                if let (Some(nc), Some(fc)) = (legs[i].0, legs[j].1) {
+                if let (Some(nc), Some(fc)) = (geoms[i].near_c, geoms[j].far_c) {
                     if (nc - fc).abs() < 12.0 {
                         adj[i].push(j);
                         indeg[j] += 1;
@@ -1656,19 +2571,35 @@ pub fn build_banded_section_svg(
                 }
             }
         }
-        let mut ordered = Vec::with_capacity(n);
+        let mut perm = Vec::with_capacity(n);
         let mut used = vec![false; n];
-        while ordered.len() < n {
+        while perm.len() < n {
             let pick = (0..n)
                 .find(|&i| !used[i] && indeg[i] == 0)
                 .unwrap_or_else(|| used.iter().position(|&u| !u).unwrap());
             used[pick] = true;
-            ordered.push(base[pick]);
+            perm.push(pick);
             for &nxt in &adj[pick] {
                 indeg[nxt] -= 1;
             }
         }
-        ordered
+
+        // Adjacent swap refinement minimizing exact total pairwise cost
+        for _ in 0..8 {
+            let mut improved = false;
+            for k in 0..(n - 1) {
+                let a = perm[k];
+                let b = perm[k + 1];
+                if pair_cost(b, a) < pair_cost(a, b) {
+                    perm.swap(k, k + 1);
+                    improved = true;
+                }
+            }
+            if !improved {
+                break;
+            }
+        }
+        perm.into_iter().map(|idx| base[idx]).collect()
     };
 
     // Assign corridor track coordinates (excluding already-straight snapped arrows)
@@ -1770,21 +2701,108 @@ pub fn build_banded_section_svg(
         }
     }
 
+    // Track-aware port slot permutation on node faces to avoid self-crossing fan-outs
+    {
+        let mut track_lookup: BTreeMap<usize, f64> = BTreeMap::new();
+        for (&k, &v) in &corridor_tracks {
+            track_lookup.insert(k, v);
+        }
+        for (&k, &v) in &intra_gutter_tracks {
+            track_lookup.insert(k, v);
+        }
+        let ce_to_band: BTreeMap<usize, usize> = band_edges
+            .iter()
+            .enumerate()
+            .map(|(bi, be)| (be.ce.idx, bi))
+            .collect();
+        for ((_, side), reqs) in &port_groups {
+            let is_horiz_side = *side == Side::Top || *side == Side::Bottom;
+            let mut items: Vec<(usize, &'static str, f64, f64, f64)> = Vec::new();
+            for req in reqs {
+                if let PortReqKind::Edge { ce_idx, role } = req.kind {
+                    if straight_snapped_ids.contains(&ce_idx) {
+                        continue;
+                    }
+                    let Some(&tk) = track_lookup.get(&ce_idx) else {
+                        continue;
+                    };
+                    let other_role = if role == "from" { "to" } else { "from" };
+                    let p_self = port_coord[&format!("{ce_idx}:{role}")];
+                    let p_other = port_coord[&format!("{ce_idx}:{other_role}")];
+                    let cur_pos = if is_horiz_side { p_self.x } else { p_self.y };
+                    let other_pos = if is_horiz_side { p_other.x } else { p_other.y };
+                    let _ = ce_to_band.get(&ce_idx);
+                    items.push((ce_idx, role, cur_pos, other_pos, tk));
+                }
+            }
+            if items.len() < 2 {
+                continue;
+            }
+            let slots: Vec<f64> = {
+                let mut s: Vec<f64> = items.iter().map(|x| x.2).collect();
+                s.sort_by(f64::total_cmp);
+                s
+            };
+            let is_near_wall = *side == Side::Bottom || *side == Side::Right;
+            // Count if edge A using slot sA crosses edge B using slot sB just outside the node wall
+            let port_pair_cross = |sa: f64, oa: f64, ta: f64, sb: f64, ob: f64, tb: f64| -> i64 {
+                let mut cross = 0i64;
+                // A's leg from node wall to ta intersects B's bar [min(sb,ob), max(sb,ob)] at tb?
+                let a_hits_b = (if is_near_wall { tb < ta } else { tb > ta })
+                    && sa > sb.min(ob) + 0.5
+                    && sa < sb.max(ob) - 0.5;
+                let b_hits_a = (if is_near_wall { ta < tb } else { ta > tb })
+                    && sb > sa.min(oa) + 0.5
+                    && sb < sa.max(oa) - 0.5;
+                if a_hits_b {
+                    cross += 1;
+                }
+                if b_hits_a {
+                    cross += 1;
+                }
+                // Also penalize moving against peer direction
+                cross * 10 + if (sa < sb) != (oa < ob) { 1 } else { 0 }
+            };
+            items.sort_by(|a, b| a.2.total_cmp(&b.2));
+            let mut perm: Vec<usize> = (0..items.len()).collect();
+            for _ in 0..6 {
+                let mut changed = false;
+                for i in 0..(perm.len() - 1) {
+                    let ia = perm[i];
+                    let ib = perm[i + 1];
+                    let cur = port_pair_cross(
+                        slots[i], items[ia].3, items[ia].4, slots[i + 1], items[ib].3, items[ib].4,
+                    );
+                    let swp = port_pair_cross(
+                        slots[i], items[ib].3, items[ib].4, slots[i + 1], items[ia].3, items[ia].4,
+                    );
+                    if swp < cur {
+                        perm.swap(i, i + 1);
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+            for (slot_idx, &item_idx) in perm.iter().enumerate() {
+                let (ce_idx, role, _, _, _) = items[item_idx];
+                if let Some(pt) = port_coord.get_mut(&format!("{ce_idx}:{role}")) {
+                    if is_horiz_side {
+                        pt.x = slots[slot_idx];
+                    } else {
+                        pt.y = slots[slot_idx];
+                    }
+                }
+            }
+        }
+    }
+
     let bus_track_step = if density == LayoutDensity::Compact {
         26.0
     } else {
         30.0
     };
-    let mut fwd_bus: Vec<usize> = bus_indices
-        .iter()
-        .copied()
-        .filter(|&bi| stage_of[band_edges[bi].v_idx] > stage_of[band_edges[bi].u_idx])
-        .collect();
-    let mut bwd_bus: Vec<usize> = bus_indices
-        .iter()
-        .copied()
-        .filter(|&bi| stage_of[band_edges[bi].v_idx] < stage_of[band_edges[bi].u_idx])
-        .collect();
     let mut bus_coord_map: BTreeMap<usize, f64> = BTreeMap::new();
 
     let cmp_bus = |&a: &usize, &b: &usize| -> std::cmp::Ordering {
@@ -1793,44 +2811,68 @@ pub fn build_banded_section_svg(
         (ca.max_r - ca.min_r)
             .cmp(&(cb.max_r - cb.min_r))
             .then_with(|| ca.min_r.cmp(&cb.min_r))
+            .then_with(|| ca.idx.cmp(&cb.idx))
     };
-    fwd_bus.sort_by(cmp_bus);
-    bwd_bus.sort_by(cmp_bus);
 
     if is_bands {
         let right_base = stage_rects[0].x + stage_rects[0].w + 28.0;
         let left_base = stage_rects[0].x - 28.0;
-        for (i, bi) in fwd_bus.into_iter().enumerate() {
-            let x_bus = round4(right_base + (i as f64) * bus_track_step);
-            let ce = &mut band_edges[bi].ce;
-            bus_coord_map.insert(ce.idx, x_bus);
-            ce.bus_axis_coord = Some(x_bus);
-            ce.long_dir = Some(LongDir::Down);
-        }
-        for (i, bi) in bwd_bus.into_iter().enumerate() {
-            let x_bus = round4(left_base - (i as f64) * bus_track_step);
-            let ce = &mut band_edges[bi].ce;
-            bus_coord_map.insert(ce.idx, x_bus);
-            ce.bus_axis_coord = Some(x_bus);
-            ce.long_dir = Some(LongDir::Up);
-        }
+        let mut right_bus: Vec<usize> = bus_indices
+            .iter()
+            .copied()
+            .filter(|&bi| band_edges[bi].ce.bus_side != Some(Side::Left))
+            .collect();
+        let mut left_bus: Vec<usize> = bus_indices
+            .iter()
+            .copied()
+            .filter(|&bi| band_edges[bi].ce.bus_side == Some(Side::Left))
+            .collect();
+        right_bus.sort_by(cmp_bus);
+        left_bus.sort_by(cmp_bus);
+
+        // Use precomputed nested bus tracks when available
+        let mut pack_side_tracks = |list: Vec<usize>, base: f64, sign: f64| {
+            for bi in list {
+                let t = band_edges[bi].ce.bus_track.unwrap_or(0);
+                let x_bus = round4(base + sign * (t as f64) * bus_track_step);
+                let fwd = stage_of[band_edges[bi].v_idx] > stage_of[band_edges[bi].u_idx];
+                let ce = &mut band_edges[bi].ce;
+                bus_coord_map.insert(ce.idx, x_bus);
+                ce.bus_axis_coord = Some(x_bus);
+                ce.long_dir = Some(if fwd { LongDir::Down } else { LongDir::Up });
+            }
+        };
+        pack_side_tracks(right_bus, right_base, 1.0);
+        pack_side_tracks(left_bus, left_base, -1.0);
     } else {
         let top_base = stage_rects[0].y - 28.0;
         let bot_base = stage_rects[0].y + stage_rects[0].h + 28.0;
-        for (i, bi) in fwd_bus.into_iter().enumerate() {
-            let y_bus = round4(top_base - (i as f64) * bus_track_step);
-            let ce = &mut band_edges[bi].ce;
-            bus_coord_map.insert(ce.idx, y_bus);
-            ce.bus_axis_coord = Some(y_bus);
-            ce.long_dir = Some(LongDir::Right);
-        }
-        for (i, bi) in bwd_bus.into_iter().enumerate() {
-            let y_bus = round4(bot_base + (i as f64) * bus_track_step);
-            let ce = &mut band_edges[bi].ce;
-            bus_coord_map.insert(ce.idx, y_bus);
-            ce.bus_axis_coord = Some(y_bus);
-            ce.long_dir = Some(LongDir::Left);
-        }
+        let mut top_bus: Vec<usize> = bus_indices
+            .iter()
+            .copied()
+            .filter(|&bi| band_edges[bi].ce.bus_side != Some(Side::Bottom))
+            .collect();
+        let mut bot_bus: Vec<usize> = bus_indices
+            .iter()
+            .copied()
+            .filter(|&bi| band_edges[bi].ce.bus_side == Some(Side::Bottom))
+            .collect();
+        top_bus.sort_by(cmp_bus);
+        bot_bus.sort_by(cmp_bus);
+
+        let mut pack_side_tracks = |list: Vec<usize>, base: f64, sign: f64| {
+            for bi in list {
+                let t = band_edges[bi].ce.bus_track.unwrap_or(0);
+                let y_bus = round4(base + sign * (t as f64) * bus_track_step);
+                let fwd = stage_of[band_edges[bi].v_idx] > stage_of[band_edges[bi].u_idx];
+                let ce = &mut band_edges[bi].ce;
+                bus_coord_map.insert(ce.idx, y_bus);
+                ce.bus_axis_coord = Some(y_bus);
+                ce.long_dir = Some(if fwd { LongDir::Right } else { LongDir::Left });
+            }
+        };
+        pack_side_tracks(top_bus, top_base, -1.0);
+        pack_side_tracks(bot_bus, bot_base, 1.0);
     }
 
     // Helper to detour around sibling nodes inside a 2D stage grid using 2D span-aware collision intervals
@@ -2332,6 +3374,230 @@ pub fn build_banded_section_svg(
         )
     };
 
+    // Precompute ordered interval-packed corridor bus stub Y coordinates for non-direct bands buses
+    let mut band_bus_stub_y: BTreeMap<(usize, &'static str), f64> = BTreeMap::new();
+    if is_bands {
+        #[derive(Clone, Copy)]
+        struct StubReq {
+            ce_idx: usize,
+            role: &'static str,
+            side: Side,
+            bus_track: usize,
+            ex_x: f64,
+            bus_x: f64,
+        }
+        let mut strips: BTreeMap<isize, (f64, f64, Vec<StubReq>)> = BTreeMap::new();
+        for be in &band_edges {
+            if be.ce.kind != EdgeKind::Bus {
+                continue;
+            }
+            let su = stage_of[be.u_idx];
+            let sv = stage_of[be.v_idx];
+            let fwd = sv > su;
+            let bus_side = be.ce.bus_side.unwrap_or(Side::Right);
+            let bus_track = be.ce.bus_track.unwrap_or(0);
+            let bus_x = bus_coord_map[&be.ce.idx];
+            if !be.ce.bus_direct_from {
+                let p_from = port_coord[&format!("{}:from", be.ce.idx)];
+                let (strip_id, base_y, dir_sign) = if su == 0 {
+                    (-1, stage_rects[0].y - 12.0, -1.0)
+                } else if su + 1 == stages.len() {
+                    ((stages.len() as isize) * 2, stage_rects[su].y + stage_rects[su].h + 12.0, 1.0)
+                } else if fwd {
+                    ((su as isize) * 2, stage_rects[su].y + stage_rects[su].h + 12.0, 1.0)
+                } else {
+                    (((su - 1) as isize) * 2 + 1, stage_rects[su].y - 12.0, -1.0)
+                };
+                strips
+                    .entry(strip_id)
+                    .or_insert_with(|| (base_y, dir_sign, Vec::new()))
+                    .2
+                    .push(StubReq {
+                        ce_idx: be.ce.idx,
+                        role: "out",
+                        side: bus_side,
+                        bus_track,
+                        ex_x: p_from.x,
+                        bus_x,
+                    });
+            }
+            if !be.ce.bus_direct_to {
+                let p_to = port_coord[&format!("{}:to", be.ce.idx)];
+                let (strip_id, base_y, dir_sign) = if sv == 0 {
+                    (-1, stage_rects[0].y - 12.0, -1.0)
+                } else if sv + 1 == stages.len() {
+                    ((stages.len() as isize) * 2, stage_rects[sv].y + stage_rects[sv].h + 12.0, 1.0)
+                } else if fwd {
+                    (((sv - 1) as isize) * 2 + 1, stage_rects[sv].y - 12.0, -1.0)
+                } else {
+                    ((sv as isize) * 2, stage_rects[sv].y + stage_rects[sv].h + 12.0, 1.0)
+                };
+                strips
+                    .entry(strip_id)
+                    .or_insert_with(|| (base_y, dir_sign, Vec::new()))
+                    .2
+                    .push(StubReq {
+                        ce_idx: be.ce.idx,
+                        role: "in",
+                        side: bus_side,
+                        bus_track,
+                        ex_x: p_to.x,
+                        bus_x,
+                    });
+            }
+        }
+        for (_, (base_y, dir_sign, items)) in strips {
+            let mut lefts: Vec<StubReq> =
+                items.iter().copied().filter(|s| s.side == Side::Left).collect();
+            let mut rights: Vec<StubReq> =
+                items.iter().copied().filter(|s| s.side != Side::Left).collect();
+            lefts.sort_by(|a, b| {
+                b.bus_track
+                    .cmp(&a.bus_track)
+                    .then_with(|| a.ex_x.total_cmp(&b.ex_x))
+                    .then_with(|| a.ce_idx.cmp(&b.ce_idx))
+            });
+            rights.sort_by(|a, b| {
+                b.bus_track
+                    .cmp(&a.bus_track)
+                    .then_with(|| b.ex_x.total_cmp(&a.ex_x))
+                    .then_with(|| a.ce_idx.cmp(&b.ce_idx))
+            });
+            let mut rows: Vec<Vec<(f64, f64)>> = Vec::new();
+            for st in lefts.into_iter().chain(rights.into_iter()) {
+                let lo = st.ex_x.min(st.bus_x);
+                let hi = st.ex_x.max(st.bus_x);
+                let r = rows
+                    .iter()
+                    .position(|spans| !spans.iter().any(|&(a, b)| lo <= b + 6.0 && a <= hi + 6.0))
+                    .unwrap_or_else(|| {
+                        rows.push(Vec::new());
+                        rows.len() - 1
+                    });
+                rows[r].push((lo, hi));
+                band_bus_stub_y.insert(
+                    (st.ce_idx, st.role),
+                    round4(base_y + dir_sign * (r as f64) * 14.0),
+                );
+            }
+        }
+    }
+
+    // Precompute ordered interval-packed vertical bus stub X coordinates for non-direct columns buses
+    let mut col_bus_stub_x: BTreeMap<(usize, &'static str), f64> = BTreeMap::new();
+    if !is_bands {
+        #[derive(Clone, Copy)]
+        struct ColStubReq {
+            ce_idx: usize,
+            role: &'static str,
+            bus_side: Side,
+            bus_track: usize,
+            ex_y: f64,
+            bus_y: f64,
+        }
+        let mut wall_strips: BTreeMap<(usize, &'static str), (f64, f64, Vec<ColStubReq>)> =
+            BTreeMap::new();
+        for be in &band_edges {
+            if be.ce.kind != EdgeKind::Bus {
+                continue;
+            }
+            let su = stage_of[be.u_idx];
+            let sv = stage_of[be.v_idx];
+            let bus_side = be.ce.bus_side.unwrap_or(Side::Top);
+            let bus_track = be.ce.bus_track.unwrap_or(0);
+            let bus_y = bus_coord_map[&be.ce.idx];
+            if !be.ce.bus_direct_from {
+                let p_from = port_coord[&format!("{}:from", be.ce.idx)];
+                let wall = col_bus_exit_wall
+                    .get(&(be.ce.idx, "out"))
+                    .copied()
+                    .unwrap_or(if su == 0 { Side::Left } else { Side::Right });
+                let (base_x, sign) = if wall == Side::Left {
+                    (stage_rects[su].x - 12.0, -1.0)
+                } else {
+                    (stage_rects[su].x + stage_rects[su].w + 12.0, 1.0)
+                };
+                wall_strips
+                    .entry((su, side_key(wall)))
+                    .or_insert_with(|| (base_x, sign, Vec::new()))
+                    .2
+                    .push(ColStubReq {
+                        ce_idx: be.ce.idx,
+                        role: "out",
+                        bus_side,
+                        bus_track,
+                        ex_y: p_from.y,
+                        bus_y,
+                    });
+            }
+            if !be.ce.bus_direct_to {
+                let p_to = port_coord[&format!("{}:to", be.ce.idx)];
+                let wall = col_bus_exit_wall
+                    .get(&(be.ce.idx, "in"))
+                    .copied()
+                    .unwrap_or(if sv + 1 == stages.len() { Side::Right } else { Side::Left });
+                let (base_x, sign) = if wall == Side::Left {
+                    (stage_rects[sv].x - 12.0, -1.0)
+                } else {
+                    (stage_rects[sv].x + stage_rects[sv].w + 12.0, 1.0)
+                };
+                wall_strips
+                    .entry((sv, side_key(wall)))
+                    .or_insert_with(|| (base_x, sign, Vec::new()))
+                    .2
+                    .push(ColStubReq {
+                        ce_idx: be.ce.idx,
+                        role: "in",
+                        bus_side,
+                        bus_track,
+                        ex_y: p_to.y,
+                        bus_y,
+                    });
+            }
+        }
+        for (_, (base_x, sign, items)) in wall_strips {
+            let mut tops: Vec<ColStubReq> = items
+                .iter()
+                .copied()
+                .filter(|s| s.bus_side == Side::Top)
+                .collect();
+            let mut bots: Vec<ColStubReq> = items
+                .iter()
+                .copied()
+                .filter(|s| s.bus_side != Side::Top)
+                .collect();
+            tops.sort_by(|a, b| {
+                b.bus_track
+                    .cmp(&a.bus_track)
+                    .then_with(|| a.ex_y.total_cmp(&b.ex_y))
+                    .then_with(|| a.ce_idx.cmp(&b.ce_idx))
+            });
+            bots.sort_by(|a, b| {
+                b.bus_track
+                    .cmp(&a.bus_track)
+                    .then_with(|| b.ex_y.total_cmp(&a.ex_y))
+                    .then_with(|| a.ce_idx.cmp(&b.ce_idx))
+            });
+            let mut cols: Vec<Vec<(f64, f64)>> = Vec::new();
+            for st in tops.into_iter().chain(bots.into_iter()) {
+                let lo = st.ex_y.min(st.bus_y);
+                let hi = st.ex_y.max(st.bus_y);
+                let r = cols
+                    .iter()
+                    .position(|spans| !spans.iter().any(|&(a, b)| lo <= b + 6.0 && a <= hi + 6.0))
+                    .unwrap_or_else(|| {
+                        cols.push(Vec::new());
+                        cols.len() - 1
+                    });
+                cols[r].push((lo, hi));
+                col_bus_stub_x.insert(
+                    (st.ce_idx, st.role),
+                    round4(base_x + sign * (r as f64) * 14.0),
+                );
+            }
+        }
+    }
+
     // Unified physical strip counters for bus entry/exit stubs
     let mut corridor_top_stub_used: Vec<usize> = vec![0; num_corridors];
     let mut corridor_bot_stub_used: Vec<usize> = vec![0; num_corridors];
@@ -2341,6 +3607,7 @@ pub fn build_banded_section_svg(
     let mut col_left_stub_used: Vec<usize> = vec![0; stages.len()];
 
     let mut intra_skip_counter: Vec<usize> = vec![0; stages.len()];
+    let mut intra_skip_top_counter: Vec<usize> = vec![0; stages.len()];
     let mut intra_skip_left_counter: Vec<usize> = vec![0; stages.len()];
     let mut intra_skip_right_counter: Vec<usize> = vec![0; stages.len()];
     let mut routes: Vec<EdgeRoute> = Vec::with_capacity(band_edges.len());
@@ -2484,13 +3751,41 @@ pub fn build_banded_section_svg(
                         .map(|&ni| nodes[ni].x)
                         .fold(f64::INFINITY, f64::min);
 
+                    let stage_min_top = stages[su]
+                        .iter()
+                        .map(|&ni| nodes[ni].y)
+                        .fold(f64::INFINITY, f64::min);
+
                     if is_bands {
-                        let track = intra_skip_counter[su] as f64;
-                        intra_skip_counter[su] += 1;
-                        let lane_y = round4(
-                            (sr.y + sr.h - 6.0)
-                                .min(stage_max_bottom + 16.0 + track * intra_track_step),
-                        );
+                        let skip_side = same_rank_skip_side
+                            .get(&ce.idx)
+                            .copied()
+                            .unwrap_or(Side::Bottom);
+                        let track = intra_skip_track_map
+                            .get(&ce.idx)
+                            .copied()
+                            .unwrap_or_else(|| {
+                                if skip_side == Side::Top {
+                                    let k = intra_skip_top_counter[su];
+                                    intra_skip_top_counter[su] += 1;
+                                    k
+                                } else {
+                                    let k = intra_skip_counter[su];
+                                    intra_skip_counter[su] += 1;
+                                    k
+                                }
+                            }) as f64;
+                        let lane_y = if skip_side == Side::Top {
+                            round4(
+                                (sr.y + inner_pad_top - 4.0)
+                                    .max(stage_min_top - 16.0 - track * intra_track_step),
+                            )
+                        } else {
+                            round4(
+                                (sr.y + sr.h - 6.0)
+                                    .min(stage_max_bottom + 16.0 + track * intra_track_step),
+                            )
+                        };
                         let (ex_pts, ex_coord) =
                             clear_stage_exit(ui, p_from, lane_y, su, Some(p_to.x));
                         let (mut en_pts, en_coord) =
@@ -2512,8 +3807,14 @@ pub fn build_banded_section_svg(
                     } else if same_rank_skip_side.get(&ce.idx).copied().unwrap_or(Side::Right)
                         == Side::Left
                     {
-                        let track = intra_skip_left_counter[su] as f64;
-                        intra_skip_left_counter[su] += 1;
+                        let track = intra_skip_track_map
+                            .get(&ce.idx)
+                            .copied()
+                            .unwrap_or_else(|| {
+                                let k = intra_skip_left_counter[su];
+                                intra_skip_left_counter[su] += 1;
+                                k
+                            }) as f64;
                         let lane_x = round4(
                             (sr.x + 8.0).max(stage_min_left - 16.0 - track * intra_track_step),
                         );
@@ -2536,8 +3837,14 @@ pub fn build_banded_section_svg(
                         out.push(p_to);
                         out
                     } else {
-                        let track = intra_skip_right_counter[su] as f64;
-                        intra_skip_right_counter[su] += 1;
+                        let track = intra_skip_track_map
+                            .get(&ce.idx)
+                            .copied()
+                            .unwrap_or_else(|| {
+                                let k = intra_skip_right_counter[su];
+                                intra_skip_right_counter[su] += 1;
+                                k
+                            }) as f64;
                         let lane_x = round4(
                             (sr.x + sr.w - 8.0)
                                 .min(stage_max_right + 16.0 + track * intra_track_step),
@@ -2614,90 +3921,117 @@ pub fn build_banded_section_svg(
                     let sr_v = stage_rects[sv];
                     if is_bands {
                         let fwd = sv > su;
-                        let y_out = if fwd {
-                            let k = if su < num_corridors {
-                                let k = corridor_top_stub_used[su];
-                                corridor_top_stub_used[su] += 1;
-                                k
-                            } else {
-                                let k = outer_bot_stub_used;
-                                outer_bot_stub_used += 1;
-                                k
-                            };
-                            round4(
-                                stage_rects[su].y
-                                    + stage_rects[su].h
-                                    + 12.0
-                                    + (k as f64) * 14.0,
-                            )
-                        } else {
-                            let k = if su > 0 {
-                                let k = corridor_bot_stub_used[su - 1];
-                                corridor_bot_stub_used[su - 1] += 1;
-                                k
-                            } else {
-                                let k = outer_top_stub_used;
-                                outer_top_stub_used += 1;
-                                k
-                            };
-                            round4(stage_rects[su].y - 12.0 - (k as f64) * 14.0)
-                        };
-                        let y_in = if fwd {
-                            let k = if sv > 0 {
-                                let k = corridor_bot_stub_used[sv - 1];
-                                corridor_bot_stub_used[sv - 1] += 1;
-                                k
-                            } else {
-                                let k = outer_top_stub_used;
-                                outer_top_stub_used += 1;
-                                k
-                            };
-                            round4(stage_rects[sv].y - 12.0 - (k as f64) * 14.0)
-                        } else {
-                            let k = if sv < num_corridors {
-                                let k = corridor_top_stub_used[sv];
-                                corridor_top_stub_used[sv] += 1;
-                                k
-                            } else {
-                                let k = outer_bot_stub_used;
-                                outer_bot_stub_used += 1;
-                                k
-                            };
-                            round4(
-                                stage_rects[sv].y
-                                    + stage_rects[sv].h
-                                    + 12.0
-                                    + (k as f64) * 14.0,
-                            )
-                        };
-                        let (ex_pts, ex_coord) =
-                            clear_stage_exit(ui, p_from, y_out, su, Some(bus_coord));
-                        let (mut en_pts, en_coord) =
-                            clear_stage_exit(vi, p_to, y_in, sv, Some(bus_coord));
-                        en_pts.reverse();
                         let mut out = vec![p_from];
-                        out.extend(ex_pts);
-                        out.push(Point {
-                            x: ex_coord,
-                            y: y_out,
-                        });
-                        out.push(Point {
-                            x: bus_coord,
-                            y: y_out,
-                        });
-                        out.push(Point {
-                            x: bus_coord,
-                            y: y_in,
-                        });
-                        out.push(Point {
-                            x: en_coord,
-                            y: y_in,
-                        });
-                        out.extend(en_pts);
+                        if ce.bus_direct_from {
+                            out.push(Point {
+                                x: bus_coord,
+                                y: p_from.y,
+                            });
+                        } else {
+                            let y_out = band_bus_stub_y
+                                .get(&(ce.idx, "out"))
+                                .copied()
+                                .unwrap_or_else(|| {
+                                    if fwd {
+                                        let k = if su < num_corridors {
+                                            let k = corridor_top_stub_used[su];
+                                            corridor_top_stub_used[su] += 1;
+                                            k
+                                        } else {
+                                            let k = outer_bot_stub_used;
+                                            outer_bot_stub_used += 1;
+                                            k
+                                        };
+                                        round4(
+                                            stage_rects[su].y
+                                                + stage_rects[su].h
+                                                + 12.0
+                                                + (k as f64) * 14.0,
+                                        )
+                                    } else {
+                                        let k = if su > 0 {
+                                            let k = corridor_bot_stub_used[su - 1];
+                                            corridor_bot_stub_used[su - 1] += 1;
+                                            k
+                                        } else {
+                                            let k = outer_top_stub_used;
+                                            outer_top_stub_used += 1;
+                                            k
+                                        };
+                                        round4(stage_rects[su].y - 12.0 - (k as f64) * 14.0)
+                                    }
+                                });
+                            let (ex_pts, ex_coord) =
+                                clear_stage_exit(ui, p_from, y_out, su, Some(bus_coord));
+                            out.extend(ex_pts);
+                            out.push(Point {
+                                x: ex_coord,
+                                y: y_out,
+                            });
+                            out.push(Point {
+                                x: bus_coord,
+                                y: y_out,
+                            });
+                        }
+
+                        if ce.bus_direct_to {
+                            out.push(Point {
+                                x: bus_coord,
+                                y: p_to.y,
+                            });
+                        } else {
+                            let y_in = band_bus_stub_y
+                                .get(&(ce.idx, "in"))
+                                .copied()
+                                .unwrap_or_else(|| {
+                                    if fwd {
+                                        let k = if sv > 0 {
+                                            let k = corridor_bot_stub_used[sv - 1];
+                                            corridor_bot_stub_used[sv - 1] += 1;
+                                            k
+                                        } else {
+                                            let k = outer_top_stub_used;
+                                            outer_top_stub_used += 1;
+                                            k
+                                        };
+                                        round4(stage_rects[sv].y - 12.0 - (k as f64) * 14.0)
+                                    } else {
+                                        let k = if sv < num_corridors {
+                                            let k = corridor_top_stub_used[sv];
+                                            corridor_top_stub_used[sv] += 1;
+                                            k
+                                        } else {
+                                            let k = outer_bot_stub_used;
+                                            outer_bot_stub_used += 1;
+                                            k
+                                        };
+                                        round4(
+                                            stage_rects[sv].y
+                                                + stage_rects[sv].h
+                                                + 12.0
+                                                + (k as f64) * 14.0,
+                                        )
+                                    }
+                                });
+                            let (mut en_pts, en_coord) =
+                                clear_stage_exit(vi, p_to, y_in, sv, Some(bus_coord));
+                            en_pts.reverse();
+                            out.push(Point {
+                                x: bus_coord,
+                                y: y_in,
+                            });
+                            out.push(Point {
+                                x: en_coord,
+                                y: y_in,
+                            });
+                            out.extend(en_pts);
+                        }
                         out.push(p_to);
                         out
                     } else {
-                        let u_blocked = stages[su].iter().filter(|&&s| s != ui).any(|&s| {
+                        let out_wall = col_bus_exit_wall.contains_key(&(ce.idx, "out"));
+                        let in_wall = col_bus_exit_wall.contains_key(&(ce.idx, "in"));
+                        let u_blocked = !ce.bus_direct_from && !out_wall && stages[su].iter().filter(|&&s| s != ui).any(|&s| {
                             seg_intersects_rect(
                                 Seg {
                                     x1: p_from.x,
@@ -2709,7 +4043,7 @@ pub fn build_banded_section_svg(
                                 6.0,
                             )
                         });
-                        let v_blocked = stages[sv].iter().filter(|&&s| s != vi).any(|&s| {
+                        let v_blocked = !ce.bus_direct_to && !in_wall && stages[sv].iter().filter(|&&s| s != vi).any(|&s| {
                             seg_intersects_rect(
                                 Seg {
                                     x1: p_to.x,
@@ -2735,20 +4069,45 @@ pub fn build_banded_section_svg(
                         } else {
                             0
                         };
-                        let x_u = if u_blocked {
-                            round4(sr_u.x + sr_u.w + 12.0 + (out_stub as f64) * 14.0)
+                        let x_u = if ce.bus_direct_from {
+                            p_from.x
+                        } else if out_wall {
+                            col_bus_stub_x
+                                .get(&(ce.idx, "out"))
+                                .copied()
+                                .unwrap_or_else(|| round4(sr_u.x + sr_u.w + 12.0))
+                        } else if u_blocked {
+                            col_bus_stub_x
+                                .get(&(ce.idx, "out"))
+                                .copied()
+                                .unwrap_or_else(|| round4(sr_u.x + sr_u.w + 12.0 + (out_stub as f64) * 14.0))
                         } else {
                             p_from.x
                         };
-                        let x_v = if v_blocked {
-                            round4(sr_v.x - 12.0 - (in_stub as f64) * 14.0)
+                        let x_v = if ce.bus_direct_to {
+                            p_to.x
+                        } else if in_wall {
+                            col_bus_stub_x
+                                .get(&(ce.idx, "in"))
+                                .copied()
+                                .unwrap_or_else(|| round4(sr_v.x - 12.0))
+                        } else if v_blocked {
+                            col_bus_stub_x
+                                .get(&(ce.idx, "in"))
+                                .copied()
+                                .unwrap_or_else(|| round4(sr_v.x - 12.0 - (in_stub as f64) * 14.0))
                         } else {
                             p_to.x
                         };
                         let step_out_y = fwd_dir_y(p_from.y, bus_coord, u_blocked, out_stub);
                         let step_in_y = fwd_dir_y(p_to.y, bus_coord, v_blocked, in_stub);
                         let mut out = vec![p_from];
-                        if u_blocked {
+                        if out_wall {
+                            out.push(Point {
+                                x: x_u,
+                                y: p_from.y,
+                            });
+                        } else if u_blocked {
                             out.push(Point {
                                 x: p_from.x,
                                 y: step_out_y,
@@ -2766,7 +4125,12 @@ pub fn build_banded_section_svg(
                             x: x_v,
                             y: bus_coord,
                         });
-                        if v_blocked {
+                        if in_wall {
+                            out.push(Point {
+                                x: x_v,
+                                y: p_to.y,
+                            });
+                        } else if v_blocked {
                             out.push(Point {
                                 x: x_v,
                                 y: step_in_y,
@@ -2805,6 +4169,7 @@ pub fn build_banded_section_svg(
     }
 
     routes.sort_by_key(|r| r.ce.idx);
+    deconflict_routes(&mut routes, &nodes);
     for r in &mut routes {
         let path_len: f64 = r
             .segments

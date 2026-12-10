@@ -1211,11 +1211,19 @@ struct ZoneTreeNode {
 }
 
 pub fn compute_zone_order(nodes: &[EditorialNode]) -> (BTreeMap<String, usize>, usize) {
+    compute_zone_order_with_edges(nodes, &[])
+}
+
+pub fn compute_zone_order_with_edges(
+    nodes: &[EditorialNode],
+    edges: &[EditorialEdge],
+) -> (BTreeMap<String, usize>, usize) {
     let mut root = ZoneTreeNode {
         children: Vec::new(),
         full_path: None,
     };
     let mut max_zone_depth = 0usize;
+    let mut node_zone_parts: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for n in nodes {
         let parts = zone_parts_of(n.zone.as_deref());
         if parts.is_empty() {
@@ -1241,7 +1249,113 @@ pub fn compute_zone_order(nodes: &[EditorialNode]) -> (BTreeMap<String, usize>, 
             cur = &mut cur.children[idx].1;
         }
         cur.full_path = Some(parts.join(" / "));
+        node_zone_parts.insert(n.id.as_str(), parts);
     }
+
+    if !edges.is_empty() && !node_zone_parts.is_empty() {
+        let mut edge_pairs: Vec<(&[String], &[String])> = Vec::new();
+        for e in edges {
+            if e.from == e.to {
+                continue;
+            }
+            if let (Some(zp_a), Some(zp_b)) = (
+                node_zone_parts.get(e.from.as_str()),
+                node_zone_parts.get(e.to.as_str()),
+            ) {
+                edge_pairs.push((zp_a.as_slice(), zp_b.as_slice()));
+            }
+        }
+
+        fn optimize_children(
+            node: &mut ZoneTreeNode,
+            prefix: &[String],
+            edge_pairs: &[(&[String], &[String])],
+        ) {
+            for i in 0..node.children.len() {
+                let mut child_prefix = prefix.to_vec();
+                child_prefix.push(node.children[i].0.clone());
+                optimize_children(&mut node.children[i].1, &child_prefix, edge_pairs);
+            }
+            let k = node.children.len();
+            if k < 2 {
+                return;
+            }
+            let d = prefix.len();
+            let mut weights = vec![vec![0usize; k]; k];
+            let mut name_to_idx: BTreeMap<&str, usize> = BTreeMap::new();
+            for (i, (name, _)) in node.children.iter().enumerate() {
+                name_to_idx.insert(name.as_str(), i);
+            }
+            let mut total_w = 0usize;
+            for &(za, zb) in edge_pairs {
+                if za.len() <= d || zb.len() <= d {
+                    continue;
+                }
+                if za[..d] != prefix[..] || zb[..d] != prefix[..] {
+                    continue;
+                }
+                if let (Some(&ia), Some(&ib)) = (
+                    name_to_idx.get(za[d].as_str()),
+                    name_to_idx.get(zb[d].as_str()),
+                ) {
+                    if ia != ib {
+                        weights[ia][ib] += 1;
+                        weights[ib][ia] += 1;
+                        total_w += 1;
+                    }
+                }
+            }
+            if total_w == 0 {
+                return;
+            }
+
+            let span_cost = |perm: &[usize]| -> usize {
+                let mut cost = 0usize;
+                for i in 0..k {
+                    for j in (i + 1)..k {
+                        let w = weights[perm[i]][perm[j]];
+                        if w > 0 {
+                            cost += w * (j - i);
+                        }
+                    }
+                }
+                cost
+            };
+
+            let mut perm: Vec<usize> = (0..k).collect();
+            let mut best_cost = span_cost(&perm);
+            for _ in 0..k {
+                let mut improved = false;
+                for i in 0..k {
+                    for j in (i + 1)..k {
+                        perm.swap(i, j);
+                        let c = span_cost(&perm);
+                        if c < best_cost {
+                            best_cost = c;
+                            improved = true;
+                        } else {
+                            perm.swap(i, j);
+                        }
+                    }
+                }
+                if !improved {
+                    break;
+                }
+            }
+
+            if perm != (0..k).collect::<Vec<_>>() {
+                let mut old: Vec<Option<(String, ZoneTreeNode)>> =
+                    node.children.drain(..).map(Some).collect();
+                node.children = perm
+                    .into_iter()
+                    .map(|idx| old[idx].take().unwrap())
+                    .collect();
+            }
+        }
+
+        optimize_children(&mut root, &[], &edge_pairs);
+    }
+
     let mut zone_order = BTreeMap::new();
     fn walk(node: &ZoneTreeNode, zone_order: &mut BTreeMap<String, usize>) {
         if let Some(ref fp) = node.full_path {
@@ -1258,6 +1372,156 @@ pub fn compute_zone_order(nodes: &[EditorialNode]) -> (BTreeMap<String, usize>, 
     let end_idx = zone_order.len();
     zone_order.insert(String::new(), end_idx);
     (zone_order, max_zone_depth)
+}
+
+/// Partition intervals `(lo, hi, side0_bias)` into two sides (`0` or `1`)
+/// minimizing same-side interleaving `(lo_a < lo_b && lo_b < hi_a && hi_a < hi_b)`.
+/// Preserves the bias-derived default assignment when it already has 0 conflicts.
+pub fn partition_two_page_intervals(intervals: &[(f64, f64, f64)]) -> Vec<u8> {
+    let n = intervals.len();
+    let default_sides: Vec<u8> = intervals
+        .iter()
+        .map(|&(_, _, bias)| if bias >= 0.0 { 0 } else { 1 })
+        .collect();
+    if n <= 1 {
+        return default_sides;
+    }
+
+    let norm: Vec<(f64, f64, f64)> = intervals
+        .iter()
+        .map(|&(a, b, bias)| (a.min(b), a.max(b), bias))
+        .collect();
+
+    let eps = 0.01;
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut default_conflicts = 0usize;
+    for i in 0..n {
+        let (li, hi, _) = norm[i];
+        for j in (i + 1)..n {
+            let (lj, hj, _) = norm[j];
+            let interleave = (li + eps < lj && lj + eps < hi && hi + eps < hj)
+                || (lj + eps < li && li + eps < hj && hj + eps < hi);
+            if interleave {
+                adj[i].push(j);
+                adj[j].push(i);
+                if default_sides[i] == default_sides[j] {
+                    default_conflicts += 1;
+                }
+            }
+        }
+    }
+
+    if default_conflicts == 0 {
+        return default_sides;
+    }
+
+    let eval = |sides: &[u8]| -> f64 {
+        let mut conf = 0usize;
+        let mut pen = 0.0_f64;
+        for i in 0..n {
+            let s = sides[i];
+            let bias = norm[i].2;
+            if s == 0 && bias < 0.0 {
+                pen += -bias;
+            } else if s == 1 && bias > 0.0 {
+                pen += bias;
+            }
+            for &j in &adj[i] {
+                if j > i && sides[j] == s {
+                    conf += 1;
+                }
+            }
+        }
+        (conf as f64) * 100.0 + pen
+    };
+
+    let local_search = |mut sides: Vec<u8>| -> (f64, Vec<u8>) {
+        let mut best_cost = eval(&sides);
+        for _pass in 0..8 {
+            let mut improved = false;
+            for i in 0..n {
+                sides[i] = 1 - sides[i];
+                let c = eval(&sides);
+                if c + 1e-6 < best_cost {
+                    best_cost = c;
+                    improved = true;
+                } else {
+                    sides[i] = 1 - sides[i];
+                }
+            }
+            for i in 0..n {
+                for j in (i + 1)..n {
+                    if sides[i] == sides[j] {
+                        continue;
+                    }
+                    sides[i] = 1 - sides[i];
+                    sides[j] = 1 - sides[j];
+                    let c = eval(&sides);
+                    if c + 1e-6 < best_cost {
+                        best_cost = c;
+                        improved = true;
+                    } else {
+                        sides[i] = 1 - sides[i];
+                        sides[j] = 1 - sides[j];
+                    }
+                }
+            }
+            if !improved {
+                break;
+            }
+        }
+        (best_cost, sides)
+    };
+
+    // Start 1: default sides
+    let (mut best_score, mut best_sides) = local_search(default_sides.clone());
+
+    // Start 2: greedy 2-coloring in descending conflict-degree order
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| {
+        adj[b]
+            .len()
+            .cmp(&adj[a].len())
+            .then_with(|| norm[b].2.abs().total_cmp(&norm[a].2.abs()))
+            .then_with(|| a.cmp(&b))
+    });
+    let mut greedy: Vec<Option<u8>> = vec![None; n];
+    for idx in order {
+        let mut c0 = 0usize;
+        let mut c1 = 0usize;
+        for &nb in &adj[idx] {
+            if let Some(s) = greedy[nb] {
+                if s == 0 {
+                    c0 += 1;
+                } else {
+                    c1 += 1;
+                }
+            }
+        }
+        let s = if c0 != c1 {
+            if c0 < c1 { 0 } else { 1 }
+        } else if norm[idx].2 >= 0.0 {
+            0
+        } else {
+            1
+        };
+        greedy[idx] = Some(s);
+    }
+    let greedy_vec: Vec<u8> = greedy.into_iter().map(|v| v.unwrap_or(0)).collect();
+    let (g_score, g_sides) = local_search(greedy_vec);
+    if g_score + 1e-6 < best_score {
+        best_score = g_score;
+        best_sides = g_sides;
+    }
+
+    // Start 3: reverse-bias start for escaping symmetric local traps
+    let flipped: Vec<u8> = default_sides.iter().map(|&s| 1 - s).collect();
+    let (f_score, f_sides) = local_search(flipped);
+    if f_score + 1e-6 < best_score {
+        best_sides = f_sides;
+    }
+
+    best_sides
 }
 
 pub fn analyze_section_topology(section: &EditorialSection) -> SectionTopology {

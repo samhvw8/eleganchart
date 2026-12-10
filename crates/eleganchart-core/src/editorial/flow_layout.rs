@@ -3,14 +3,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::profiles::{LayoutDensity, LayoutMode};
 
 use super::banded_layout::{build_banded_section_svg, SectionLayoutOptions};
+use super::deconflict::deconflict_routes;
 use super::emit_svg::{finalize_and_emit_section_svg, BuiltSvg, BusAxis, EmitParams};
 use super::geometry::{
-    assign_ranks, ceil4, compute_zone_order, format_edge_parts, merge_parallel_edges, node_size,
-    order_ranks, rects_overlap, round4, seg_intersects_rect, segments_of, zone_parts_of,
+    assign_ranks, ceil4, compute_zone_order_with_edges, format_edge_parts, merge_parallel_edges,
+    node_size, order_ranks, partition_two_page_intervals, rects_overlap, round4,
+    seg_intersects_rect, segments_of, zone_parts_of,
 };
 use super::types::{
     ClassEdge, Direction, EdgeKind, EdgeRoute, EditorialNode, EditorialNodeShape, EditorialPhaseColor,
-    EditorialSection, EditorialTone, LEdgeMode, LayoutNode, Point, Rect, Side, ZoneFrame,
+    EditorialSection, EditorialTone, LEdgeMode, LayoutNode, Point, Rect, Seg, Side, ZoneFrame,
 };
 
 struct RankSpan {
@@ -204,7 +206,7 @@ pub fn build_section_svg(
 
     let max_rank = nodes.iter().map(|n| n.rank).max().unwrap_or(0);
 
-    let (zone_order, max_zone_depth) = compute_zone_order(&section.nodes);
+    let (zone_order, max_zone_depth) = compute_zone_order_with_edges(&section.nodes, &merged_edges);
     let distinct_zoned_count = zone_order.len().saturating_sub(1);
 
     // Normalize stored n.zone strings identically to " / "-joined paths
@@ -1010,14 +1012,16 @@ pub fn build_section_svg(
         (c - cross_min) / (cross_max - cross_min).max(1.0)
     };
 
-    // Assign outer bus sides geometrically by actual cross-axis position
-    let mut bus_pair_side: BTreeMap<(String, String), Side> = BTreeMap::new();
-    let mut bus_side_counts = [0usize; 4];
+    // Assign outer bus sides via 2-page book embedding over rank intervals,
+    // preserving default geometric side preference whenever interleavings are zero.
     let mut bus_edge_indices: Vec<usize> = Vec::new();
-    for (fi, fe) in flow_edges.iter_mut().enumerate() {
+    let mut pair_order_keys: Vec<(String, String)> = Vec::new();
+    let mut pair_groups: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
+    for (fi, fe) in flow_edges.iter().enumerate() {
         if fe.ce.kind != EdgeKind::Bus {
             continue;
         }
+        bus_edge_indices.push(fi);
         let u_id = &nodes[fe.u_idx].raw.id;
         let v_id = &nodes[fe.v_idx].raw.id;
         let pair_key = if u_id <= v_id {
@@ -1025,39 +1029,122 @@ pub fn build_section_svg(
         } else {
             (v_id.clone(), u_id.clone())
         };
-        let side = if let Some(&s) = bus_pair_side.get(&pair_key) {
-            s
-        } else {
-            let pos_avg = (norm_cross_pos(fe.u_idx) + norm_cross_pos(fe.v_idx)) / 2.0;
-            let s = if dir == Direction::LR {
-                if pos_avg < 0.48 {
-                    Side::Top
-                } else if pos_avg > 0.52 {
-                    Side::Bottom
-                } else if bus_side_counts[side_idx(Side::Top)]
-                    <= bus_side_counts[side_idx(Side::Bottom)]
-                {
-                    Side::Top
-                } else {
-                    Side::Bottom
-                }
-            } else if pos_avg < 0.48 {
-                Side::Left
-            } else if pos_avg > 0.52 {
-                Side::Right
-            } else if bus_side_counts[side_idx(Side::Right)]
-                <= bus_side_counts[side_idx(Side::Left)]
-            {
-                Side::Right
+        if !pair_groups.contains_key(&pair_key) {
+            pair_order_keys.push(pair_key.clone());
+        }
+        pair_groups.entry(pair_key).or_default().push(fi);
+    }
+
+    let is_rank_side_clear = |ni: usize, s: Side| -> bool {
+        let col = &by_rank[nodes[ni].rank];
+        if dir == Direction::LR {
+            if s == Side::Top {
+                !col.iter().any(|&oi| oi != ni && nodes[oi].y < nodes[ni].y)
+                    && !self_loop_nodes.contains(&ni)
             } else {
-                Side::Left
-            };
-            bus_pair_side.insert(pair_key, s);
-            s
+                !col.iter()
+                    .any(|&oi| oi != ni && nodes[oi].y + nodes[oi].h > nodes[ni].y + nodes[ni].h)
+            }
+        } else if s == Side::Left {
+            !col.iter().any(|&oi| oi != ni && nodes[oi].x < nodes[ni].x)
+        } else {
+            !col.iter()
+                .any(|&oi| oi != ni && nodes[oi].x + nodes[oi].w > nodes[ni].x + nodes[ni].w)
+        }
+    };
+
+    let mut bus_side_counts = [0usize; 4];
+    let mut pair_intervals: Vec<(f64, f64, f64)> = Vec::with_capacity(pair_order_keys.len());
+    for key in &pair_order_keys {
+        let fis = &pair_groups[key];
+        let rep = &flow_edges[fis[0]];
+        let pos_avg = (norm_cross_pos(rep.u_idx) + norm_cross_pos(rep.v_idx)) / 2.0;
+        let min_r = fis.iter().map(|&fi| flow_edges[fi].ce.min_r).min().unwrap_or(0) as f64;
+        let max_r = fis.iter().map(|&fi| flow_edges[fi].ce.max_r).max().unwrap_or(0) as f64;
+        // side 0 = Top (LR) / Right (TD); side 1 = Bottom (LR) / Left (TD)
+        let default_side = if dir == Direction::LR {
+            if pos_avg < 0.48 {
+                Side::Top
+            } else if pos_avg > 0.52 {
+                Side::Bottom
+            } else if bus_side_counts[side_idx(Side::Top)]
+                <= bus_side_counts[side_idx(Side::Bottom)]
+            {
+                Side::Top
+            } else {
+                Side::Bottom
+            }
+        } else if pos_avg < 0.48 {
+            Side::Left
+        } else if pos_avg > 0.52 {
+            Side::Right
+        } else if bus_side_counts[side_idx(Side::Right)]
+            <= bus_side_counts[side_idx(Side::Left)]
+        {
+            Side::Right
+        } else {
+            Side::Left
         };
-        fe.ce.bus_side = Some(side);
-        bus_side_counts[side_idx(side)] += 1;
-        bus_edge_indices.push(fi);
+        bus_side_counts[side_idx(default_side)] += fis.len();
+        let is_side0 = if dir == Direction::LR {
+            default_side == Side::Top
+        } else {
+            default_side == Side::Right
+        };
+        let strength = if dir == Direction::LR {
+            if pos_avg < 0.48 || pos_avg > 0.52 {
+                (0.5 - pos_avg).abs().clamp(0.15, 0.5)
+            } else {
+                0.15
+            }
+        } else if pos_avg < 0.48 || pos_avg > 0.52 {
+            (pos_avg - 0.5).abs().clamp(0.15, 0.5)
+        } else {
+            0.15
+        };
+        let (s0, s1) = if dir == Direction::LR {
+            (Side::Top, Side::Bottom)
+        } else {
+            (Side::Right, Side::Left)
+        };
+        let d0 = (is_rank_side_clear(rep.u_idx, s0) as i32)
+            + (is_rank_side_clear(rep.v_idx, s0) as i32);
+        let d1 = (is_rank_side_clear(rep.u_idx, s1) as i32)
+            + (is_rank_side_clear(rep.v_idx, s1) as i32);
+        let bias = if is_side0 {
+            strength + ((d0 - d1) as f64).max(0.0) * 35.0
+        } else {
+            -(strength + ((d1 - d0) as f64).max(0.0) * 35.0)
+        };
+        pair_intervals.push((min_r, max_r, bias));
+    }
+
+    let chosen_sides = if pair_intervals.len() <= 2 {
+        pair_intervals
+            .iter()
+            .map(|&(_, _, bias)| if bias >= 0.0 { 0u8 } else { 1u8 })
+            .collect()
+    } else {
+        partition_two_page_intervals(&pair_intervals)
+    };
+
+    bus_side_counts = [0usize; 4];
+    for (pi, key) in pair_order_keys.iter().enumerate() {
+        let s = if dir == Direction::LR {
+            if chosen_sides[pi] == 0 {
+                Side::Top
+            } else {
+                Side::Bottom
+            }
+        } else if chosen_sides[pi] == 0 {
+            Side::Right
+        } else {
+            Side::Left
+        };
+        for &fi in &pair_groups[key] {
+            flow_edges[fi].ce.bus_side = Some(s);
+            bus_side_counts[side_idx(s)] += 1;
+        }
     }
 
     bus_edge_indices.sort_by(|&a, &b| {
@@ -1286,8 +1373,54 @@ pub fn build_section_svg(
             })
         };
 
+    let mut opposing_adj_pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+    if flow_edges.len() > 10 {
+        let mut directed_adj: BTreeSet<(usize, usize)> = BTreeSet::new();
+        for fe in &flow_edges {
+            if fe.ce.kind == EdgeKind::Adjacent {
+                directed_adj.insert((fe.u_idx, fe.v_idx));
+            }
+        }
+        for &(u, v) in &directed_adj {
+            if directed_adj.contains(&(v, u)) {
+                opposing_adj_pairs.insert((u, v));
+            }
+        }
+    }
+
+    let mut accepted_l_segs: Vec<(usize, usize, Seg, Seg)> = Vec::new();
+    let count_l_cross = |_u_i: usize, _v_i: usize, s1: Seg, s2: Seg, existing: &[(usize, usize, Seg, Seg)]| -> usize {
+        let hit = |a: Seg, b: Seg| -> bool {
+            let a_h = (a.y1 - a.y2).abs() < 0.5 && (a.x1 - a.x2).abs() > 0.5;
+            let a_v = (a.x1 - a.x2).abs() < 0.5 && (a.y1 - a.y2).abs() > 0.5;
+            let b_h = (b.y1 - b.y2).abs() < 0.5 && (b.x1 - b.x2).abs() > 0.5;
+            let b_v = (b.x1 - b.x2).abs() < 0.5 && (b.y1 - b.y2).abs() > 0.5;
+            if a_h && b_v {
+                b.x1 > a.x1.min(a.x2) + 1.0
+                    && b.x1 < a.x1.max(a.x2) - 1.0
+                    && a.y1 > b.y1.min(b.y2) + 1.0
+                    && a.y1 < b.y1.max(b.y2) - 1.0
+            } else if a_v && b_h {
+                a.x1 > b.x1.min(b.x2) + 1.0
+                    && a.x1 < b.x1.max(b.x2) - 1.0
+                    && b.y1 > a.y1.min(a.y2) + 1.0
+                    && b.y1 < a.y1.max(a.y2) - 1.0
+            } else {
+                false
+            }
+        };
+        let mut c = 0usize;
+        for &(_eu, _ev, es1, es2) in existing {
+            if hit(s1, es1) { c += 1; }
+            if hit(s1, es2) { c += 1; }
+            if hit(s2, es1) { c += 1; }
+            if hit(s2, es2) { c += 1; }
+        }
+        c
+    };
+
     for fe in &mut flow_edges {
-        if fe.ce.kind != EdgeKind::Adjacent {
+        if fe.ce.kind != EdgeKind::Adjacent || opposing_adj_pairs.contains(&(fe.u_idx, fe.v_idx)) {
             continue;
         }
         let nu = &nodes[fe.u_idx];
@@ -1306,18 +1439,65 @@ pub fn build_section_svg(
             } else {
                 Side::Bottom
             };
-            if side_free_for_l_edge(fe.u_idx, target_side_from, &l_edge_claims)
+            let exit_cand = if side_free_for_l_edge(fe.u_idx, target_side_from, &l_edge_claims)
                 && column_vertically_clear(nu.rank, nu.cy, nv.cy, fe.u_idx, fe.v_idx)
             {
-                fe.ce.l_edge_mode = Some(LEdgeMode::ExitCross);
-                fe.ce.l_cross_side = Some(target_side_from);
-                *l_edge_claims.entry((fe.u_idx, target_side_from)).or_default() += 1;
-            } else if side_free_for_l_edge(fe.v_idx, target_side_to, &l_edge_claims)
+                let y0 = if target_side_from == Side::Bottom {
+                    nu.y + nu.h
+                } else {
+                    nu.y
+                };
+                let x1 = if nv.rank > nu.rank { nv.x } else { nv.x + nv.w };
+                let s1 = Seg { x1: nu.cx, y1: y0, x2: nu.cx, y2: nv.cy };
+                let s2 = Seg { x1: nu.cx, y1: nv.cy, x2: x1, y2: nv.cy };
+                Some((LEdgeMode::ExitCross, fe.u_idx, target_side_from, s1, s2))
+            } else {
+                None
+            };
+            let enter_cand = if side_free_for_l_edge(fe.v_idx, target_side_to, &l_edge_claims)
                 && column_vertically_clear(nv.rank, nu.cy, nv.cy, fe.u_idx, fe.v_idx)
             {
-                fe.ce.l_edge_mode = Some(LEdgeMode::EnterCross);
-                fe.ce.l_cross_side = Some(target_side_to);
-                *l_edge_claims.entry((fe.v_idx, target_side_to)).or_default() += 1;
+                let x0 = if nv.rank > nu.rank { nu.x + nu.w } else { nu.x };
+                let y1 = if target_side_to == Side::Top { nv.y } else { nv.y + nv.h };
+                let s1 = Seg { x1: x0, y1: nu.cy, x2: nv.cx, y2: nu.cy };
+                let s2 = Seg { x1: nv.cx, y1: nu.cy, x2: nv.cx, y2: y1 };
+                Some((LEdgeMode::EnterCross, fe.v_idx, target_side_to, s1, s2))
+            } else {
+                None
+            };
+            let chosen = match (exit_cand, enter_cand) {
+                (Some(ec), Some(nc)) => {
+                    let ce = count_l_cross(fe.u_idx, fe.v_idx, ec.3, ec.4, &accepted_l_segs);
+                    let cn = count_l_cross(fe.u_idx, fe.v_idx, nc.3, nc.4, &accepted_l_segs);
+                    if ce <= cn && ce == 0 {
+                        Some(ec)
+                    } else if cn == 0 {
+                        Some(nc)
+                    } else {
+                        None
+                    }
+                }
+                (Some(ec), None) => {
+                    if count_l_cross(fe.u_idx, fe.v_idx, ec.3, ec.4, &accepted_l_segs) == 0 {
+                        Some(ec)
+                    } else {
+                        None
+                    }
+                }
+                (None, Some(nc)) => {
+                    if count_l_cross(fe.u_idx, fe.v_idx, nc.3, nc.4, &accepted_l_segs) == 0 {
+                        Some(nc)
+                    } else {
+                        None
+                    }
+                }
+                (None, None) => None,
+            };
+            if let Some((mode, owner, side, s1, s2)) = chosen {
+                fe.ce.l_edge_mode = Some(mode);
+                fe.ce.l_cross_side = Some(side);
+                *l_edge_claims.entry((owner, side)).or_default() += 1;
+                accepted_l_segs.push((fe.u_idx, fe.v_idx, s1, s2));
             }
         } else {
             if (nv.cx - nu.cx).abs() < (nu.w + nv.w) / 2.0 + 28.0 {
@@ -1333,18 +1513,65 @@ pub fn build_section_svg(
             } else {
                 Side::Right
             };
-            if side_free_for_l_edge(fe.u_idx, target_side_from, &l_edge_claims)
+            let exit_cand = if side_free_for_l_edge(fe.u_idx, target_side_from, &l_edge_claims)
                 && column_horizontally_clear(nu.rank, nu.cx, nv.cx, fe.u_idx, fe.v_idx)
             {
-                fe.ce.l_edge_mode = Some(LEdgeMode::ExitCross);
-                fe.ce.l_cross_side = Some(target_side_from);
-                *l_edge_claims.entry((fe.u_idx, target_side_from)).or_default() += 1;
-            } else if side_free_for_l_edge(fe.v_idx, target_side_to, &l_edge_claims)
+                let x0 = if target_side_from == Side::Right {
+                    nu.x + nu.w
+                } else {
+                    nu.x
+                };
+                let y1 = if nv.rank > nu.rank { nv.y } else { nv.y + nv.h };
+                let s1 = Seg { x1: x0, y1: nu.cy, x2: nv.cx, y2: nu.cy };
+                let s2 = Seg { x1: nv.cx, y1: nu.cy, x2: nv.cx, y2: y1 };
+                Some((LEdgeMode::ExitCross, fe.u_idx, target_side_from, s1, s2))
+            } else {
+                None
+            };
+            let enter_cand = if side_free_for_l_edge(fe.v_idx, target_side_to, &l_edge_claims)
                 && column_horizontally_clear(nv.rank, nu.cx, nv.cx, fe.u_idx, fe.v_idx)
             {
-                fe.ce.l_edge_mode = Some(LEdgeMode::EnterCross);
-                fe.ce.l_cross_side = Some(target_side_to);
-                *l_edge_claims.entry((fe.v_idx, target_side_to)).or_default() += 1;
+                let y0 = if nv.rank > nu.rank { nu.y + nu.h } else { nu.y };
+                let x1 = if target_side_to == Side::Left { nv.x } else { nv.x + nv.w };
+                let s1 = Seg { x1: nu.cx, y1: y0, x2: nu.cx, y2: nv.cy };
+                let s2 = Seg { x1: nu.cx, y1: nv.cy, x2: x1, y2: nv.cy };
+                Some((LEdgeMode::EnterCross, fe.v_idx, target_side_to, s1, s2))
+            } else {
+                None
+            };
+            let chosen = match (exit_cand, enter_cand) {
+                (Some(ec), Some(nc)) => {
+                    let ce = count_l_cross(fe.u_idx, fe.v_idx, ec.3, ec.4, &accepted_l_segs);
+                    let cn = count_l_cross(fe.u_idx, fe.v_idx, nc.3, nc.4, &accepted_l_segs);
+                    if ce <= cn && ce == 0 {
+                        Some(ec)
+                    } else if cn == 0 {
+                        Some(nc)
+                    } else {
+                        None
+                    }
+                }
+                (Some(ec), None) => {
+                    if count_l_cross(fe.u_idx, fe.v_idx, ec.3, ec.4, &accepted_l_segs) == 0 {
+                        Some(ec)
+                    } else {
+                        None
+                    }
+                }
+                (None, Some(nc)) => {
+                    if count_l_cross(fe.u_idx, fe.v_idx, nc.3, nc.4, &accepted_l_segs) == 0 {
+                        Some(nc)
+                    } else {
+                        None
+                    }
+                }
+                (None, None) => None,
+            };
+            if let Some((mode, owner, side, s1, s2)) = chosen {
+                fe.ce.l_edge_mode = Some(mode);
+                fe.ce.l_cross_side = Some(side);
+                *l_edge_claims.entry((owner, side)).or_default() += 1;
+                accepted_l_segs.push((fe.u_idx, fe.v_idx, s1, s2));
             }
         }
     }
@@ -2667,24 +2894,7 @@ pub fn build_section_svg(
     };
 
     let mut bus_gutter_lane: BTreeMap<(usize, &'static str), usize> = BTreeMap::new();
-    for list in gutter_left_slots.values_mut() {
-        list.sort_by(|&a, &b| {
-            let ta = flow_edges[a].ce.bus_track.unwrap_or(0);
-            let tb = flow_edges[b].ce.bus_track.unwrap_or(0);
-            tb.cmp(&ta)
-                .then_with(|| flow_edges[a].ce.idx.cmp(&flow_edges[b].ce.idx))
-        });
-        for (idx, &bi) in list.iter().enumerate() {
-            let fe = &flow_edges[bi];
-            let role = if nodes[fe.v_idx].rank > nodes[fe.u_idx].rank {
-                "out"
-            } else {
-                "in"
-            };
-            bus_gutter_lane.insert((fe.ce.idx, role), idx);
-        }
-    }
-    for (&g, list) in gutter_right_slots.iter_mut() {
+    let mut optimize_bus_slots = |g: isize, list: &mut Vec<usize>, is_left_side: bool| {
         let total = gutter_lanes.get(&g).copied().unwrap_or(1).max(1);
         list.sort_by(|&a, &b| {
             let ta = flow_edges[a].ce.bus_track.unwrap_or(0);
@@ -2692,15 +2902,499 @@ pub fn build_section_svg(
             tb.cmp(&ta)
                 .then_with(|| flow_edges[a].ce.idx.cmp(&flow_edges[b].ce.idx))
         });
-        for (idx, &bi) in list.iter().enumerate() {
+        let m = list.len();
+        if m == 0 {
+            return;
+        }
+        let slot_of = |bi: usize| -> (&'static str, &'static str, Point, f64) {
             let fe = &flow_edges[bi];
-            let role = if nodes[fe.v_idx].rank > nodes[fe.u_idx].rank {
+            let role = if is_left_side {
+                if nodes[fe.v_idx].rank > nodes[fe.u_idx].rank {
+                    "out"
+                } else {
+                    "in"
+                }
+            } else if nodes[fe.v_idx].rank > nodes[fe.u_idx].rank {
                 "in"
             } else {
                 "out"
             };
-            bus_gutter_lane.insert((fe.ce.idx, role), total - 1 - idx);
+            let pk_role = if role == "out" { "from" } else { "to" };
+            let p = port_coord[&format!("{}:{pk_role}", fe.ce.idx)];
+            let track_f = fe.ce.bus_track.unwrap_or(0) as f64;
+            let side = fe.ce.bus_side.unwrap_or(if dir == Direction::LR {
+                Side::Top
+            } else {
+                Side::Right
+            });
+            let outer = if dir == Direction::LR {
+                if side == Side::Top {
+                    box_min_y - 24.0 - track_f * 20.0
+                } else {
+                    box_max_y + 24.0 + track_f * 20.0
+                }
+            } else if side == Side::Left {
+                box_min_x - 24.0 - track_f * 20.0
+            } else {
+                box_max_x + 24.0 + track_f * 20.0
+            };
+            (role, pk_role, p, outer)
+        };
+        let stub_segs = |bi: usize, idx: usize| -> [Seg; 2] {
+            let (_, _, p, outer) = slot_of(bi);
+            let lane = if is_left_side { idx } else { total.saturating_sub(1).saturating_sub(idx) };
+            if dir == Direction::LR {
+                let gx = lane_x(g, lane);
+                [
+                    Seg { x1: p.x, y1: p.y, x2: gx, y2: p.y },
+                    Seg { x1: gx, y1: p.y, x2: gx, y2: outer },
+                ]
+            } else {
+                let gy = lane_y(g, lane);
+                [
+                    Seg { x1: p.x, y1: p.y, x2: p.x, y2: gy },
+                    Seg { x1: p.x, y1: gy, x2: outer, y2: gy },
+                ]
+            }
+        };
+        let stub_pair_cost = |sa: &[Seg; 2], sb: &[Seg; 2]| -> usize {
+            let mut score = 0usize;
+            for &a in sa {
+                for &b in sb {
+                    let a_h = (a.y1 - a.y2).abs() < 0.25 && (a.x1 - a.x2).abs() > 0.5;
+                    let a_v = (a.x1 - a.x2).abs() < 0.25 && (a.y1 - a.y2).abs() > 0.5;
+                    let b_h = (b.y1 - b.y2).abs() < 0.25 && (b.x1 - b.x2).abs() > 0.5;
+                    let b_v = (b.x1 - b.x2).abs() < 0.25 && (b.y1 - b.y2).abs() > 0.5;
+                    if a_h && b_v {
+                        if b.x1 > a.x1.min(a.x2) + 0.5 && b.x1 < a.x1.max(a.x2) - 0.5
+                            && a.y1 > b.y1.min(b.y2) + 0.5 && a.y1 < b.y1.max(b.y2) - 0.5
+                        {
+                            score += 100;
+                        }
+                    } else if a_v && b_h {
+                        if a.x1 > b.x1.min(b.x2) + 0.5 && a.x1 < b.x1.max(b.x2) - 0.5
+                            && b.y1 > a.y1.min(a.y2) + 0.5 && b.y1 < a.y1.max(a.y2) - 0.5
+                        {
+                            score += 100;
+                        }
+                    } else if a_h && b_h && (a.y1 - b.y1).abs() < 1.5 {
+                        let lo = a.x1.min(a.x2).max(b.x1.min(b.x2));
+                        let hi = a.x1.max(a.x2).min(b.x1.max(b.x2));
+                        if hi - lo > 1.5 {
+                            score += 10;
+                        }
+                    } else if a_v && b_v && (a.x1 - b.x1).abs() < 1.5 {
+                        let lo = a.y1.min(a.y2).max(b.y1.min(b.y2));
+                        let hi = a.y1.max(a.y2).min(b.y1.max(b.y2));
+                        if hi - lo > 1.5 {
+                            score += 10;
+                        }
+                    }
+                }
+            }
+            score
+        };
+        if m >= 2 {
+            for _pass in 0..4 {
+                let mut improved = false;
+                for i in 0..m {
+                    for j in (i + 1)..m {
+                        let bia = list[i];
+                        let bib = list[j];
+                        let mut before = stub_pair_cost(&stub_segs(bia, i), &stub_segs(bib, j));
+                        let mut after = stub_pair_cost(&stub_segs(bib, i), &stub_segs(bia, j));
+                        for (k, &bik) in list.iter().enumerate() {
+                            if k == i || k == j {
+                                continue;
+                            }
+                            let sk = stub_segs(bik, k);
+                            before += stub_pair_cost(&stub_segs(bia, i), &sk)
+                                + stub_pair_cost(&stub_segs(bib, j), &sk);
+                            after += stub_pair_cost(&stub_segs(bib, i), &sk)
+                                + stub_pair_cost(&stub_segs(bia, j), &sk);
+                        }
+                        if after < before {
+                            list.swap(i, j);
+                            improved = true;
+                        }
+                    }
+                }
+                if !improved {
+                    break;
+                }
+            }
         }
+        for (idx, &bi) in list.iter().enumerate() {
+            let (role, _, _, _) = slot_of(bi);
+            let lane = if is_left_side {
+                idx
+            } else {
+                total.saturating_sub(1).saturating_sub(idx)
+            };
+            bus_gutter_lane.insert((flow_edges[bi].ce.idx, role), lane);
+        }
+    };
+    for (&g, list) in gutter_left_slots.iter_mut() {
+        optimize_bus_slots(g, list, true);
+    }
+    for (&g, list) in gutter_right_slots.iter_mut() {
+        optimize_bus_slots(g, list, false);
+    }
+
+    // Compute exact crossing-minimizing gutter track assignments and port-slot permutations
+    // for all gutter-routed non-bus edges (Adjacent & SameRankNonAdjacent).
+    let build_non_bus_pts =
+        |fi: usize, pc: &BTreeMap<String, Point>, track_map: &BTreeMap<usize, f64>| -> Vec<Point> {
+            let ce = &flow_edges[fi].ce;
+            let ce_idx = ce.idx;
+            let ui = flow_edges[fi].u_idx;
+            let vi = flow_edges[fi].v_idx;
+            let p_from = pc[&format!("{ce_idx}:from")];
+            let p_to = pc[&format!("{ce_idx}:to")];
+            match ce.kind {
+                EdgeKind::SameRankAdjacent => vec![p_from, p_to],
+                EdgeKind::SameRankNonAdjacent => {
+                    if let Some(&t) = track_map.get(&ce_idx) {
+                        if dir == Direction::LR {
+                            vec![p_from, Point { x: t, y: p_from.y }, Point { x: t, y: p_to.y }, p_to]
+                        } else {
+                            vec![p_from, Point { x: p_from.x, y: t }, Point { x: p_to.x, y: t }, p_to]
+                        }
+                    } else {
+                        vec![p_from, p_to]
+                    }
+                }
+                EdgeKind::Adjacent => {
+                    if let Some(l_mode) = ce.l_edge_mode {
+                        let corner = if dir == Direction::LR {
+                            if l_mode == LEdgeMode::ExitCross {
+                                Point { x: p_from.x, y: p_to.y }
+                            } else {
+                                Point { x: p_to.x, y: p_from.y }
+                            }
+                        } else if l_mode == LEdgeMode::ExitCross {
+                            Point { x: p_to.x, y: p_from.y }
+                        } else {
+                            Point { x: p_from.x, y: p_to.y }
+                        };
+                        let cand_pts = vec![p_from, corner, p_to];
+                        let hits_foreign = segments_of(&cand_pts).into_iter().any(|s| {
+                            nodes.iter().enumerate().any(|(ni, n)| {
+                                ni != ui && ni != vi && seg_intersects_rect(s, node_rect(n), 2.0)
+                            })
+                        });
+                        if !hits_foreign {
+                            return cand_pts;
+                        }
+                    } else if dir == Direction::LR && (p_from.y - p_to.y).abs() <= 2.0 {
+                        let mid_y = round4((p_from.y + p_to.y) / 2.0);
+                        return vec![
+                            Point { x: p_from.x, y: mid_y },
+                            Point { x: p_to.x, y: mid_y },
+                        ];
+                    } else if dir != Direction::LR && (p_from.x - p_to.x).abs() <= 2.0 {
+                        let mid_x = round4((p_from.x + p_to.x) / 2.0);
+                        return vec![
+                            Point { x: mid_x, y: p_from.y },
+                            Point { x: mid_x, y: p_to.y },
+                        ];
+                    }
+                    if let Some(&t) = track_map.get(&ce_idx) {
+                        if dir == Direction::LR {
+                            vec![p_from, Point { x: t, y: p_from.y }, Point { x: t, y: p_to.y }, p_to]
+                        } else {
+                            vec![p_from, Point { x: p_from.x, y: t }, Point { x: p_to.x, y: t }, p_to]
+                        }
+                    } else {
+                        vec![p_from, p_to]
+                    }
+                }
+                _ => vec![p_from, p_to],
+            }
+        };
+
+    let ortho_cross_score = |pts_a: &[Point], pts_b: &[Point]| -> usize {
+        let mut score = 0usize;
+        for sa in segments_of(pts_a) {
+            let a_h = (sa.y1 - sa.y2).abs() < 1e-6;
+            let a_v = (sa.x1 - sa.x2).abs() < 1e-6;
+            for sb in segments_of(pts_b) {
+                let b_h = (sb.y1 - sb.y2).abs() < 1e-6;
+                let b_v = (sb.x1 - sb.x2).abs() < 1e-6;
+                if a_h && b_v {
+                    let x = sb.x1;
+                    let y = sa.y1;
+                    if x > sa.x1.min(sa.x2) + 0.5
+                        && x < sa.x1.max(sa.x2) - 0.5
+                        && y > sb.y1.min(sb.y2) + 0.5
+                        && y < sb.y1.max(sb.y2) - 0.5
+                    {
+                        score += 100;
+                    }
+                } else if a_v && b_h {
+                    let x = sa.x1;
+                    let y = sb.y1;
+                    if x > sb.x1.min(sb.x2) + 0.5
+                        && x < sb.x1.max(sb.x2) - 0.5
+                        && y > sa.y1.min(sa.y2) + 0.5
+                        && y < sa.y1.max(sa.y2) - 0.5
+                    {
+                        score += 100;
+                    }
+                } else if a_h && b_h && (sa.y1 - sb.y1).abs() < 1.5 {
+                    let lo = sa.x1.min(sa.x2).max(sb.x1.min(sb.x2));
+                    let hi = sa.x1.max(sa.x2).min(sb.x1.max(sb.x2));
+                    if hi - lo > 1.5 {
+                        score += 10;
+                    }
+                } else if a_v && b_v && (sa.x1 - sb.x1).abs() < 1.5 {
+                    let lo = sa.y1.min(sa.y2).max(sb.y1.min(sb.y2));
+                    let hi = sa.y1.max(sa.y2).min(sb.y1.max(sb.y2));
+                    if hi - lo > 1.5 {
+                        score += 10;
+                    }
+                }
+            }
+        }
+        score
+    };
+
+    let mut gutter_groups: BTreeMap<isize, Vec<usize>> = BTreeMap::new();
+    for (fi, fe) in flow_edges.iter().enumerate() {
+        if !matches!(fe.ce.kind, EdgeKind::SameRankNonAdjacent | EdgeKind::Adjacent) {
+            continue;
+        }
+        let ui = fe.u_idx;
+        let vi = fe.v_idx;
+        let p_from = port_coord[&format!("{}:from", fe.ce.idx)];
+        let p_to = port_coord[&format!("{}:to", fe.ce.idx)];
+        match fe.ce.kind {
+            EdgeKind::SameRankNonAdjacent => {
+                let g = fe.ce.gutter_idx.unwrap_or(nodes[ui].rank) as isize;
+                gutter_groups.entry(g).or_default().push(fi);
+            }
+            EdgeKind::Adjacent => {
+                let mut needs_gutter = true;
+                if let Some(l_mode) = fe.ce.l_edge_mode {
+                    let corner = if dir == Direction::LR {
+                        if l_mode == LEdgeMode::ExitCross {
+                            Point { x: p_from.x, y: p_to.y }
+                        } else {
+                            Point { x: p_to.x, y: p_from.y }
+                        }
+                    } else if l_mode == LEdgeMode::ExitCross {
+                        Point { x: p_to.x, y: p_from.y }
+                    } else {
+                        Point { x: p_from.x, y: p_to.y }
+                    };
+                    let cand_pts = vec![p_from, corner, p_to];
+                    let hits_foreign = segments_of(&cand_pts).into_iter().any(|s| {
+                        nodes.iter().enumerate().any(|(ni, n)| {
+                            ni != ui && ni != vi && seg_intersects_rect(s, node_rect(n), 2.0)
+                        })
+                    });
+                    if !hits_foreign {
+                        needs_gutter = false;
+                    }
+                } else if dir == Direction::LR && (p_from.y - p_to.y).abs() <= 2.0 {
+                    needs_gutter = false;
+                } else if dir != Direction::LR && (p_from.x - p_to.x).abs() <= 2.0 {
+                    needs_gutter = false;
+                }
+                if needs_gutter {
+                    let g = fe
+                        .ce
+                        .gutter_idx
+                        .unwrap_or_else(|| nodes[ui].rank.min(nodes[vi].rank))
+                        as isize;
+                    gutter_groups.entry(g).or_default().push(fi);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let assign_gutter_group = |g: isize,
+                               list: &mut Vec<usize>,
+                               pc: &BTreeMap<String, Point>,
+                               track_map: &mut BTreeMap<usize, f64>| {
+        let left_reserve = left_slot_counts.get(&g).copied().unwrap_or(0);
+        // Initial sort matching deterministic baseline tie-breaking
+        list.sort_by(|&a, &b| {
+            let ya = if dir == Direction::LR {
+                nodes[flow_edges[a].u_idx].cy + nodes[flow_edges[a].v_idx].cy
+            } else {
+                nodes[flow_edges[a].u_idx].cx + nodes[flow_edges[a].v_idx].cx
+            };
+            let yb = if dir == Direction::LR {
+                nodes[flow_edges[b].u_idx].cy + nodes[flow_edges[b].v_idx].cy
+            } else {
+                nodes[flow_edges[b].u_idx].cx + nodes[flow_edges[b].v_idx].cx
+            };
+            ya.total_cmp(&yb)
+                .then_with(|| flow_edges[a].ce.idx.cmp(&flow_edges[b].ce.idx))
+        });
+
+        let m = list.len();
+        if m == 0 {
+            return;
+        }
+        let lane_pos = |slot: usize| -> f64 {
+            if dir == Direction::LR {
+                lane_x(g, left_reserve + slot)
+            } else {
+                lane_y(g, left_reserve + slot)
+            }
+        };
+        let make_pts = |fi: usize, slot: usize| -> Vec<Point> {
+            let ce_idx = flow_edges[fi].ce.idx;
+            let p_from = pc[&format!("{ce_idx}:from")];
+            let p_to = pc[&format!("{ce_idx}:to")];
+            let t = lane_pos(slot);
+            if dir == Direction::LR {
+                vec![p_from, Point { x: t, y: p_from.y }, Point { x: t, y: p_to.y }, p_to]
+            } else {
+                vec![p_from, Point { x: p_from.x, y: t }, Point { x: p_to.x, y: t }, p_to]
+            }
+        };
+        if m >= 2 {
+            for _pass in 0..4 {
+                let mut improved = false;
+                for i in 0..m {
+                    for j in (i + 1)..m {
+                        let fi_a = list[i];
+                        let fi_b = list[j];
+                        let mut before = ortho_cross_score(&make_pts(fi_a, i), &make_pts(fi_b, j));
+                        let mut after = ortho_cross_score(&make_pts(fi_b, i), &make_pts(fi_a, j));
+                        for (k, &fi_k) in list.iter().enumerate() {
+                            if k == i || k == j {
+                                continue;
+                            }
+                            let pts_k = make_pts(fi_k, k);
+                            before += ortho_cross_score(&make_pts(fi_a, i), &pts_k)
+                                + ortho_cross_score(&make_pts(fi_b, j), &pts_k);
+                            after += ortho_cross_score(&make_pts(fi_b, i), &pts_k)
+                                + ortho_cross_score(&make_pts(fi_a, j), &pts_k);
+                        }
+                        if after + 50 < before {
+                            list.swap(i, j);
+                            improved = true;
+                        }
+                    }
+                }
+                if !improved {
+                    break;
+                }
+            }
+        }
+        for (slot, &fi) in list.iter().enumerate() {
+            track_map.insert(flow_edges[fi].ce.idx, lane_pos(slot));
+        }
+    };
+
+    let mut flow_gutter_track_coord: BTreeMap<usize, f64> = BTreeMap::new();
+    for (&g, list) in &mut gutter_groups {
+        assign_gutter_group(g, list, &port_coord, &mut flow_gutter_track_coord);
+        for _ in 0..list.len() {
+            next_gutter_lane(g);
+        }
+    }
+
+    // Track-aware port slot permutation on multi-port faces for gutter-routed non-bus edges
+    for list in &port_order_by_group {
+        if list.len() < 2 {
+            continue;
+        }
+        let candidates: Vec<(usize, String, usize)> = list
+            .iter()
+            .enumerate()
+            .filter_map(|(k, entry)| match entry.req.kind {
+                PortReqKind::Edge { ce_idx, .. } => {
+                    let fi = flow_by_ce_idx[&ce_idx];
+                    if matches!(
+                        flow_edges[fi].ce.kind,
+                        EdgeKind::Adjacent | EdgeKind::SameRankNonAdjacent
+                    ) && flow_gutter_track_coord.contains_key(&ce_idx)
+                    {
+                        Some((k, format!("{ce_idx}:{}", match entry.req.kind { PortReqKind::Edge { role, .. } => role, _ => "" }), fi))
+                    } else {
+                        None
+                    }
+                }
+                PortReqKind::Start { .. } => None,
+            })
+            .collect();
+        if candidates.len() < 2 {
+            continue;
+        }
+        let ni = match list[0].req.kind {
+            PortReqKind::Start { node_idx } => node_idx,
+            PortReqKind::Edge { node_idx, .. } => node_idx,
+        };
+        let shape = nodes[ni].raw.shape.unwrap_or(EditorialNodeShape::Box);
+        if matches!(shape, EditorialNodeShape::Diamond | EditorialNodeShape::Hexagon) {
+            continue;
+        }
+        let group_all_fis: Vec<usize> = list
+            .iter()
+            .filter_map(|entry| match entry.req.kind {
+                PortReqKind::Edge { ce_idx, .. } => {
+                    let fi = flow_by_ce_idx[&ce_idx];
+                    if matches!(
+                        flow_edges[fi].ce.kind,
+                        EdgeKind::Adjacent | EdgeKind::SameRankNonAdjacent | EdgeKind::SameRankAdjacent
+                    ) {
+                        Some(fi)
+                    } else {
+                        None
+                    }
+                }
+                PortReqKind::Start { .. } => None,
+            })
+            .collect();
+        for _pass in 0..3 {
+            let mut improved = false;
+            for i in 0..candidates.len() {
+                for j in (i + 1)..candidates.len() {
+                    let (_, ref pk_a, fi_a) = candidates[i];
+                    let (_, ref pk_b, fi_b) = candidates[j];
+                    let score_for = |pc: &BTreeMap<String, Point>| -> usize {
+                        let pts_a = build_non_bus_pts(fi_a, pc, &flow_gutter_track_coord);
+                        let pts_b = build_non_bus_pts(fi_b, pc, &flow_gutter_track_coord);
+                        let mut s = ortho_cross_score(&pts_a, &pts_b);
+                        for &fi_k in &group_all_fis {
+                            if fi_k == fi_a || fi_k == fi_b {
+                                continue;
+                            }
+                            let pts_k = build_non_bus_pts(fi_k, pc, &flow_gutter_track_coord);
+                            s += ortho_cross_score(&pts_a, &pts_k)
+                                + ortho_cross_score(&pts_b, &pts_k);
+                        }
+                        s
+                    };
+                    let before = score_for(&port_coord);
+                    let pt_a = port_coord[pk_a];
+                    let pt_b = port_coord[pk_b];
+                    port_coord.insert(pk_a.clone(), pt_b);
+                    port_coord.insert(pk_b.clone(), pt_a);
+                    let after = score_for(&port_coord);
+                    if after + 50 < before {
+                        improved = true;
+                    } else {
+                        port_coord.insert(pk_a.clone(), pt_a);
+                        port_coord.insert(pk_b.clone(), pt_b);
+                    }
+                }
+            }
+            if !improved {
+                break;
+            }
+        }
+    }
+
+    // Re-polish gutter track assignments after port slot permutation
+    for (&g, list) in &mut gutter_groups {
+        assign_gutter_group(g, list, &port_coord, &mut flow_gutter_track_coord);
     }
 
     // Order non-bus gutter edges consistently to minimize gutter crossings
@@ -2779,9 +3473,11 @@ pub fn build_section_svg(
                 let p_from = port_coord[&format!("{ce_idx}:from")];
                 let p_to = port_coord[&format!("{ce_idx}:to")];
                 let g = flow_edges[fi].ce.gutter_idx.unwrap_or(nodes[ui].rank) as isize;
-                let lane = next_gutter_lane(g);
                 if dir == Direction::LR {
-                    let gx = lane_x(g, lane);
+                    let gx = flow_gutter_track_coord
+                        .get(&ce_idx)
+                        .copied()
+                        .unwrap_or_else(|| lane_x(g, next_gutter_lane(g)));
                     vec![
                         p_from,
                         Point { x: gx, y: p_from.y },
@@ -2789,7 +3485,10 @@ pub fn build_section_svg(
                         p_to,
                     ]
                 } else {
-                    let gy = lane_y(g, lane);
+                    let gy = flow_gutter_track_coord
+                        .get(&ce_idx)
+                        .copied()
+                        .unwrap_or_else(|| lane_y(g, next_gutter_lane(g)));
                     vec![
                         p_from,
                         Point { x: p_from.x, y: gy },
@@ -2839,7 +3538,10 @@ pub fn build_section_svg(
                     if !hits_foreign {
                         cand_pts
                     } else if dir == Direction::LR {
-                        let gx = lane_x(g, next_gutter_lane(g));
+                        let gx = flow_gutter_track_coord
+                            .get(&ce_idx)
+                            .copied()
+                            .unwrap_or_else(|| lane_x(g, next_gutter_lane(g)));
                         vec![
                             p_from,
                             Point { x: gx, y: p_from.y },
@@ -2847,7 +3549,10 @@ pub fn build_section_svg(
                             p_to,
                         ]
                     } else {
-                        let gy = lane_y(g, next_gutter_lane(g));
+                        let gy = flow_gutter_track_coord
+                            .get(&ce_idx)
+                            .copied()
+                            .unwrap_or_else(|| lane_y(g, next_gutter_lane(g)));
                         vec![
                             p_from,
                             Point { x: p_from.x, y: gy },
@@ -2869,7 +3574,10 @@ pub fn build_section_svg(
                             },
                         ]
                     } else {
-                        let gx = lane_x(g, next_gutter_lane(g));
+                        let gx = flow_gutter_track_coord
+                            .get(&ce_idx)
+                            .copied()
+                            .unwrap_or_else(|| lane_x(g, next_gutter_lane(g)));
                         vec![
                             p_from,
                             Point { x: gx, y: p_from.y },
@@ -2890,7 +3598,10 @@ pub fn build_section_svg(
                         },
                     ]
                 } else {
-                    let gy = lane_y(g, next_gutter_lane(g));
+                    let gy = flow_gutter_track_coord
+                        .get(&ce_idx)
+                        .copied()
+                        .unwrap_or_else(|| lane_y(g, next_gutter_lane(g)));
                     vec![
                         p_from,
                         Point { x: p_from.x, y: gy },
@@ -3111,6 +3822,7 @@ pub fn build_section_svg(
     }
 
     routes.sort_by_key(|r| r.ce.idx);
+    deconflict_routes(&mut routes, &nodes);
 
     for r in &mut routes {
         let path_len: f64 = r
