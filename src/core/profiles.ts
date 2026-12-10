@@ -3,6 +3,8 @@ import path from "node:path";
 
 export type ThemeMode = "auto" | "light" | "dark";
 export type LayoutDensity = "compact" | "balanced" | "spacious";
+export type LayoutMode = "flow" | "bands" | "columns";
+export type EdgeStyle = "rounded" | "sharp" | "curved";
 
 export type DiagramPreset = {
   name: string;
@@ -10,6 +12,8 @@ export type DiagramPreset = {
   profile: string;
   theme: ThemeMode;
   density: LayoutDensity;
+  layout?: LayoutMode;
+  edgeStyle?: EdgeStyle;
 };
 
 export type ThemeTokens = {
@@ -43,6 +47,8 @@ export type RenderOptions = {
   theme?: ThemeMode;
   profile?: ThemeProfile | string;
   density?: LayoutDensity;
+  layout?: LayoutMode;
+  edgeStyle?: EdgeStyle;
   preset?: string;
 };
 
@@ -373,6 +379,33 @@ export const BUILTIN_PRESETS: Record<string, DiagramPreset> = {
     theme: "dark",
     density: "compact",
   },
+  "spec-bands": {
+    name: "spec-bands",
+    description: "Horizontal stacked stage bands with sharp 90-degree corridor elbows for wide systems",
+    profile: "default",
+    theme: "light",
+    density: "compact",
+    layout: "bands",
+    edgeStyle: "sharp",
+  },
+  "spec-columns": {
+    name: "spec-columns",
+    description: "Vertical side-by-side stage columns with sharp 90-degree inter-column corridor elbows",
+    profile: "default",
+    theme: "light",
+    density: "compact",
+    layout: "columns",
+    edgeStyle: "sharp",
+  },
+  circuit: {
+    name: "circuit",
+    description: "Blueprint dark PCB-trace style with sharp 90-degree elbows and horizontal stage bands",
+    profile: "blueprint",
+    theme: "dark",
+    density: "compact",
+    layout: "bands",
+    edgeStyle: "sharp",
+  },
 };
 
 export function resolveLayoutDensity(val?: string): LayoutDensity {
@@ -384,10 +417,30 @@ export function resolveLayoutDensity(val?: string): LayoutDensity {
   throw new Error(`Unsupported --density "${val}". Use compact, balanced, or spacious.`);
 }
 
+export function resolveLayoutMode(val?: string): LayoutMode {
+  if (!val) return "flow";
+  const key = val.trim().toLowerCase();
+  if (key === "flow" || key === "bands" || key === "columns") {
+    return key;
+  }
+  throw new Error(`Unsupported --layout "${val}". Use flow, bands, or columns.`);
+}
+
+export function resolveEdgeStyle(val?: string): EdgeStyle {
+  if (!val) return "rounded";
+  const key = val.trim().toLowerCase();
+  if (key === "rounded" || key === "sharp" || key === "curved") {
+    return key;
+  }
+  throw new Error(`Unsupported --edge-style "${val}". Use rounded, sharp, or curved.`);
+}
+
 export function resolveRenderOptions(options?: RenderOptions): {
   theme: ThemeMode;
   profile?: ThemeProfile;
   density: LayoutDensity;
+  layout: LayoutMode;
+  edgeStyle: EdgeStyle;
   presetName?: string;
 } {
   let preset: DiagramPreset | undefined;
@@ -406,12 +459,16 @@ export function resolveRenderOptions(options?: RenderOptions): {
     throw new Error(`Unsupported --theme "${themeRaw}". Use auto, light, or dark.`);
   }
   const density = resolveLayoutDensity(options?.density ?? preset?.density ?? "balanced");
+  const layout = resolveLayoutMode(options?.layout ?? preset?.layout ?? "flow");
+  const edgeStyle = resolveEdgeStyle(options?.edgeStyle ?? preset?.edgeStyle ?? "rounded");
   const profile = resolveThemeProfile(options?.profile ?? preset?.profile);
 
   return {
     theme: themeRaw,
     profile,
     density,
+    layout,
+    edgeStyle,
     presetName: preset?.name,
   };
 }

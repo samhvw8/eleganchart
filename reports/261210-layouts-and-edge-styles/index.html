@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Eleganchart: Layout Modes (bands, columns) &amp; Edge Styles (sharp, curved)</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --ink: #0f172a;
+      --muted: #475569;
+      --border: #cbd5e1;
+      --accent: #2563eb;
+      --teal: #0f766e;
+      --dark-card: #08121f;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.55;
+      padding: 32px 24px 64px;
+    }
+    .wrap { max-width: 1280px; margin: 0 auto; display: flex; flex-direction: column; gap: 28px; }
+    header {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px 28px;
+    }
+    .eyebrow {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--accent);
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+    h1 { font-size: 24px; font-weight: 700; margin-bottom: 8px; }
+    .sub { color: var(--muted); font-size: 14px; max-width: 82ch; }
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 14px;
+      margin-top: 18px;
+    }
+    .kpi {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 16px;
+    }
+    .kpi-label { font-size: 12px; color: var(--muted); font-weight: 600; }
+    .kpi-val { font-size: 20px; font-weight: 700; margin-top: 2px; font-family: ui-monospace, monospace; }
+    section {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 22px 26px;
+    }
+    h2 { font-size: 18px; margin-bottom: 6px; }
+    .sec-note { font-size: 13px; color: var(--muted); margin-bottom: 16px; }
+    .pair-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+      gap: 18px;
+    }
+    .shot {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      background: #ffffff;
+      display: flex;
+      flex-direction: column;
+    }
+    .shot.dark { background: var(--dark-card); color: #e2e8f0; border-color: #1e3a5f; }
+    .shot-head {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+      font-weight: 600;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: var(--bg);
+    }
+    .shot.dark .shot-head { background: #0f1d32; border-color: #1e3a5f; color: #f8fafc; }
+    .tag {
+      font-family: ui-monospace, monospace;
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #dbeafe;
+      color: #1e40af;
+    }
+    .shot.dark .tag { background: #1e3a5f; color: #93c5fd; }
+    .shot img { width: 100%; height: auto; display: block; object-fit: contain; }
+    .shot-cap { font-size: 12px; padding: 10px 14px; color: var(--muted); border-top: 1px solid var(--border); }
+    .shot.dark .shot-cap { color: #cbd5e1; border-color: #1e3a5f; }
+    .shot.dark code { background: #1e3a5f; color: #f8fafc; }
+    .diag-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+      gap: 20px;
+      align-items: start;
+    }
+    .diag-box {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      background: var(--bg);
+    }
+    .diag-box h3 { font-size: 14px; margin-bottom: 10px; }
+    svg.inline-chart { width: 100%; height: auto; display: block; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 16px; }
+    th, td { border-bottom: 1px solid var(--border); padding: 8px 10px; text-align: left; }
+    th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); background: var(--bg); }
+    td.num { font-family: ui-monospace, monospace; text-align: right; }
+    code { font-family: ui-monospace, monospace; font-size: 0.9em; background: #e2e8f0; padding: 1px 5px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="eyebrow">Eleganchart Verification Report · 261210</div>
+      <h1>Orthogonal Layout Modes &amp; Edge Elbow Styles</h1>
+      <p class="sub">
+        Added two independent axes alongside <code>--density</code>, <code>--profile</code>, and <code>--theme</code>:
+        placement mode (<code>--layout flow|bands|columns</code>) and edge corner geometry (<code>--edge-style rounded|sharp|curved</code>),
+        plus three presets (<code>spec-bands</code>, <code>spec-columns</code>, <code>circuit</code>) bringing total presets to 12.
+      </p>
+      <div class="kpis">
+        <div class="kpi"><div class="kpi-label">C4 Mega Width Reduction (bands)</div><div class="kpi-val">-55.5% (2964 &rarr; 1320px)</div></div>
+        <div class="kpi"><div class="kpi-label">C4 Mega Footprint (columns)</div><div class="kpi-val">2276 &times; 876 (-23.2% W)</div></div>
+        <div class="kpi"><div class="kpi-label">Full Suite Verification</div><div class="kpi-val">37 / 37 Passed</div></div>
+        <div class="kpi"><div class="kpi-label">Presets / Profiles / Axes</div><div class="kpi-val">12 / 8 / 3&times;3</div></div>
+      </div>
+    </header>
+
+    <section>
+      <h2>1. Before &amp; After: 24-Node C4 FinTech Architecture</h2>
+      <p class="sec-note">
+        Baseline <code>--preset c4</code> renders a single wide 11-rank <code>flow</code> canvas (2964px wide).
+        <code>--preset spec-bands</code> folds stages into stacked horizontal bands with horizontal inter-band corridors (1320px wide, zero horizontal scroll).
+        <code>--preset spec-columns</code> aligns stages into uniform vertical columns with sharp 90&deg; inter-column corridors, and <code>--preset circuit</code> pairs <code>bands</code> + <code>sharp</code> with the dark <code>blueprint</code> profile.
+      </p>
+      <div class="pair-grid">
+        <figure class="shot">
+          <div class="shot-head"><span>Before &middot; <code>--preset c4</code> (flow + rounded)</span><span class="tag">2964 &times; 1052</span></div>
+          <img src="c4-flow.png" alt="C4 FinTech baseline flow layout">
+          <figcaption class="shot-cap">Wide multi-rank Sugiyama flow with 6 nested C4 boundaries and rounded corner arcs.</figcaption>
+        </figure>
+        <figure class="shot">
+          <div class="shot-head"><span>After &middot; <code>--preset spec-bands</code> (bands + sharp)</span><span class="tag">1320 &times; 1692</span></div>
+          <img src="c4-spec-bands.png" alt="C4 FinTech horizontal bands layout">
+          <figcaption class="shot-cap">6 stacked stage bands with parallel horizontal inter-band corridors, right/left bypass rails, and 90&deg; corners.</figcaption>
+        </figure>
+        <figure class="shot">
+          <div class="shot-head"><span>After &middot; <code>--preset spec-columns</code> (columns + sharp)</span><span class="tag">2276 &times; 876</span></div>
+          <img src="c4-spec-columns.png" alt="C4 FinTech vertical columns layout">
+          <figcaption class="shot-cap">6 equal-height stage columns with crisp vertical corridor tracks and top/bottom horizontal bypass lanes.</figcaption>
+        </figure>
+        <figure class="shot dark">
+          <div class="shot-head"><span>After &middot; <code>--preset circuit</code> (blueprint dark bands + sharp)</span><span class="tag">1320 &times; 1692</span></div>
+          <img src="c4-circuit.png" alt="C4 FinTech dark blueprint circuit preset">
+          <figcaption class="shot-cap">PCB trace aesthetic combining <code>blueprint</code> dark tokens, horizontal stage bands, and 0px corner radius.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section>
+      <h2>2. Before &amp; After: Checkout Statechart Across Layout &amp; Edge Matrix</h2>
+      <p class="sec-note">
+        Compact statecharts expose every transition pill clearly across all three placement modes (<code>flow</code>, <code>bands</code>, <code>columns</code>) and all three corner styles (<code>rounded</code>, <code>sharp</code>, <code>curved</code>).
+      </p>
+      <div class="pair-grid">
+        <figure class="shot">
+          <div class="shot-head"><span>Before &middot; <code>--preset c4</code> (flow + rounded)</span><span class="tag">908 &times; 376</span></div>
+          <img src="checkout-flow.png" alt="Checkout baseline flow rounded">
+          <figcaption class="shot-cap">Default left-to-right Sugiyama flow with 10px orthogonal corner arcs.</figcaption>
+        </figure>
+        <figure class="shot">
+          <div class="shot-head"><span>After &middot; <code>--layout bands --edge-style sharp</code></span><span class="tag">560 &times; 762</span></div>
+          <img src="checkout-bands.png" alt="Checkout stacked horizontal bands sharp">
+          <figcaption class="shot-cap">Compact 560px column-width layout stacking Referral, Checkout, and Settled stages.</figcaption>
+        </figure>
+        <figure class="shot">
+          <div class="shot-head"><span>After &middot; <code>--layout columns --edge-style sharp</code></span><span class="tag">1216 &times; 420</span></div>
+          <img src="checkout-columns.png" alt="Checkout side-by-side vertical columns sharp">
+          <figcaption class="shot-cap">4 aligned stage columns with sharp 90&deg; corridor steps and top/bottom bypass highways.</figcaption>
+        </figure>
+        <figure class="shot">
+          <div class="shot-head"><span>After &middot; <code>--layout flow --edge-style curved</code></span><span class="tag">908 &times; 376</span></div>
+          <img src="checkout-curved.png" alt="Checkout curved spline edges">
+          <figcaption class="shot-cap">Cubic Z-splines on stepped transitions and generous R16+ arcs on outer loops.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section>
+      <h2>3. Architecture, Resolution State Machine &amp; Dimension Benchmarks</h2>
+      <p class="sec-note">
+        Visual verification note: GUI video recording is skipped because CLI output targets are static XML SVG documents rendered in headless Chromium high-DPI captures.
+      </p>
+      <div class="diag-row">
+        <div class="diag-box">
+          <h3>Mode &amp; Preset Resolution State Machine (Before vs. After)</h3>
+          <svg class="inline-chart" viewBox="0 0 600 230" xmlns="http://www.w3.org/2000/svg">
+            <rect width="600" height="230" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+            <text x="16" y="24" font-size="11" font-weight="700" fill="#475569" font-family="ui-monospace, monospace">BEFORE (3-AXIS) &rarr; AFTER (5-AXIS ORTHOGONAL PIPELINE)</text>
+            <rect x="18" y="42" width="145" height="52" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+            <text x="90" y="64" font-size="12" font-weight="700" text-anchor="middle" fill="#0f172a">Preset + CLI Flags</text>
+            <text x="90" y="81" font-size="10" text-anchor="middle" fill="#475569">9 presets &rarr; 12 presets</text>
+            <line x1="163" y1="68" x2="205" y2="68" stroke="#2563eb" stroke-width="1.8"/>
+            <polygon points="205,68 198,64 198,72" fill="#2563eb"/>
+            <rect x="205" y="42" width="165" height="52" rx="8" fill="#ecfeff" stroke="#0f766e" stroke-width="1.5"/>
+            <text x="287" y="64" font-size="12" font-weight="700" text-anchor="middle" fill="#0f172a">Layout Engine Dispatch</text>
+            <text x="287" y="81" font-size="10" text-anchor="middle" fill="#475569">flow | bands | columns</text>
+            <line x1="370" y1="68" x2="412" y2="68" stroke="#0f766e" stroke-width="1.8"/>
+            <polygon points="412,68 405,64 405,72" fill="#0f766e"/>
+            <rect x="412" y="42" width="170" height="52" rx="8" fill="#fef3c7" stroke="#b45309" stroke-width="1.5"/>
+            <text x="497" y="64" font-size="12" font-weight="700" text-anchor="middle" fill="#0f172a">formatEdgePath()</text>
+            <text x="497" y="81" font-size="10" text-anchor="middle" fill="#475569">rounded | sharp | curved</text>
+            <rect x="18" y="124" width="265" height="82" rx="8" fill="#f8fafc" stroke="#64748b" stroke-dasharray="4 3"/>
+            <text x="30" y="146" font-size="11" font-weight="700" fill="#0f172a">Stage Placement (NEW)</text>
+            <text x="30" y="164" font-size="11" fill="#334155">&bull; bands: uniform band width, horiz corridors</text>
+            <text x="30" y="180" font-size="11" fill="#334155">&bull; columns: uniform col height, vert corridors</text>
+            <text x="30" y="196" font-size="11" fill="#334155">&bull; non-overlapping bus margin stubs</text>
+            <rect x="305" y="124" width="277" height="82" rx="8" fill="#f8fafc" stroke="#0f766e" stroke-width="1.4"/>
+            <text x="317" y="146" font-size="11" font-weight="700" fill="#0f172a">Shared Emitter: finalizeAndEmitSectionSvg</text>
+            <text x="317" y="164" font-size="11" fill="#334155">&bull; Dynamic zone header wrapping (no clip)</text>
+            <text x="317" y="180" font-size="11" fill="#334155">&bull; Collision-free pill solver + dir chevrons</text>
+            <text x="317" y="196" font-size="11" fill="#334155">&bull; Shared 9 node shapes + interactive HTML</text>
+          </svg>
+        </div>
+
+        <div class="diag-box">
+          <h3>Rendered Canvas Width Comparison (Lower Fits Narrow Screens Better)</h3>
+          <svg class="inline-chart" viewBox="0 0 600 230" xmlns="http://www.w3.org/2000/svg">
+            <rect width="600" height="230" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+            <text x="16" y="24" font-size="11" font-weight="700" fill="#475569" font-family="ui-monospace, monospace">SVG CANVAS WIDTH (PX) ACROSS SAME INPUTS</text>
+            <text x="16" y="54" font-size="11" fill="#0f172a">C4 flow (before)</text>
+            <rect x="170" y="42" width="380" height="16" rx="3" fill="#94a3b8"/>
+            <text x="556" y="54" font-size="11" font-family="ui-monospace, monospace" fill="#0f172a">2964</text>
+
+            <text x="16" y="84" font-size="11" fill="#0f172a">C4 spec-columns</text>
+            <rect x="170" y="72" width="292" height="16" rx="3" fill="#2563eb"/>
+            <text x="468" y="84" font-size="11" font-family="ui-monospace, monospace" fill="#0f172a">2276 (-23%)</text>
+
+            <text x="16" y="114" font-size="11" fill="#0f172a">C4 spec-bands</text>
+            <rect x="170" y="102" width="169" height="16" rx="3" fill="#0f766e"/>
+            <text x="345" y="114" font-size="11" font-family="ui-monospace, monospace" fill="#0f172a">1320 (-55.5%)</text>
+
+            <text x="16" y="152" font-size="11" fill="#0f172a">Checkout columns</text>
+            <rect x="170" y="140" width="156" height="16" rx="3" fill="#3b82f6"/>
+            <text x="332" y="152" font-size="11" font-family="ui-monospace, monospace" fill="#0f172a">1216</text>
+
+            <text x="16" y="182" font-size="11" fill="#0f172a">Checkout flow/curved</text>
+            <rect x="170" y="170" width="116" height="16" rx="3" fill="#94a3b8"/>
+            <text x="292" y="182" font-size="11" font-family="ui-monospace, monospace" fill="#0f172a">908</text>
+
+            <text x="16" y="212" font-size="11" fill="#0f172a">Checkout bands</text>
+            <rect x="170" y="200" width="72" height="16" rx="3" fill="#0f766e"/>
+            <text x="248" y="212" font-size="11" font-family="ui-monospace, monospace" fill="#0f172a">560 (-38.3%)</text>
+          </svg>
+        </div>
+      </div>
+
+      <table>
+        <thead>
+          <tr><th>Render Case</th><th>Layout</th><th>Edge Style</th><th>Width (px)</th><th>Height (px)</th><th>SVG Size (bytes)</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>C4 FinTech Mega (<code>--preset c4</code>)</td><td>flow</td><td>rounded</td><td class="num">2964</td><td class="num">1052</td><td class="num">92,095</td></tr>
+          <tr><td>C4 FinTech Mega (<code>--preset spec-bands</code>)</td><td>bands</td><td>sharp</td><td class="num">1320</td><td class="num">1692</td><td class="num">82,099</td></tr>
+          <tr><td>C4 FinTech Mega (<code>--preset spec-columns</code>)</td><td>columns</td><td>sharp</td><td class="num">2276</td><td class="num">876</td><td class="num">80,751</td></tr>
+          <tr><td>C4 FinTech Mega (<code>--preset circuit</code>)</td><td>bands</td><td>sharp</td><td class="num">1320</td><td class="num">1692</td><td class="num">84,146</td></tr>
+          <tr><td>Checkout Statechart (<code>--preset c4</code>)</td><td>flow</td><td>rounded</td><td class="num">908</td><td class="num">376</td><td class="num">39,401</td></tr>
+          <tr><td>Checkout Statechart (<code>bands + sharp</code>)</td><td>bands</td><td>sharp</td><td class="num">560</td><td class="num">762</td><td class="num">36,611</td></tr>
+          <tr><td>Checkout Statechart (<code>columns + sharp</code>)</td><td>columns</td><td>sharp</td><td class="num">1216</td><td class="num">420</td><td class="num">37,211</td></tr>
+          <tr><td>Checkout Statechart (<code>flow + curved</code>)</td><td>flow</td><td>curved</td><td class="num">908</td><td class="num">376</td><td class="num">36,900</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </div>
+</body>
+</html>

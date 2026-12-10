@@ -12,7 +12,9 @@ import {
   BUILTIN_PRESETS,
   BUILTIN_PROFILES,
   resolveRenderOptions,
+  type EdgeStyle,
   type LayoutDensity,
+  type LayoutMode,
   type ThemeMode,
 } from "./core/profiles.ts";
 import { renderSequenceHtml, renderSequenceSvg } from "./core/sequence-svg.ts";
@@ -42,6 +44,8 @@ Render options:
   --from <auto|mermaid|json>   Input format override (default: auto)
   --format <svg|html>          Output format (default: svg)
   --preset <name>              Built-in preset (${Object.keys(BUILTIN_PRESETS).join(", ")})
+  --layout <mode>              Placement mode: flow (default), bands (horizontal rows), columns (vertical columns)
+  --edge-style <style>         Edge elbow style: rounded (default), sharp (90deg corners), curved (bezier splines)
   --density <mode>             Layout spacing: compact, balanced (default), spacious
   --theme <auto|light|dark>    Color scheme (default: auto, or preset default)
   --profile <name|file.json>   Built-in (${Object.keys(BUILTIN_PROFILES).join(", ")}) or custom JSON profile
@@ -97,6 +101,8 @@ function runRenderCommand(forcedFrom: "auto" | "mermaid" | "json", argv: string[
       from: { type: "string", default: forcedFrom },
       format: { type: "string", default: "svg" },
       preset: { type: "string" },
+      layout: { type: "string" },
+      "edge-style": { type: "string" },
       density: { type: "string" },
       theme: { type: "string" },
       profile: { type: "string" },
@@ -123,12 +129,14 @@ function runRenderCommand(forcedFrom: "auto" | "mermaid" | "json", argv: string[
 
   const resolved = resolveRenderOptions({
     preset: args.values.preset,
+    layout: args.values.layout as LayoutMode | undefined,
+    edgeStyle: args.values["edge-style"] as EdgeStyle | undefined,
     theme: args.values.theme as ThemeMode | undefined,
     profile: args.values.profile,
     density: args.values.density as LayoutDensity | undefined,
   });
-  const { theme, profile, density } = resolved;
-  const renderOpts = { theme, profile, density };
+  const { theme, profile, density, layout, edgeStyle } = resolved;
+  const renderOpts = { theme, profile, density, layout, edgeStyle };
 
   let dirOverride: "LR" | "TD" | undefined;
   if (args.values.direction !== undefined) {
@@ -288,9 +296,15 @@ async function main() {
       console.log(
         JSON.stringify(
           {
-            presets: Object.values(BUILTIN_PRESETS),
+            presets: Object.values(BUILTIN_PRESETS).map((p) => ({
+              ...p,
+              layout: p.layout ?? "flow",
+              edgeStyle: p.edgeStyle ?? "rounded",
+            })),
             profiles: Object.keys(BUILTIN_PROFILES),
             densities: ["compact", "balanced", "spacious"],
+            layouts: ["flow", "bands", "columns"],
+            edgeStyles: ["rounded", "sharp", "curved"],
           },
           null,
           2,
@@ -299,10 +313,16 @@ async function main() {
     } else {
       console.log("Built-in presets (use with --preset <name>):");
       for (const p of Object.values(BUILTIN_PRESETS)) {
-        console.log(`  ${p.name.padEnd(11)} ${p.profile.padEnd(15)} ${p.theme.padEnd(6)} ${p.density.padEnd(9)} ${p.description}`);
+        const l = p.layout ?? "flow";
+        const e = p.edgeStyle ?? "rounded";
+        console.log(
+          `  ${p.name.padEnd(13)} ${p.profile.padEnd(15)} ${p.theme.padEnd(6)} ${p.density.padEnd(9)} ${l.padEnd(8)} ${e.padEnd(8)} ${p.description}`,
+        );
       }
       console.log(`\nProfiles (--profile): ${Object.keys(BUILTIN_PROFILES).join(", ")}`);
       console.log("Densities (--density): compact, balanced, spacious");
+      console.log("Layouts (--layout): flow, bands, columns");
+      console.log("Edge styles (--edge-style): rounded, sharp, curved");
     }
     process.exit(0);
   }

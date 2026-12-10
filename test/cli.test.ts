@@ -107,16 +107,26 @@ test("CLI tla subcommand checks Affiliate.tla via everystate and writes chart.sv
   }
 });
 
-test("CLI presets command and --preset / --density rendering work cleanly", () => {
+test("CLI presets command and --preset / --layout / --edge-style / --density rendering work cleanly", () => {
   const listRes = spawnSync(CLI, ["presets", "--json"], { encoding: "utf8" });
   assert.equal(listRes.status, 0, listRes.stderr);
-  const parsed = JSON.parse(listRes.stdout) as { presets: Array<{ name: string }>; profiles: Array<{ name: string }> };
-  assert.equal(parsed.presets.length, 9);
+  const parsed = JSON.parse(listRes.stdout) as {
+    presets: Array<{ name: string; layout: string; edgeStyle: string }>;
+    profiles: string[];
+    layouts: string[];
+    edgeStyles: string[];
+  };
+  assert.equal(parsed.presets.length, 12);
   assert.equal(parsed.profiles.length, 8);
+  assert.deepEqual(parsed.layouts, ["flow", "bands", "columns"]);
+  assert.deepEqual(parsed.edgeStyles, ["rounded", "sharp", "curved"]);
 
   const textRes = spawnSync(CLI, ["presets"], { encoding: "utf8" });
   assert.equal(textRes.status, 0, textRes.stderr);
   assert.match(textRes.stdout, /c4-dark/);
+  assert.match(textRes.stdout, /spec-bands/);
+  assert.match(textRes.stdout, /spec-columns/);
+  assert.match(textRes.stdout, /circuit/);
   assert.match(textRes.stdout, /midnight-neon/);
 
   const c4Res = spawnSync(
@@ -127,6 +137,23 @@ test("CLI presets command and --preset / --density rendering work cleanly", () =
   assert.equal(c4Res.status, 0, c4Res.stderr);
   assert.ok(c4Res.stdout.includes('data-theme="light"'));
   assert.ok(c4Res.stdout.includes("--sc-tone-focal-stroke: #b45309;"));
+
+  const bandsRes = spawnSync(
+    CLI,
+    ["render", path.join(EXAMPLES, "extreme/c4-fintech-mega.mmd"), "--preset", "spec-bands", "--format", "svg"],
+    { encoding: "utf8" },
+  );
+  assert.equal(bandsRes.status, 0, bandsRes.stderr);
+  assert.ok(bandsRes.stdout.includes('data-theme="light"'));
+  assert.ok(bandsRes.stdout.includes("STAGE 1"));
+
+  const colsCurvedRes = spawnSync(
+    CLI,
+    ["render", path.join(EXAMPLES, "checkout.mmd"), "--layout", "columns", "--edge-style", "curved"],
+    { encoding: "utf8" },
+  );
+  assert.equal(colsCurvedRes.status, 0, colsCurvedRes.stderr);
+  assert.ok(colsCurvedRes.stdout.includes("STAGE 1"));
 
   const darkRes = spawnSync(
     CLI,

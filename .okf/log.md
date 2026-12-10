@@ -1,6 +1,7 @@
 # Update Log
 
 ## 2026-12-10
+* 14:39 **Update**: Added --layout (flow|bands|columns), --edge-style (rounded|sharp|curved), and spec-bands/spec-columns/circuit presets; updated getting-started.md and architecture.md.
 * 14:05 **Update**: Made paper-mono (--preset print) 100% monochrome across all phase, tone, badge, and bus tokens; separated Section 3/4 in readable-long-edges report
 * 12:16 **Update**: Added color-coded schematic bus lanes (--sc-bus-0..5), monochrome print overrides, origin anchor dots, pill & mid-highway chevrons, and HTML focusEdge path tracing
 * 11:51 **Update**: Implemented two-phase cross-axis placement, smart 1-bend L-connectors, zoned direct bus ports, 2-line compact pills, and wrapped zone titles (-21.1% vs 836f5fd, -61.9% vs 1D)

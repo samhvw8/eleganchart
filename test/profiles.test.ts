@@ -12,7 +12,9 @@ import {
   renderErSvg,
   renderLayerStackSvg,
   renderSequenceSvg,
+  resolveEdgeStyle,
   resolveLayoutDensity,
+  resolveLayoutMode,
   resolveRenderOptions,
   resolveThemeProfile,
   type EditorialSection,
@@ -107,7 +109,20 @@ test("Built-in 8 profiles, 9 presets, override precedence, and density scaling w
     }
   }
 
-  const expectedPresets = ["c4", "c4-dark", "compact", "report", "slides", "print", "formal", "executive", "neon"];
+  const expectedPresets = [
+    "c4",
+    "c4-dark",
+    "compact",
+    "report",
+    "slides",
+    "print",
+    "formal",
+    "executive",
+    "neon",
+    "spec-bands",
+    "spec-columns",
+    "circuit",
+  ];
   for (const name of expectedPresets) {
     assert.ok(BUILTIN_PRESETS[name], `missing preset ${name}`);
   }
@@ -116,13 +131,38 @@ test("Built-in 8 profiles, 9 presets, override precedence, and density scaling w
   assert.equal(c4Resolved.theme, "light");
   assert.equal(c4Resolved.profile?.name, "c4-classic");
   assert.equal(c4Resolved.density, "compact");
+  assert.equal(c4Resolved.layout, "flow");
+  assert.equal(c4Resolved.edgeStyle, "rounded");
 
-  const overrideResolved = resolveRenderOptions({ preset: "c4-dark", theme: "light", density: "spacious" });
-  assert.equal(overrideResolved.theme, "light");
-  assert.equal(overrideResolved.profile?.name, "c4-classic");
+  const bandsResolved = resolveRenderOptions({ preset: "spec-bands" });
+  assert.equal(bandsResolved.layout, "bands");
+  assert.equal(bandsResolved.edgeStyle, "sharp");
+  assert.equal(bandsResolved.theme, "light");
+  assert.equal(bandsResolved.density, "compact");
+
+  const circuitResolved = resolveRenderOptions({ preset: "circuit" });
+  assert.equal(circuitResolved.profile?.name, "blueprint");
+  assert.equal(circuitResolved.layout, "bands");
+  assert.equal(circuitResolved.edgeStyle, "sharp");
+  assert.equal(circuitResolved.theme, "dark");
+
+  const overrideResolved = resolveRenderOptions({
+    preset: "spec-bands",
+    theme: "dark",
+    density: "spacious",
+    layout: "columns",
+    edgeStyle: "curved",
+  });
+  assert.equal(overrideResolved.theme, "dark");
   assert.equal(overrideResolved.density, "spacious");
+  assert.equal(overrideResolved.layout, "columns");
+  assert.equal(overrideResolved.edgeStyle, "curved");
 
+  assert.equal(resolveLayoutMode("BANDS"), "bands");
+  assert.equal(resolveEdgeStyle("SHARP"), "sharp");
   assert.throws(() => resolveLayoutDensity("ultra-dense"), /Unsupported --density/);
+  assert.throws(() => resolveLayoutMode("spiral"), /Unsupported --layout/);
+  assert.throws(() => resolveEdgeStyle("zigzag"), /Unsupported --edge-style/);
   assert.throws(() => resolveRenderOptions({ preset: "does-not-exist" }), /Unknown preset/);
 
   const edCompact = renderEditorialSvg([sampleSection], "dc", { density: "compact" });

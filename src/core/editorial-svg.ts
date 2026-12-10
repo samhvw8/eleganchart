@@ -1,5 +1,7 @@
 import {
+  type EdgeStyle,
   type LayoutDensity,
+  type LayoutMode,
   type RenderOptions,
   type ThemeProfile,
   resolveRenderOptions,
@@ -7,7 +9,7 @@ import {
   themeProfileSvgCss,
 } from "./profiles.ts";
 
-export type { RenderOptions, ThemeProfile, ThemeTokens, ThemeMode } from "./profiles.ts";
+export type { EdgeStyle, LayoutMode, RenderOptions, ThemeProfile, ThemeTokens, ThemeMode } from "./profiles.ts";
 
 export type EditorialTone = "default" | "muted" | "focal" | "warn" | "link" | "closed";
 
@@ -174,6 +176,7 @@ type ClassEdge = {
   busDirectTo?: boolean;
   busColorIdx?: number;
   isLongEdge?: boolean;
+  longDir?: "right" | "left" | "down" | "up";
   lEdgeMode?: "exit-cross" | "enter-cross";
   lCrossSide?: Side;
   minR: number;
@@ -750,6 +753,53 @@ export function orthoPath(points: { x: number; y: number }[], radius = 10): stri
   return d.join(" ");
 }
 
+/** Format an orthogonal polyline path according to the chosen edge elbow style. */
+export function formatEdgePath(
+  points: { x: number; y: number }[],
+  style: EdgeStyle = "rounded",
+  radius = 10,
+): string {
+  if (style === "sharp") {
+    return orthoPath(points, 0);
+  }
+  if (style !== "curved") {
+    return orthoPath(points, radius);
+  }
+  const pts: { x: number; y: number }[] = [];
+  for (const p of points) {
+    const prev = pts.at(-1);
+    if (prev && prev.x === p.x && prev.y === p.y) continue;
+    if (pts.length >= 2) {
+      const a = pts[pts.length - 2];
+      const b = pts[pts.length - 1];
+      if ((a.x === b.x && b.x === p.x) || (a.y === b.y && b.y === p.y)) {
+        pts[pts.length - 1] = p;
+        continue;
+      }
+    }
+    pts.push(p);
+  }
+  if (pts.length < 2) return "";
+  if (pts.length === 2) return `M ${pts[0].x} ${pts[0].y} L ${pts[1].x} ${pts[1].y}`;
+  if (pts.length === 3) {
+    return `M ${pts[0].x} ${pts[0].y} Q ${pts[1].x} ${pts[1].y} ${pts[2].x} ${pts[2].y}`;
+  }
+  if (pts.length === 4) {
+    const [p0, p1, p2, p3] = pts;
+    const isHorizZ = p0.y === p1.y && p1.x === p2.x && p2.y === p3.y;
+    const isVertZ = p0.x === p1.x && p1.y === p2.y && p2.x === p3.x;
+    if (isHorizZ && Math.sign(p1.x - p0.x) * Math.sign(p3.x - p2.x) >= 0) {
+      const midX = round4((p1.x + p2.x) / 2);
+      return `M ${p0.x} ${p0.y} C ${midX} ${p0.y} ${midX} ${p3.y} ${p3.x} ${p3.y}`;
+    }
+    if (isVertZ && Math.sign(p1.y - p0.y) * Math.sign(p3.y - p2.y) >= 0) {
+      const midY = round4((p1.y + p2.y) / 2);
+      return `M ${p0.x} ${p0.y} C ${p0.x} ${midY} ${p3.x} ${midY} ${p3.x} ${p3.y}`;
+    }
+  }
+  return orthoPath(pts, Math.max(16, radius + 8));
+}
+
 function segmentsOf(points: { x: number; y: number }[]): Seg[] {
   const out: Seg[] = [];
   for (let i = 0; i < points.length - 1; i++) {
@@ -1181,13 +1231,60 @@ function nodeSize(
   return { w, h, titleLines, subLines };
 }
 
+function computeZoneOrder(nodes: EditorialNode[]): {
+  zonePartsOf: (z?: string) => string[];
+  zoneOrder: Map<string, number>;
+  maxZoneDepth: number;
+} {
+  const zonePartsOf = (z?: string): string[] =>
+    z ? z.split(" / ").map((s) => s.trim()).filter(Boolean) : [];
+  type ZoneTreeNode = { children: Map<string, ZoneTreeNode>; fullPath?: string };
+  const zoneTreeRoot: ZoneTreeNode = { children: new Map() };
+  let maxZoneDepth = 0;
+  for (const n of nodes) {
+    const parts = zonePartsOf(n.zone);
+    if (!parts.length) continue;
+    maxZoneDepth = Math.max(maxZoneDepth, parts.length);
+    let cur = zoneTreeRoot;
+    for (const part of parts) {
+      let next = cur.children.get(part);
+      if (!next) {
+        next = { children: new Map() };
+        cur.children.set(part, next);
+      }
+      cur = next;
+    }
+    cur.fullPath = parts.join(" / ");
+  }
+  const zoneOrder = new Map<string, number>();
+  const walkZoneTree = (node: ZoneTreeNode) => {
+    if (node.fullPath && !zoneOrder.has(node.fullPath)) {
+      zoneOrder.set(node.fullPath, zoneOrder.size);
+    }
+    for (const child of node.children.values()) walkZoneTree(child);
+  };
+  walkZoneTree(zoneTreeRoot);
+  zoneOrder.set("", zoneOrder.size);
+  return { zonePartsOf, zoneOrder, maxZoneDepth };
+}
+
 function buildSectionSvg(
   section: EditorialSection,
   sectionIndex: number,
   slugPrefix: string,
-  options?: { theme?: "auto" | "light" | "dark"; profile?: ThemeProfile; density?: LayoutDensity },
+  options?: {
+    theme?: "auto" | "light" | "dark";
+    profile?: ThemeProfile;
+    density?: LayoutDensity;
+    layout?: LayoutMode;
+    edgeStyle?: EdgeStyle;
+  },
 ): { svg: string; width: number; height: number } {
+  if (options?.layout === "bands" || options?.layout === "columns") {
+    return buildBandedSectionSvg(section, sectionIndex, slugPrefix, options);
+  }
   const density: LayoutDensity = options?.density ?? "balanced";
+  const edgeStyle: EdgeStyle = options?.edgeStyle ?? "rounded";
   const dir = section.direction;
   const mergedEdges = mergeParallelEdges(section.edges);
   const ranks = assignRanks(section.nodes, mergedEdges, dir);
@@ -2882,15 +2979,903 @@ function buildSectionSvg(
     }
   }
 
+  return finalizeAndEmitSectionSvg({
+    section,
+    sectionIndex,
+    slugPrefix,
+    options,
+    dir,
+    busAxis: dir === "LR" ? "y" : "x",
+    density,
+    edgeStyle,
+    allNodes,
+    zoneFrames,
+    maxZoneDepth,
+    routes,
+    portCoord,
+    marginX,
+    marginTop,
+  });
+}
+
+function buildBandedSectionSvg(
+  section: EditorialSection,
+  sectionIndex: number,
+  slugPrefix: string,
+  options?: {
+    theme?: "auto" | "light" | "dark";
+    profile?: ThemeProfile;
+    density?: LayoutDensity;
+    layout?: LayoutMode;
+    edgeStyle?: EdgeStyle;
+  },
+): { svg: string; width: number; height: number } {
+  const layout: "bands" | "columns" = options?.layout === "columns" ? "columns" : "bands";
+  const isBands = layout === "bands";
+  const density: LayoutDensity = options?.density ?? "balanced";
+  const edgeStyle: EdgeStyle = options?.edgeStyle ?? "rounded";
+  const mergedEdges = mergeParallelEdges(section.edges);
+  const marginX = density === "compact" ? 20 : density === "spacious" ? 40 : 32;
+  const marginTop = density === "compact" ? 18 : density === "spacious" ? 36 : 28;
+
+  if (!section.nodes.length) {
+    return {
+      svg: `<svg id="${slugPrefix}-${sectionIndex}-svg" viewBox="0 0 600 160" width="600" height="160" xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" rx="10" fill="var(--sc-paper)"/></svg>`,
+      width: 600,
+      height: 160,
+    };
+  }
+
+  const { zonePartsOf, zoneOrder } = computeZoneOrder(section.nodes);
+  const ranks = assignRanks(section.nodes, mergedEdges, "LR");
+  const maxRank = Math.max(0, ...[...ranks.values()]);
+
+  // Initial LayoutNodes for ordering within ranks
+  const nodeMap = new Map<string, LayoutNode>();
+  for (const n of section.nodes) {
+    const parts = zonePartsOf(n.zone);
+    const isHealthyPhase =
+      Boolean(n.phaseColor) &&
+      (n.tone === undefined || n.tone === "default" || n.tone === "muted");
+    const sized = nodeSize(n, isBands ? "LR" : "TD", 2, 2, isHealthyPhase, density);
+    nodeMap.set(n.id, {
+      ...n,
+      zone: parts.length ? parts.join(" / ") : undefined,
+      titleLines: sized.titleLines,
+      subLines: sized.subLines,
+      rank: ranks.get(n.id) ?? 0,
+      order: 0,
+      x: 0,
+      y: 0,
+      w: sized.w,
+      h: sized.h,
+      cx: 0,
+      cy: 0,
+    });
+  }
+
+  const byRank: LayoutNode[][] = Array.from({ length: maxRank + 1 }, () => []);
+  for (const n of nodeMap.values()) byRank[n.rank].push(n);
+  orderRanks(byRank, mergedEdges, zoneOrder);
+
+  // Partition non-empty rank groups into balanced contiguous stage buckets
+  const rankGroups = byRank.filter((g) => g.length > 0);
+  const totalN = nodeMap.size;
+  const targetStages =
+    rankGroups.length <= 1
+      ? 1
+      : !isBands && rankGroups.length <= 4 && totalN <= 8
+        ? rankGroups.length
+        : Math.min(5, rankGroups.length, Math.max(2, Math.ceil(totalN / (isBands ? 4.5 : 5))));
+
+  const stages: LayoutNode[][] = [];
+  if (rankGroups.length <= targetStages) {
+    for (const g of rankGroups) stages.push([...g]);
+  } else {
+    let cur: LayoutNode[] = [];
+    let remainingNodes = totalN;
+    for (let ri = 0; ri < rankGroups.length; ri++) {
+      const g = rankGroups[ri];
+      const remainingRanks = rankGroups.length - ri;
+      const remainingStagesNeeded = targetStages - stages.length;
+      const ideal = remainingNodes / Math.max(1, remainingStagesNeeded);
+      if (
+        cur.length > 0 &&
+        remainingRanks >= remainingStagesNeeded &&
+        (cur.length >= ideal || (cur.length + g.length > Math.max(6, Math.ceil(ideal * 1.35)) && remainingStagesNeeded > 1))
+      ) {
+        stages.push(cur);
+        cur = [];
+      }
+      cur.push(...g);
+      remainingNodes -= g.length;
+    }
+    if (cur.length) stages.push(cur);
+  }
+
+  const stageOf = new Map<string, number>();
+  stages.forEach((st, si) => {
+    for (const n of st) stageOf.set(n.id, si);
+  });
+
+  // Derive stage header titles from dominant leaf zone or phaseLabel
+  const usedBaseTitles = new Map<string, number>();
+  const stageTitles = stages.map((st, si) => {
+    const counts = new Map<string, number>();
+    for (const n of st) {
+      const zParts = zonePartsOf(n.zone);
+      const rawTag = zParts.length ? zParts[zParts.length - 1] : (n.phaseLabel || n.sublabel);
+      if (rawTag) counts.set(rawTag, (counts.get(rawTag) ?? 0) + 1);
+    }
+    let best = "";
+    let bestC = 0;
+    for (const [k, c] of counts) {
+      if (c > bestC) {
+        best = k;
+        bestC = c;
+      }
+    }
+    if (!best) return `STAGE ${si + 1}`;
+    const seen = (usedBaseTitles.get(best) ?? 0) + 1;
+    usedBaseTitles.set(best, seen);
+    const suffix = seen > 1 ? ` (${seen})` : "";
+    return `STAGE ${si + 1} · ${best}${suffix}`;
+  });
+
+  // Count ports per node side for accurate sizing
+  const sideCounts = new Map<string, { left: number; right: number; top: number; bottom: number }>();
+  const bump = (id: string, s: Side) => {
+    const rec = sideCounts.get(id) ?? { left: 0, right: 0, top: 0, bottom: 0 };
+    rec[s]++;
+    sideCounts.set(id, rec);
+  };
+  for (const n of nodeMap.values()) {
+    if (n.start) bump(n.id, "left");
+  }
+  for (const e of mergedEdges) {
+    if (e.from === e.to) continue;
+    const su = stageOf.get(e.from);
+    const sv = stageOf.get(e.to);
+    if (su === undefined || sv === undefined) continue;
+    if (su === sv) {
+      if (isBands) {
+        bump(e.from, "right");
+        bump(e.to, "left");
+      } else {
+        bump(e.from, "bottom");
+        bump(e.to, "top");
+      }
+    } else if (isBands) {
+      const fwd = sv > su;
+      bump(e.from, fwd ? "bottom" : "top");
+      bump(e.to, fwd ? "top" : "bottom");
+    } else {
+      const fwd = sv > su;
+      if (Math.abs(sv - su) === 1) {
+        bump(e.from, fwd ? "right" : "left");
+        bump(e.to, fwd ? "left" : "right");
+      } else {
+        bump(e.from, fwd ? "top" : "bottom");
+        bump(e.to, fwd ? "top" : "bottom");
+      }
+    }
+  }
+  for (const n of nodeMap.values()) {
+    const rec = sideCounts.get(n.id) ?? { left: 0, right: 0, top: 0, bottom: 0 };
+    const isHealthyPhase =
+      Boolean(n.phaseColor) &&
+      (n.tone === undefined || n.tone === "default" || n.tone === "muted");
+    const sized = nodeSize(
+      n,
+      isBands ? "LR" : "TD",
+      Math.max(rec.left, rec.right),
+      Math.max(rec.top, rec.bottom),
+      isHealthyPhase,
+      density,
+    );
+    n.titleLines = sized.titleLines;
+    n.subLines = sized.subLines;
+    n.w = sized.w;
+    n.h = sized.h;
+  }
+
+  // Wrap nodes into balanced sub-rows (bands) or sub-columns (columns) inside each stage
+  const nodeGap = isBands
+    ? density === "compact"
+      ? 38
+      : density === "spacious"
+        ? 58
+        : 46
+    : density === "compact"
+      ? 54
+      : density === "spacious"
+        ? 76
+        : 64;
+  const subWrapGap = density === "compact" ? 46 : density === "spacious" ? 64 : 54;
+  const innerPadX = density === "compact" ? 20 : density === "spacious" ? 30 : 24;
+  const innerPadTop = 38;
+  const innerPadBottom = density === "compact" ? 18 : density === "spacious" ? 26 : 22;
+
+  const subSliceOf = new Map<string, number>();
+  const posInSliceOf = new Map<string, number>();
+  const stageSlices: LayoutNode[][][] = stages.map((st) => {
+    if (isBands) {
+      const maxRowW = density === "compact" ? 1140 : 1340;
+      const sumW = st.reduce((s, n) => s + n.w, 0) + Math.max(0, st.length - 1) * nodeGap;
+      const byWidth = Math.max(1, Math.ceil(sumW / maxRowW));
+      const byCount = st.length <= 5 && sumW <= maxRowW ? 1 : Math.ceil(st.length / 4);
+      const numRows = Math.max(byWidth, byCount);
+      const perRow = Math.ceil(st.length / numRows);
+      const rows: LayoutNode[][] = [];
+      for (let i = 0; i < st.length; i += perRow) rows.push(st.slice(i, i + perRow));
+      return rows;
+    }
+    const maxPerCol = st.length <= 5 ? st.length : Math.ceil(st.length / 2);
+    const cols: LayoutNode[][] = [];
+    for (let i = 0; i < st.length; i += maxPerCol) cols.push(st.slice(i, i + maxPerCol));
+    return cols;
+  });
+
+  stageSlices.forEach((slices) => {
+    slices.forEach((slice, slIdx) => {
+      slice.forEach((n, pIdx) => {
+        subSliceOf.set(n.id, slIdx);
+        posInSliceOf.set(n.id, pIdx);
+      });
+    });
+  });
+
+  // Classify edges before sizing corridors so each inter-stage corridor scales to track count
+  const classEdges: ClassEdge[] = [];
+  const intraBypassCounts = new Array(stages.length).fill(0);
+  const corridorEdgeCounts = new Array(Math.max(0, stages.length - 1)).fill(0);
+  const busOutCountByStage = new Array(stages.length).fill(0);
+  const busInCountByStage = new Array(stages.length).fill(0);
+
+  for (let idx = 0; idx < mergedEdges.length; idx++) {
+    const edge = mergedEdges[idx];
+    const u = nodeMap.get(edge.from);
+    const v = nodeMap.get(edge.to);
+    if (!u || !v) continue;
+    const su = stageOf.get(u.id)!;
+    const sv = stageOf.get(v.id)!;
+    const parts = formatEdgeParts(edge.label, edge.badges, density === "compact" ? 18 : undefined);
+    let kind: EdgeKind;
+    if (u.id === v.id) {
+      kind = "self";
+    } else if (su === sv) {
+      const slU = subSliceOf.get(u.id)!;
+      const slV = subSliceOf.get(v.id)!;
+      const pU = posInSliceOf.get(u.id)!;
+      const pV = posInSliceOf.get(v.id)!;
+      if (slU === slV && Math.abs(pU - pV) === 1) {
+        kind = "sameRankAdjacent";
+      } else {
+        kind = "sameRankNonAdjacent";
+        intraBypassCounts[su]++;
+      }
+    } else if (Math.abs(su - sv) === 1) {
+      kind = "adjacent";
+      corridorEdgeCounts[Math.min(su, sv)]++;
+    } else {
+      kind = "bus";
+      busOutCountByStage[su]++;
+      busInCountByStage[sv]++;
+    }
+    classEdges.push({
+      idx,
+      edge,
+      u,
+      v,
+      kind,
+      ...parts,
+      minR: Math.min(su, sv),
+      maxR: Math.max(su, sv),
+    });
+  }
+
+  const busEdges = classEdges.filter((ce) => ce.kind === "bus");
+  busEdges.forEach((ce, bi) => {
+    ce.busColorIdx = bi % 6;
+  });
+
+  // Reserve margin strips in each inter-stage corridor for bus entry/exit stubs
+  const startBusStubs = new Array(Math.max(0, stages.length - 1)).fill(0);
+  const endBusStubs = new Array(Math.max(0, stages.length - 1)).fill(0);
+  if (isBands) {
+    for (const be of busEdges) {
+      const su = stageOf.get(be.u.id)!;
+      const sv = stageOf.get(be.v.id)!;
+      if (sv > su) {
+        if (su < stages.length - 1) startBusStubs[su]++;
+        if (sv - 1 >= 0 && sv - 1 < stages.length - 1) endBusStubs[sv - 1]++;
+      } else {
+        if (su - 1 >= 0 && su - 1 < stages.length - 1) endBusStubs[su - 1]++;
+        if (sv < stages.length - 1) startBusStubs[sv]++;
+      }
+    }
+  }
+
+  // Compute stage frame sizes & place all nodes cleanly inside stage frames
+  const trackStep = density === "compact" ? 26 : 30;
+  const baseCorridor = density === "compact" ? 48 : density === "spacious" ? 72 : 58;
+  const corridorSizes = corridorEdgeCounts.map((cnt, ci) => {
+    const stubSpace = (startBusStubs[ci] + endBusStubs[ci]) * 14;
+    return Math.max(baseCorridor, cnt * trackStep + 28 + stubSpace);
+  });
+
+  const stageRects: Rect[] = [];
+  const startPadInside = 34;
+
+  if (isBands) {
+    const bandSliceDims = stageSlices.map((rows, si) => {
+      const hasStart = stages[si].some((n) => n.start);
+      const leftNeed = innerPadX + (hasStart ? startPadInside : 0);
+      const rowWidths = rows.map(
+        (r) => r.reduce((s, n) => s + n.w, 0) + Math.max(0, r.length - 1) * nodeGap,
+      );
+      const rowHeights = rows.map((r) => Math.max(...r.map((n) => n.h)));
+      const extraIntraH = intraBypassCounts[si] > 0 ? Math.min(48, intraBypassCounts[si] * 14) : 0;
+      const contentW = Math.max(...rowWidths, 220);
+      const contentH =
+        rowHeights.reduce((s, h) => s + h, 0) + Math.max(0, rows.length - 1) * subWrapGap + extraIntraH;
+      return { leftNeed, contentW, contentH, rowWidths, rowHeights, extraIntraH };
+    });
+
+    const uniformW = Math.max(
+      480,
+      ...bandSliceDims.map((d, si) => {
+        const titleW = ceil4(textWidth(stageTitles[si].toUpperCase(), 9, true, 0.1) + 48);
+        return Math.max(d.leftNeed + d.contentW + innerPadX, titleW);
+      }),
+    );
+
+    let curY = 0;
+    for (let si = 0; si < stages.length; si++) {
+      const d = bandSliceDims[si];
+      const h = innerPadTop + d.contentH + innerPadBottom;
+      const rect: Rect = { x: 0, y: curY, w: uniformW, h };
+      stageRects.push(rect);
+
+      let ry = curY + innerPadTop;
+      stageSlices[si].forEach((row, rIdx) => {
+        const rw = d.rowWidths[rIdx];
+        const rh = d.rowHeights[rIdx];
+        const availLeft = rect.x + d.leftNeed;
+        const availW = rect.w - d.leftNeed - innerPadX;
+        let rx = availLeft + Math.max(0, round4((availW - rw) / 2));
+        for (const n of row) {
+          n.x = rx;
+          n.y = ry + round4((rh - n.h) / 2);
+          n.cx = n.x + round4(n.w / 2);
+          n.cy = n.y + round4(n.h / 2);
+          rx += n.w + nodeGap;
+        }
+        ry += rh + subWrapGap;
+      });
+
+      curY += h + (si < stages.length - 1 ? corridorSizes[si] : 0);
+    }
+  } else {
+    const colSliceDims = stageSlices.map((cols, si) => {
+      const hasStart = stages[si].some((n) => n.start);
+      const leftNeed = innerPadX + (hasStart ? startPadInside : 0);
+      const extraIntraW = intraBypassCounts[si] > 0 ? Math.min(48, intraBypassCounts[si] * 14) : 0;
+      const colWidths = cols.map((c) => Math.max(...c.map((n) => n.w)));
+      const colHeights = cols.map(
+        (c) => c.reduce((s, n) => s + n.h, 0) + Math.max(0, c.length - 1) * nodeGap,
+      );
+      const contentW =
+        colWidths.reduce((s, w) => s + w, 0) + Math.max(0, cols.length - 1) * subWrapGap + extraIntraW;
+      const contentH = Math.max(...colHeights, 120);
+      const titleW = ceil4(textWidth(stageTitles[si].toUpperCase(), 9, true, 0.1) + 40);
+      const totalW = Math.max(leftNeed + contentW + innerPadX, titleW);
+      return { leftNeed, contentW, contentH, colWidths, colHeights, totalW };
+    });
+
+    const uniformH = Math.max(240, ...colSliceDims.map((d) => innerPadTop + d.contentH + innerPadBottom));
+    let curX = 0;
+    for (let si = 0; si < stages.length; si++) {
+      const d = colSliceDims[si];
+      const rect: Rect = { x: curX, y: 0, w: d.totalW, h: uniformH };
+      stageRects.push(rect);
+
+      const availW = rect.w - d.leftNeed - innerPadX;
+      let cx = rect.x + d.leftNeed + Math.max(0, round4((availW - d.contentW) / 2));
+      stageSlices[si].forEach((col, cIdx) => {
+        const cw = d.colWidths[cIdx];
+        const ch = d.colHeights[cIdx];
+        const innerAvailH = uniformH - innerPadTop - innerPadBottom;
+        let cy = rect.y + innerPadTop + Math.max(0, round4((innerAvailH - ch) / 2));
+        for (const n of col) {
+          n.x = cx + round4((cw - n.w) / 2);
+          n.y = cy;
+          n.cx = n.x + round4(n.w / 2);
+          n.cy = n.y + round4(n.h / 2);
+          cy += n.h + nodeGap;
+        }
+        cx += cw + subWrapGap;
+      });
+
+      curX += d.totalW + (si < stages.length - 1 ? corridorSizes[si] + 12 : 0);
+    }
+  }
+
+  const allNodes = [...nodeMap.values()];
+  const zoneFrames = stageRects.map((rect, si) => ({
+    title: stageTitles[si],
+    fullPath: stageTitles[si],
+    depth: 0,
+    rect,
+  }));
+
+  // Allocate & spread ports cleanly along node boundaries
+  type PortReq =
+    | { kind: "edge"; ce: ClassEdge; role: "from" | "to"; side: Side; peerPos: number }
+    | { kind: "start"; node: LayoutNode; side: Side; peerPos: number };
+  const portGroups = new Map<string, PortReq[]>();
+  const addPortReq = (nodeId: string, req: PortReq) => {
+    const key = `${nodeId}:${req.side}`;
+    const arr = portGroups.get(key) ?? [];
+    arr.push(req);
+    portGroups.set(key, arr);
+  };
+  for (const n of allNodes) {
+    if (n.start) addPortReq(n.id, { kind: "start", node: n, side: "left", peerPos: n.cy });
+  }
+
+  const edgePorts = new Map<number, { fromSide: Side; toSide: Side }>();
+  for (const ce of classEdges) {
+    if (ce.kind === "self") continue;
+    const su = stageOf.get(ce.u.id)!;
+    const sv = stageOf.get(ce.v.id)!;
+    let fromSide: Side;
+    let toSide: Side;
+    if (ce.kind === "sameRankAdjacent") {
+      if (isBands) {
+        const fwd = ce.u.cx <= ce.v.cx;
+        fromSide = fwd ? "right" : "left";
+        toSide = fwd ? "left" : "right";
+      } else {
+        const fwd = ce.u.cy <= ce.v.cy;
+        fromSide = fwd ? "bottom" : "top";
+        toSide = fwd ? "top" : "bottom";
+      }
+    } else if (ce.kind === "sameRankNonAdjacent") {
+      const sameSlice = subSliceOf.get(ce.u.id) === subSliceOf.get(ce.v.id);
+      if (isBands) {
+        if (sameSlice) {
+          fromSide = "bottom";
+          toSide = "bottom";
+        } else {
+          const uTop = subSliceOf.get(ce.u.id)! < subSliceOf.get(ce.v.id)!;
+          fromSide = uTop ? "bottom" : "top";
+          toSide = uTop ? "top" : "bottom";
+        }
+      } else if (sameSlice) {
+        fromSide = "right";
+        toSide = "right";
+      } else {
+        const uLeft = subSliceOf.get(ce.u.id)! < subSliceOf.get(ce.v.id)!;
+        fromSide = uLeft ? "right" : "left";
+        toSide = uLeft ? "left" : "right";
+      }
+    } else if (ce.kind === "adjacent") {
+      const fwd = sv > su;
+      if (isBands) {
+        fromSide = fwd ? "bottom" : "top";
+        toSide = fwd ? "top" : "bottom";
+      } else {
+        fromSide = fwd ? "right" : "left";
+        toSide = fwd ? "left" : "right";
+      }
+    } else {
+      // Multi-stage bypass bus
+      const fwd = sv > su;
+      if (isBands) {
+        fromSide = fwd ? "bottom" : "top";
+        toSide = fwd ? "top" : "bottom";
+      } else {
+        fromSide = fwd ? "top" : "bottom";
+        toSide = fwd ? "top" : "bottom";
+      }
+    }
+    edgePorts.set(ce.idx, { fromSide, toSide });
+    addPortReq(ce.u.id, {
+      kind: "edge",
+      ce,
+      role: "from",
+      side: fromSide,
+      peerPos: fromSide === "left" || fromSide === "right" ? ce.v.cy : ce.v.cx,
+    });
+    addPortReq(ce.v.id, {
+      kind: "edge",
+      ce,
+      role: "to",
+      side: toSide,
+      peerPos: toSide === "left" || toSide === "right" ? ce.u.cy : ce.u.cx,
+    });
+  }
+
+  const portCoord = new Map<string, { x: number; y: number }>();
+  for (const [key, reqs] of portGroups) {
+    const [nodeId, side] = key.split(":") as [string, Side];
+    const n = nodeMap.get(nodeId)!;
+    reqs.sort((a, b) => a.peerPos - b.peerPos);
+    const isHorizSide = side === "top" || side === "bottom";
+    const span = isHorizSide ? Math.max(24, n.w - 36) : Math.max(20, n.h - 24);
+    const step = reqs.length <= 1 ? 0 : Math.min(18, span / Math.max(1, reqs.length - 1));
+    const total = step * (reqs.length - 1);
+    const base = (isHorizSide ? n.cx : n.cy) - total / 2;
+    reqs.forEach((req, ri) => {
+      const pos = round4(base + ri * step);
+      const coord =
+        side === "left"
+          ? { x: n.x, y: pos }
+          : side === "right"
+            ? { x: n.x + n.w, y: pos }
+            : side === "top"
+              ? { x: pos, y: n.y }
+              : { x: pos, y: n.y + n.h };
+      if (req.kind === "start") {
+        portCoord.set(`start:${nodeId}`, coord);
+      } else {
+        portCoord.set(`${req.ce.idx}:${req.role}`, coord);
+      }
+    });
+  }
+
+  // Compute corridor track coordinates & outer bypass highways
+  const corridorTracks = new Map<number, number>();
+  for (let c = 0; c < stages.length - 1; c++) {
+    const inCorridor = classEdges
+      .filter((ce) => ce.kind === "adjacent" && ce.minR === c)
+      .sort((a, b) =>
+        isBands
+          ? (a.u.cx + a.v.cx) - (b.u.cx + b.v.cx)
+          : (a.u.cy + a.v.cy) - (b.u.cy + b.v.cy),
+      );
+    if (!inCorridor.length) continue;
+    const cStart =
+      (isBands ? stageRects[c].y + stageRects[c].h : stageRects[c].x + stageRects[c].w) +
+      startBusStubs[c] * 12;
+    const cEnd = (isBands ? stageRects[c + 1].y : stageRects[c + 1].x) - endBusStubs[c] * 12;
+    const usable = Math.max(18, cEnd - cStart - 20);
+    inCorridor.forEach((ce, ti) => {
+      const pos = round4(cStart + 10 + ((ti + 0.5) / inCorridor.length) * usable);
+      corridorTracks.set(ce.idx, pos);
+    });
+  }
+
+  const busTrackStep = density === "compact" ? 26 : 30;
+  const fwdBus = busEdges.filter((ce) => stageOf.get(ce.v.id)! > stageOf.get(ce.u.id)!);
+  const bwdBus = busEdges.filter((ce) => stageOf.get(ce.v.id)! < stageOf.get(ce.u.id)!);
+  const busCoordMap = new Map<number, number>();
+
+  if (isBands) {
+    const rightBase = stageRects[0].x + stageRects[0].w + 28;
+    const leftBase = stageRects[0].x - 28;
+    fwdBus.sort((a, b) => (a.maxR - a.minR) - (b.maxR - b.minR) || a.minR - b.minR);
+    bwdBus.sort((a, b) => (a.maxR - a.minR) - (b.maxR - b.minR) || a.minR - b.minR);
+    fwdBus.forEach((ce, i) => {
+      const xBus = round4(rightBase + i * busTrackStep);
+      busCoordMap.set(ce.idx, xBus);
+      ce.busAxisCoord = xBus;
+      ce.longDir = "down";
+    });
+    bwdBus.forEach((ce, i) => {
+      const xBus = round4(leftBase - i * busTrackStep);
+      busCoordMap.set(ce.idx, xBus);
+      ce.busAxisCoord = xBus;
+      ce.longDir = "up";
+    });
+  } else {
+    const topBase = stageRects[0].y - 28;
+    const botBase = stageRects[0].y + stageRects[0].h + 28;
+    fwdBus.sort((a, b) => (a.maxR - a.minR) - (b.maxR - b.minR) || a.minR - b.minR);
+    bwdBus.sort((a, b) => (a.maxR - a.minR) - (b.maxR - b.minR) || a.minR - b.minR);
+    fwdBus.forEach((ce, i) => {
+      const yBus = round4(topBase - i * busTrackStep);
+      busCoordMap.set(ce.idx, yBus);
+      ce.busAxisCoord = yBus;
+      ce.longDir = "right";
+    });
+    bwdBus.forEach((ce, i) => {
+      const yBus = round4(botBase + i * busTrackStep);
+      busCoordMap.set(ce.idx, yBus);
+      ce.busAxisCoord = yBus;
+      ce.longDir = "left";
+    });
+  }
+
+  // Helper to detour around sibling nodes inside a multi-row/multi-column stage
+  const clearStageExit = (
+    node: LayoutNode,
+    pStart: { x: number; y: number },
+    towardEnd: number,
+    stageIdx: number,
+  ): { pts: { x: number; y: number }[]; laneCoord: number } => {
+    const siblings = stages[stageIdx].filter((s) => s.id !== node.id);
+    if (isBands) {
+      const seg: Seg = { x1: pStart.x, y1: pStart.y, x2: pStart.x, y2: towardEnd };
+      const blockers = siblings.filter((s) => segIntersectsRect(seg, s, 6));
+      if (!blockers.length) return { pts: [], laneCoord: pStart.x };
+      const stSlices = stageSlices[stageIdx];
+      const slIdx = subSliceOf.get(node.id)!;
+      const goDown = towardEnd > node.cy;
+      const gapY =
+        goDown && slIdx + 1 < stSlices.length
+          ? round4((Math.max(...stSlices[slIdx].map((x) => x.y + x.h)) + Math.min(...stSlices[slIdx + 1].map((x) => x.y))) / 2)
+          : !goDown && slIdx > 0
+            ? round4((Math.max(...stSlices[slIdx - 1].map((x) => x.y + x.h)) + Math.min(...stSlices[slIdx].map((x) => x.y))) / 2)
+            : round4(pStart.y + (goDown ? 12 : -12));
+      const sr = stageRects[stageIdx];
+      const candidates = [sr.x + 12, sr.x + sr.w - 12];
+      for (const b of blockers) {
+        candidates.push(b.x - 14, b.x + b.w + 14);
+      }
+      candidates.sort((a, b) => Math.abs(a - pStart.x) - Math.abs(b - pStart.x));
+      const bestX =
+        candidates.find((cx) => !siblings.some((s) => segIntersectsRect({ x1: cx, y1: gapY, x2: cx, y2: towardEnd }, s, 6))) ??
+        (pStart.x < sr.x + sr.w / 2 ? sr.x + 12 : sr.x + sr.w - 12);
+      return { pts: [{ x: pStart.x, y: gapY }, { x: round4(bestX), y: gapY }], laneCoord: round4(bestX) };
+    }
+    const seg: Seg = { x1: pStart.x, y1: pStart.y, x2: towardEnd, y2: pStart.y };
+    const blockers = siblings.filter((s) => segIntersectsRect(seg, s, 6));
+    if (!blockers.length) return { pts: [], laneCoord: pStart.y };
+    const stSlices = stageSlices[stageIdx];
+    const slIdx = subSliceOf.get(node.id)!;
+    const goRight = towardEnd > node.cx;
+    const gapX =
+      goRight && slIdx + 1 < stSlices.length
+        ? round4((Math.max(...stSlices[slIdx].map((x) => x.x + x.w)) + Math.min(...stSlices[slIdx + 1].map((x) => x.x))) / 2)
+        : !goRight && slIdx > 0
+          ? round4((Math.max(...stSlices[slIdx - 1].map((x) => x.x + x.w)) + Math.min(...stSlices[slIdx].map((x) => x.x))) / 2)
+          : round4(pStart.x + (goRight ? 12 : -12));
+    const sr = stageRects[stageIdx];
+    const candidates = [sr.y + innerPadTop - 6, sr.y + sr.h - 12];
+    for (const b of blockers) {
+      candidates.push(b.y - 14, b.y + b.h + 14);
+    }
+    candidates.sort((a, b) => Math.abs(a - pStart.y) - Math.abs(b - pStart.y));
+    const bestY =
+      candidates.find((cy) => !siblings.some((s) => segIntersectsRect({ x1: gapX, y1: cy, x2: towardEnd, y2: cy }, s, 6))) ??
+      sr.y + sr.h - 12;
+    return { pts: [{ x: gapX, y: pStart.y }, { x: gapX, y: round4(bestY) }], laneCoord: round4(bestY) };
+  };
+
+  // Route every edge cleanly
+  const intraTrackCounter = new Array(stages.length).fill(0);
+  const busOutStubIdx = new Array(stages.length).fill(0);
+  const busInStubIdx = new Array(stages.length).fill(0);
+  const routes: EdgeRoute[] = [];
+  for (const ce of classEdges) {
+    let pts: { x: number; y: number }[];
+    if (ce.kind === "self") {
+      const n = ce.u;
+      const sx = round4(n.x + n.w * 0.72);
+      const tx = round4(n.x + n.w * 0.88);
+      const topY = round4(n.y - 22);
+      pts = [
+        { x: sx, y: n.y },
+        { x: sx, y: topY },
+        { x: tx + 14, y: topY },
+        { x: tx + 14, y: n.y + 12 },
+        { x: n.x + n.w, y: n.y + 12 },
+      ];
+    } else {
+      const pFrom = portCoord.get(`${ce.idx}:from`)!;
+      const pTo = portCoord.get(`${ce.idx}:to`)!;
+      const su = stageOf.get(ce.u.id)!;
+      const sv = stageOf.get(ce.v.id)!;
+
+      if (ce.kind === "sameRankAdjacent") {
+        if (isBands ? pFrom.y === pTo.y : pFrom.x === pTo.x) {
+          pts = [pFrom, pTo];
+        } else if (isBands) {
+          const midX = round4((pFrom.x + pTo.x) / 2);
+          pts = [pFrom, { x: midX, y: pFrom.y }, { x: midX, y: pTo.y }, pTo];
+        } else {
+          const midY = round4((pFrom.y + pTo.y) / 2);
+          pts = [pFrom, { x: pFrom.x, y: midY }, { x: pTo.x, y: midY }, pTo];
+        }
+      } else if (ce.kind === "sameRankNonAdjacent") {
+        const track = intraTrackCounter[su]++;
+        const sr = stageRects[su];
+        const sameSlice = subSliceOf.get(ce.u.id) === subSliceOf.get(ce.v.id);
+        if (isBands) {
+          if (sameSlice) {
+            const rowMaxBottom = Math.max(...stageSlices[su][subSliceOf.get(ce.u.id)!].map((n) => n.y + n.h));
+            const laneY = round4(Math.min(sr.y + sr.h - 6, rowMaxBottom + 14 + track * 14));
+            pts = [pFrom, { x: pFrom.x, y: laneY }, { x: pTo.x, y: laneY }, pTo];
+          } else {
+            const topSl = Math.min(subSliceOf.get(ce.u.id)!, subSliceOf.get(ce.v.id)!);
+            const upperMax = Math.max(...stageSlices[su][topSl].map((n) => n.y + n.h));
+            const lowerMin = Math.min(...stageSlices[su][topSl + 1].map((n) => n.y));
+            const laneY = round4((upperMax + lowerMin) / 2 + ((track % 3) - 1) * 10);
+            pts = [pFrom, { x: pFrom.x, y: laneY }, { x: pTo.x, y: laneY }, pTo];
+          }
+        } else if (sameSlice) {
+          const colMaxRight = Math.max(...stageSlices[su][subSliceOf.get(ce.u.id)!].map((n) => n.x + n.w));
+          const laneX = round4(Math.min(sr.x + sr.w - 6, colMaxRight + 14 + track * 14));
+          pts = [pFrom, { x: laneX, y: pFrom.y }, { x: laneX, y: pTo.y }, pTo];
+        } else {
+          const leftSl = Math.min(subSliceOf.get(ce.u.id)!, subSliceOf.get(ce.v.id)!);
+          const leftMax = Math.max(...stageSlices[su][leftSl].map((n) => n.x + n.w));
+          const rightMin = Math.min(...stageSlices[su][leftSl + 1].map((n) => n.x));
+          const laneX = round4((leftMax + rightMin) / 2 + ((track % 3) - 1) * 10);
+          pts = [pFrom, { x: laneX, y: pFrom.y }, { x: laneX, y: pTo.y }, pTo];
+        }
+      } else if (ce.kind === "adjacent") {
+        const track = corridorTracks.get(ce.idx)!;
+        const ex = clearStageExit(ce.u, pFrom, track, su);
+        const en = clearStageExit(ce.v, pTo, track, sv);
+        if (isBands) {
+          pts = [
+            pFrom,
+            ...ex.pts,
+            { x: ex.laneCoord, y: track },
+            { x: en.laneCoord, y: track },
+            ...[...en.pts].reverse(),
+            pTo,
+          ];
+        } else {
+          pts = [
+            pFrom,
+            ...ex.pts,
+            { x: track, y: ex.laneCoord },
+            { x: track, y: en.laneCoord },
+            ...[...en.pts].reverse(),
+            pTo,
+          ];
+        }
+      } else {
+        // Multi-stage bypass bus through outer margin lanes
+        const busCoord = busCoordMap.get(ce.idx)!;
+        const srU = stageRects[su];
+        const srV = stageRects[sv];
+        const outStub = busOutStubIdx[su]++;
+        const inStub = busInStubIdx[sv]++;
+        if (isBands) {
+          const fwd = sv > su;
+          const yOut = fwd ? round4(srU.y + srU.h + 12 + outStub * 12) : round4(srU.y - 12 - outStub * 12);
+          const yIn = fwd ? round4(srV.y - 12 - inStub * 12) : round4(srV.y + srV.h + 12 + inStub * 12);
+          const ex = clearStageExit(ce.u, pFrom, yOut, su);
+          const en = clearStageExit(ce.v, pTo, yIn, sv);
+          pts = [
+            pFrom,
+            ...ex.pts,
+            { x: ex.laneCoord, y: yOut },
+            { x: busCoord, y: yOut },
+            { x: busCoord, y: yIn },
+            { x: en.laneCoord, y: yIn },
+            ...[...en.pts].reverse(),
+            pTo,
+          ];
+        } else {
+          const sibU = stages[su].filter((s) => s.id !== ce.u.id);
+          const sibV = stages[sv].filter((s) => s.id !== ce.v.id);
+          const uBlocked = sibU.some((s) => segIntersectsRect({ x1: pFrom.x, y1: pFrom.y, x2: pFrom.x, y2: busCoord }, s, 6));
+          const vBlocked = sibV.some((s) => segIntersectsRect({ x1: pTo.x, y1: pTo.y, x2: pTo.x, y2: busCoord }, s, 6));
+          const xU = uBlocked ? round4(srU.x + srU.w + 10 + outStub * 12) : pFrom.x;
+          const xV = vBlocked ? round4(srV.x - 10 - inStub * 12) : pTo.x;
+          const stepOutY = fwdDirY(pFrom.y, busCoord, uBlocked, outStub);
+          const stepInY = fwdDirY(pTo.y, busCoord, vBlocked, inStub);
+          pts = [
+            pFrom,
+            ...(uBlocked ? [{ x: pFrom.x, y: stepOutY }, { x: xU, y: stepOutY }] : []),
+            { x: xU, y: busCoord },
+            { x: xV, y: busCoord },
+            ...(vBlocked ? [{ x: xV, y: stepInY }, { x: pTo.x, y: stepInY }] : []),
+            pTo,
+          ];
+        }
+      }
+    }
+    const segs = segmentsOf(pts);
+    routes.push({
+      ce,
+      edge: ce.edge,
+      shortLabel: ce.shortLabel,
+      labelText: ce.labelText,
+      pillLines: ce.pillLines,
+      badgeList: ce.badgeList,
+      pts,
+      pathD: "",
+      segments: segs,
+    });
+  }
+
+  routes.sort((a, b) => a.ce.idx - b.ce.idx);
+  for (const r of routes) {
+    const pathLen = r.segments.reduce((s, seg) => s + Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1), 0);
+    r.ce.isLongEdge = r.ce.kind === "bus" && pathLen >= 380;
+    if (r.ce.isLongEdge && r.shortLabel && !r.badgeList.length) {
+      r.ce.pillW = ceil4(r.ce.pillW + 12);
+    }
+  }
+
+  return finalizeAndEmitSectionSvg({
+    section,
+    sectionIndex,
+    slugPrefix,
+    options,
+    dir: "LR",
+    busAxis: isBands ? "x" : "y",
+    density,
+    edgeStyle,
+    allNodes,
+    zoneFrames,
+    maxZoneDepth: 0,
+    routes,
+    portCoord,
+    marginX,
+    marginTop,
+  });
+}
+
+function fwdDirY(y: number, targetY: number, blocked: boolean, stubIdx = 0): number {
+  if (!blocked) return y;
+  return round4(y + (targetY < y ? -10 - stubIdx * 8 : 10 + stubIdx * 8));
+}
+
+function finalizeAndEmitSectionSvg(params: {
+  section: EditorialSection;
+  sectionIndex: number;
+  slugPrefix: string;
+  options?: {
+    theme?: "auto" | "light" | "dark";
+    profile?: ThemeProfile;
+    density?: LayoutDensity;
+    layout?: LayoutMode;
+    edgeStyle?: EdgeStyle;
+  };
+  dir: "LR" | "TD";
+  busAxis: "x" | "y";
+  density: LayoutDensity;
+  edgeStyle: EdgeStyle;
+  allNodes: LayoutNode[];
+  zoneFrames: { title: string; fullPath: string; depth: number; rect: Rect }[];
+  maxZoneDepth: number;
+  routes: EdgeRoute[];
+  portCoord: Map<string, { x: number; y: number }>;
+  marginX: number;
+  marginTop: number;
+}): { svg: string; width: number; height: number } {
+  const {
+    section,
+    sectionIndex,
+    slugPrefix,
+    options,
+    dir,
+    busAxis,
+    density,
+    edgeStyle,
+    allNodes,
+    zoneFrames,
+    maxZoneDepth,
+    routes,
+    portCoord,
+    marginX,
+    marginTop,
+  } = params;
+  const startCount = allNodes.filter((n) => n.start).length;
+  const allPlacedSegs = routes.flatMap((r) => r.segments);
+  const boxMinX = Math.min(...allNodes.map((n) => n.x), ...zoneFrames.map((z) => z.rect.x));
+  const boxMinY = Math.min(...allNodes.map((n) => n.y), ...zoneFrames.map((z) => z.rect.y));
+  const boxMaxX = Math.max(...allNodes.map((n) => n.x + n.w), ...zoneFrames.map((z) => z.rect.x + z.rect.w));
+  const boxMaxY = Math.max(...allNodes.map((n) => n.y + n.h), ...zoneFrames.map((z) => z.rect.y + z.rect.h));
+
   // Place collision-free edge label pills BEFORE finalizing bounds so no edge label ever clips
   const placedMasks: Rect[] = [];
   const allNodeRects: Rect[] = allNodes.map((n) => ({ x: n.x, y: n.y, w: n.w, h: n.h }));
-  const zoneHeaderLines = (title: string): string[] => {
+  const zoneHeaderLines = (title: string, rectW = 200): string[] => {
     const upper = title.toUpperCase();
-    return upper.length > 18 ? wrapText(upper, 18, 2) : [upper];
+    const maxCols = Math.max(18, Math.floor((rectW - 40) / 7));
+    return upper.length > maxCols ? wrapText(upper, maxCols, 2) : [upper];
   };
   const zoneHeaderRects: Rect[] = zoneFrames.map((z) => {
-    const zLines = zoneHeaderLines(z.title);
+    const zLines = zoneHeaderLines(z.title, z.rect.w);
     const maxLW = Math.max(...zLines.map((l) => textWidth(l, zLines.length > 1 ? 8 : 9, true, 0.1)));
     return {
       x: z.rect.x,
@@ -2930,7 +3915,7 @@ function buildSectionSvg(
         const isBusHighway =
           r.ce.kind === "bus" &&
           r.ce.busAxisCoord !== undefined &&
-          (dir === "LR"
+          (busAxis === "y"
             ? seg.y1 === seg.y2 && Math.abs(seg.y1 - r.ce.busAxisCoord) < 1
             : seg.x1 === seg.x2 && Math.abs(seg.x1 - r.ce.busAxisCoord) < 1);
         const isSelfTop = r.ce.kind === "self" && segIdx === 1;
@@ -3108,7 +4093,7 @@ function buildSectionSvg(
     r.pts = r.pts.map((p) => ({ x: p.x + shiftX, y: p.y + shiftY }));
     r.segments = segmentsOf(r.pts);
     const radius = r.ce.kind === "bus" ? 8 + Math.min(8, (r.ce.busTrack ?? 0) * 4) : r.ce.kind === "self" ? 12 : 10;
-    r.pathD = orthoPath(r.pts, radius);
+    r.pathD = formatEdgePath(r.pts, edgeStyle, radius);
     if (r.labelBox) {
       r.labelBox.x += shiftX;
       r.labelBox.y += shiftY;
@@ -3209,7 +4194,7 @@ function buildSectionSvg(
         ? `<rect x="${z.rect.x + 12}" y="${z.rect.y + 8}" width="22" height="14" rx="4" fill="var(--sc-pill-bg)" stroke="var(--sc-zone-stroke)" stroke-width="0.9"/><text x="${z.rect.x + 23}" y="${z.rect.y + 15}" fill="var(--sc-muted)" font-size="8" font-weight="700" font-family="${FONT_MONO}" text-anchor="middle" dominant-baseline="central">L${z.depth + 1}</text>`
         : "";
     const titleX = maxZoneDepth >= 2 ? z.rect.x + 40 : z.rect.x + 14;
-    const zLines = zoneHeaderLines(z.title);
+    const zLines = zoneHeaderLines(z.title, z.rect.w);
     const titleSvg =
       zLines.length > 1
         ? `<text x="${titleX}" y="${z.rect.y + 12}" fill="var(--sc-muted)" font-size="8" font-weight="700" font-family="${FONT_MONO}" letter-spacing="0.08em">${escXml(zLines[0])}</text><text x="${titleX}" y="${z.rect.y + 22}" fill="var(--sc-muted)" font-size="8" font-weight="700" font-family="${FONT_MONO}" letter-spacing="0.08em">${escXml(zLines[1])}</text>`
@@ -3408,19 +4393,27 @@ function buildSectionSvg(
         `<text class="edge-label-text" x="${lb.tx}" y="${lb.y + 20.5}" fill="${textFill}" font-size="10" font-weight="${fontWeight}" font-family="${FONT_SANS}" text-anchor="middle" dominant-baseline="central">${escXml(r.pillLines[1])}</text>`,
       );
     } else if (r.ce.isLongEdge) {
-      const forward = r.ce.v.rank >= r.ce.u.rank;
-      const chevronOnRight = forward;
+      const pillDir =
+        r.ce.longDir ??
+        (dir === "LR"
+          ? r.ce.v.rank >= r.ce.u.rank
+            ? "right"
+            : "left"
+          : r.ce.v.rank >= r.ce.u.rank
+            ? "down"
+            : "up");
+      const chevronOnRight = pillDir === "right" || pillDir === "down";
       const textX = lb.tx + (chevronOnRight ? -5 : 5);
       const cx = chevronOnRight ? lb.x + lb.w - 10 : lb.x + 10;
       const cy = lb.y + 11;
       const dirPts =
-        dir === "LR"
-          ? forward
-            ? `${cx - 2},${cy - 3} ${cx + 2},${cy} ${cx - 2},${cy + 3}`
-            : `${cx + 2},${cy - 3} ${cx - 2},${cy} ${cx + 2},${cy + 3}`
-          : forward
-            ? `${cx - 3},${cy - 2} ${cx},${cy + 2} ${cx + 3},${cy - 2}`
-            : `${cx - 3},${cy + 2} ${cx},${cy - 2} ${cx + 3},${cy + 2}`;
+        pillDir === "right"
+          ? `${cx - 2},${cy - 3} ${cx + 2},${cy} ${cx - 2},${cy + 3}`
+          : pillDir === "left"
+            ? `${cx + 2},${cy - 3} ${cx - 2},${cy} ${cx + 2},${cy + 3}`
+            : pillDir === "down"
+              ? `${cx - 3},${cy - 2} ${cx},${cy + 2} ${cx + 3},${cy - 2}`
+              : `${cx - 3},${cy + 2} ${cx},${cy - 2} ${cx + 3},${cy + 2}`;
       const dirColor =
         tone === "focal"
           ? "var(--sc-tone-focal-stroke)"
@@ -3685,8 +4678,8 @@ export function renderEditorialSvg(
   slugPrefix = "statechart",
   options?: RenderOptions,
 ): { svg: string; width: number; height: number } {
-  const { theme, profile: resolvedProfile, density } = resolveRenderOptions(options);
-  const resolvedOpts = { theme, profile: resolvedProfile, density };
+  const { theme, profile: resolvedProfile, density, layout, edgeStyle } = resolveRenderOptions(options);
+  const resolvedOpts = { theme, profile: resolvedProfile, density, layout, edgeStyle };
   const built = sections.map((sec, idx) => ({
     sec,
     ...buildSectionSvg(sec, idx, slugPrefix, resolvedOpts),
@@ -4569,8 +5562,8 @@ export function renderHtmlShell(page: HtmlShellPage, options?: RenderOptions): s
 }
 
 export function renderEditorialHtml(page: EditorialPage, options?: RenderOptions): string {
-  const { theme: themeMode, profile: resolvedProfile, density } = resolveRenderOptions(options);
-  const resolvedOpts = { theme: themeMode, profile: resolvedProfile, density };
+  const { theme: themeMode, profile: resolvedProfile, density, layout, edgeStyle } = resolveRenderOptions(options);
+  const resolvedOpts = { theme: themeMode, profile: resolvedProfile, density, layout, edgeStyle };
   const slug =
     page.title
       .toLowerCase()

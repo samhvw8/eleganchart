@@ -722,3 +722,58 @@ test("Multi-shape C4 mega-chart and 4-level C4 JSON page render all 9 shapes and
   );
   assert.ok(megaHtml.includes("focusEdge("), "HTML output must wire interactive focusEdge path tracing");
 });
+
+test("Layout modes (bands / columns) and edge styles (sharp / curved) route cleanly with zero collisions", () => {
+  const examplesDir = path.resolve(import.meta.dirname, "../examples");
+  const megaSec = parseMermaid(fs.readFileSync(path.join(examplesDir, "extreme/c4-fintech-mega.mmd"), "utf8"));
+  const checkoutSec = parseMermaid(fs.readFileSync(path.join(examplesDir, "checkout.mmd"), "utf8"));
+
+  // 1. spec-bands shrinks wide multi-stage architecture to <= 1850px with crisp 90deg sharp corners
+  const { svg: bandsSvg, width: bw } = renderEditorialSvg([megaSec], "c4-bands", { preset: "spec-bands" });
+  assert.ok(bw <= 1850, `expected spec-bands width <= 1850px, got ${bw}`);
+  assertGeometricInvariants(megaSec, bandsSvg, "c4 spec-bands");
+  const bandsShapes = new Set([...bandsSvg.matchAll(/data-shape="([^"]+)"/g)].map((m) => m[1]));
+  assert.equal(bandsShapes.size, 9, "spec-bands preserves all 9 node shapes");
+  const bandsEdgePaths = [...bandsSvg.matchAll(/<path d="([^"]+)" class="edge-stroke"/g)].map((m) => m[1]);
+  assert.equal(bandsEdgePaths.length, megaSec.edges.length, "all mega edges rendered in spec-bands");
+  assert.ok(bandsEdgePaths.every((d) => !d.includes(" Q ") && !d.includes(" C ")), "sharp mode emits 90deg corners without Q/C curves");
+  assert.ok(bandsSvg.includes("STAGE 1"), "bands mode emits stage frames");
+
+  // 2. spec-columns stacks vertical stage columns cleanly with sharp 90deg inter-column corridor elbows
+  const { svg: colsSvg } = renderEditorialSvg([megaSec], "c4-cols", { preset: "spec-columns" });
+  assertGeometricInvariants(megaSec, colsSvg, "c4 spec-columns");
+  const colsEdgePaths = [...colsSvg.matchAll(/<path d="([^"]+)" class="edge-stroke"/g)].map((m) => m[1]);
+  assert.ok(colsEdgePaths.every((d) => !d.includes(" Q ") && !d.includes(" C ")), "spec-columns sharp edges have no Q/C curves");
+
+  // 3. circuit preset renders blueprint dark bands with sharp trace elbows
+  const { svg: circuitSvg } = renderEditorialSvg([megaSec], "c4-circuit", { preset: "circuit" });
+  assert.ok(circuitSvg.includes('data-theme="dark"'));
+  assertGeometricInvariants(megaSec, circuitSvg, "c4 circuit");
+
+  // 4. checkout in bands, columns, and flow+curved
+  const { svg: ckBands } = renderEditorialSvg([checkoutSec], "ck-bands", {
+    layout: "bands",
+    edgeStyle: "sharp",
+    density: "compact",
+    theme: "light",
+  });
+  assertGeometricInvariants(checkoutSec, ckBands, "checkout bands sharp");
+
+  const { svg: ckCols } = renderEditorialSvg([checkoutSec], "ck-cols", {
+    layout: "columns",
+    edgeStyle: "sharp",
+    density: "compact",
+    theme: "light",
+  });
+  assertGeometricInvariants(checkoutSec, ckCols, "checkout columns sharp");
+
+  const { svg: ckCurved } = renderEditorialSvg([checkoutSec], "ck-curved", {
+    layout: "flow",
+    edgeStyle: "curved",
+    density: "compact",
+    theme: "light",
+  });
+  const curvedPaths = [...ckCurved.matchAll(/<path d="([^"]+)" class="edge-stroke"/g)].map((m) => m[1]);
+  assert.ok(curvedPaths.some((d) => d.includes(" C ") || d.includes(" Q ")), "curved edge-style must emit spline segments");
+  assert.ok(!ckCurved.includes("NaN"), "curved paths must never contain NaN");
+});
