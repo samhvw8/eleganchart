@@ -782,6 +782,10 @@ test("Layout modes (bands / columns) and edge styles (sharp / curved) route clea
   assert.equal(bandsEdgePaths.length, megaSec.edges.length, "all mega edges rendered in spec-bands");
   assert.ok(bandsEdgePaths.every((d) => !d.includes(" Q ") && !d.includes(" C ")), "sharp mode emits 90deg corners without Q/C curves");
   assert.ok(bandsSvg.includes("STAGE 1"), "bands mode emits stage frames");
+  assert.ok(
+    bandsSvg.indexOf('<g class="zone-header"') > bandsSvg.lastIndexOf('<g class="edge '),
+    "c4 spec-bands renders zone headers after all edges",
+  );
 
   // 2. spec-columns stacks vertical stage columns cleanly with sharp 90deg inter-column corridor elbows
   const { svg: colsSvg } = renderEditorialSvg([megaSec], "c4-cols", { preset: "spec-columns" });
@@ -789,12 +793,27 @@ test("Layout modes (bands / columns) and edge styles (sharp / curved) route clea
   assertNoCollinearEdgeOverlap(colsSvg, "c4 spec-columns");
   const colsEdgePaths = [...colsSvg.matchAll(/<path d="([^"]+)" class="edge-stroke"/g)].map((m) => m[1]);
   assert.ok(colsEdgePaths.every((d) => !d.includes(" Q ") && !d.includes(" C ")), "spec-columns sharp edges have no Q/C curves");
+  assert.ok(
+    colsSvg.indexOf('<g class="zone-header"') > colsSvg.lastIndexOf('<g class="edge '),
+    "c4 spec-columns renders zone headers after all edges",
+  );
 
   // 3. circuit preset renders blueprint dark bands with sharp trace elbows
   const { svg: circuitSvg } = renderEditorialSvg([megaSec], "c4-circuit", { preset: "circuit" });
   assert.ok(circuitSvg.includes('data-theme="dark"'));
+  assert.ok(!circuitSvg.includes("var(--sc-text)"), "stage header badge must use defined --sc-ink token");
   assertGeometricInvariants(megaSec, circuitSvg, "c4 circuit");
   assertNoCollinearEdgeOverlap(circuitSvg, "c4 circuit");
+  assert.ok(
+    circuitSvg.indexOf('<g class="zone-header"') > circuitSvg.lastIndexOf('<g class="edge '),
+    "c4 circuit renders zone headers after all edges",
+  );
+
+  const { svg: flowSvg } = renderEditorialSvg([megaSec], "c4-flow", { preset: "c4" });
+  assert.ok(
+    flowSvg.indexOf('<g class="zone-header"') > flowSvg.lastIndexOf('<g class="edge '),
+    "c4 flow renders zone headers after all edges",
+  );
 
   // 4. checkout in bands, columns, and flow+curved
   const { svg: ckBands } = renderEditorialSvg([checkoutSec], "ck-bands", {
@@ -807,7 +826,7 @@ test("Layout modes (bands / columns) and edge styles (sharp / curved) route clea
   assertNoCollinearEdgeOverlap(ckBands, "checkout bands sharp");
   const ckBandsPaths = [...ckBands.matchAll(/<path d="([^"]+)" class="edge-stroke"/g)].map((m) => m[1]);
   const straightCount = ckBandsPaths.filter((d) => (d.match(/\bL\b/g) ?? []).length === 1).length;
-  assert.ok(straightCount >= 3, `expected >= 3 aligned 0-bend straight arrows in checkout bands, got ${straightCount}`);
+  assert.ok(straightCount >= 5, `expected >= 5 aligned 0-bend straight arrows in checkout bands, got ${straightCount}`);
 
   const { svg: ckCols } = renderEditorialSvg([checkoutSec], "ck-cols", {
     layout: "columns",
@@ -817,6 +836,9 @@ test("Layout modes (bands / columns) and edge styles (sharp / curved) route clea
   });
   assertGeometricInvariants(checkoutSec, ckCols, "checkout columns sharp");
   assertNoCollinearEdgeOverlap(ckCols, "checkout columns sharp");
+  const qualifyEdge = parseSvgGeometry(ckCols).edges.find((e) => e.from === "checkout" && e.to === "settled");
+  assert.ok(qualifyEdge, "checkout columns must include checkout -> settled edge");
+  assert.equal(qualifyEdge.pts.length, 2, "Qualify & settle in checkout columns must be straight (2 points)");
 
   const { svg: ckCurved } = renderEditorialSvg([checkoutSec], "ck-curved", {
     layout: "flow",

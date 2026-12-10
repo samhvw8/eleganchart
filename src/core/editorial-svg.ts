@@ -205,6 +205,7 @@ type EdgeRoute = {
     ty: number;
     bg: string;
     insideZone: boolean;
+    tick?: { x1: number; y1: number; x2: number; y2: number };
   };
 };
 
@@ -3368,6 +3369,29 @@ function buildBandedSectionSvg(
     ce.busColorIdx = bi % 6;
   });
 
+  // Assign clean left/right sides for intra-stage skips in columns so 2D rows don't wrap across siblings
+  const sameRankSkipSide = new Map<number, "left" | "right" | "bottom">();
+  const intraSkipLeftCounts = new Array(stages.length).fill(0);
+  const intraSkipRightCounts = new Array(stages.length).fill(0);
+  for (const ce of classEdges) {
+    if (ce.kind !== "sameRankNonAdjacent") continue;
+    const su = stageOf.get(ce.u.id)!;
+    if (isBands) {
+      sameRankSkipSide.set(ce.idx, "bottom");
+    } else if (
+      stageGrids[su].internalDir === "TD" &&
+      posInSliceOf.get(ce.u.id) === 0 &&
+      posInSliceOf.get(ce.v.id) === 0 &&
+      stageGrids[su].slices.some((sl) => sl.length > 1)
+    ) {
+      sameRankSkipSide.set(ce.idx, "left");
+      intraSkipLeftCounts[su]++;
+    } else {
+      sameRankSkipSide.set(ce.idx, "right");
+      intraSkipRightCounts[su]++;
+    }
+  }
+
   // Count unified physical bus stub strips per inter-stage corridor (bands) & columns
   const startBusStubs = new Array(Math.max(0, stages.length - 1)).fill(0);
   const endBusStubs = new Array(Math.max(0, stages.length - 1)).fill(0);
@@ -3424,7 +3448,11 @@ function buildBandedSectionSvg(
     const gutterBase = density === "compact" ? 46 : density === "spacious" ? 66 : 56;
     const gutters = intraGutterEdgeCounts[si].map((c) => Math.max(gutterBase, c * 22 + 24));
     const hasStart = stages[si].some((n) => n.start);
-    const skipPad = intraSkipCounts[si] > 0 ? intraSkipCounts[si] * intraTrackStep + 14 : 0;
+    const leftSkipPad = !isBands && intraSkipLeftCounts[si] > 0 ? intraSkipLeftCounts[si] * intraTrackStep + 14 : 0;
+    const rightSkipPad = !isBands && intraSkipRightCounts[si] > 0 ? intraSkipRightCounts[si] * intraTrackStep + 14 : 0;
+    const skipPad = isBands
+      ? (intraSkipCounts[si] > 0 ? intraSkipCounts[si] * intraTrackStep + 14 : 0)
+      : leftSkipPad + rightSkipPad;
 
     if (internalDir === "TD") {
       // slices = rows horizontally, stacked vertically
@@ -3435,7 +3463,7 @@ function buildBandedSectionSvg(
         rowHeights.reduce((s, h) => s + h, 0) +
         gutters.reduce((s, g) => s + g, 0) +
         (isBands ? skipPad : 0);
-      const titleW = ceil4(textWidth(stageTitles[si].toUpperCase(), 9, true, 0.1) + 48);
+      const titleW = ceil4(textWidth(stageTitles[si].toUpperCase(), 9, true, 0.12) + 64);
       return {
         internalDir,
         sliceSizes: rowWidths,
@@ -3444,6 +3472,8 @@ function buildBandedSectionSvg(
         contentW: Math.max(contentW, titleW - innerPadX * 2),
         contentH,
         skipPad,
+        leftSkipPad,
+        rightSkipPad,
         hasStart,
       };
     }
@@ -3454,7 +3484,7 @@ function buildBandedSectionSvg(
     const rawW = colWidths.reduce((s, w) => s + w, 0) + gutters.reduce((s, g) => s + g, 0);
     const contentW = rawW + (hasStart ? startPadInside * 2 : 0) + (isBands ? 0 : skipPad);
     const contentH = Math.max(...colHeights, 120) + (isBands ? skipPad : 0);
-    const titleW = ceil4(textWidth(stageTitles[si].toUpperCase(), 9, true, 0.1) + 44);
+    const titleW = ceil4(textWidth(stageTitles[si].toUpperCase(), 9, true, 0.12) + 64);
     return {
       internalDir,
       sliceSizes: colHeights,
@@ -3463,6 +3493,8 @@ function buildBandedSectionSvg(
       contentW: Math.max(contentW, titleW - innerPadX * 2),
       contentH,
       skipPad,
+      leftSkipPad,
+      rightSkipPad,
       hasStart,
     };
   });
@@ -3531,7 +3563,7 @@ function buildBandedSectionSvg(
         grid.slices.forEach((row, rIdx) => {
           const rw = d.sliceSizes[rIdx];
           const rh = d.sliceCrossSizes[rIdx];
-          let rx = rect.x + round4((rect.w - d.skipPad - rw) / 2);
+          let rx = rect.x + d.leftSkipPad + round4((rect.w - d.leftSkipPad - d.rightSkipPad - rw) / 2);
           for (const n of row) {
             n.x = rx;
             n.y = ry + round4((rh - n.h) / 2);
@@ -3543,7 +3575,7 @@ function buildBandedSectionSvg(
         });
       } else {
         const rawW = d.sliceCrossSizes.reduce((s, cw) => s + cw, 0) + d.gutters.reduce((s, g) => s + g, 0);
-        let cx = rect.x + round4((rect.w - rawW) / 2);
+        let cx = rect.x + d.leftSkipPad + round4((rect.w - d.leftSkipPad - d.rightSkipPad - rawW) / 2);
         grid.slices.forEach((col, cIdx) => {
           const cw = d.sliceCrossSizes[cIdx];
           const ch = d.sliceSizes[cIdx];
@@ -3616,7 +3648,7 @@ function buildBandedSectionSvg(
         }
       } else {
         // Non-adjacent skip inside same stage
-        fromSide = dir === "LR" ? (isBands ? "bottom" : "right") : isBands ? "bottom" : "right";
+        fromSide = sameRankSkipSide.get(ce.idx) ?? (isBands ? "bottom" : "right");
         toSide = fromSide;
       }
     } else if (ce.kind === "adjacent") {
@@ -3659,10 +3691,13 @@ function buildBandedSectionSvg(
   for (const [key, reqs] of portGroups) {
     const [nodeId, side] = key.split(":") as [string, Side];
     const n = nodeMap.get(nodeId)!;
-    reqs.sort((a, b) => a.peerPos - b.peerPos);
+    reqs.sort(
+      (a, b) =>
+        a.peerPos - b.peerPos || (a.kind === "edge" && b.kind === "edge" ? a.ce.idx - b.ce.idx : 0),
+    );
     const isHorizSide = side === "top" || side === "bottom";
     const span = isHorizSide ? Math.max(24, n.w - 36) : Math.max(20, n.h - 24);
-    const step = reqs.length <= 1 ? 0 : Math.min(18, span / Math.max(1, reqs.length - 1));
+    const step = reqs.length <= 1 ? 0 : Math.min(isHorizSide ? 26 : 22, span / Math.max(1, reqs.length - 1));
     const total = step * (reqs.length - 1);
     const base = (isHorizSide ? n.cx : n.cy) - total / 2;
     reqs.forEach((req, ri) => {
@@ -3683,13 +3718,18 @@ function buildBandedSectionSvg(
     });
   }
 
-  // Opposing-port alignment snap (makes nearby aligned vertical/horizontal arrows straight 0-bend lines)
-  const portClearOnSide = (nodeId: string, side: Side, skipKey: string, coordPos: number): boolean => {
+  // Opposing-port alignment snap (makes bidirectional pairs & nearby aligned arrows straight 0-bend lines)
+  const portClearOnSide = (
+    nodeId: string,
+    side: Side,
+    skipKeys: Set<string>,
+    coordPos: number,
+  ): boolean => {
     const reqs = portGroups.get(`${nodeId}:${side}`) ?? [];
     const isHorizSide = side === "top" || side === "bottom";
     for (const r of reqs) {
       const k = r.kind === "start" ? `start:${nodeId}` : `${r.ce.idx}:${r.role}`;
-      if (k === skipKey) continue;
+      if (skipKeys.has(k)) continue;
       const pt = portCoord.get(k);
       if (!pt) continue;
       if (Math.abs((isHorizSide ? pt.x : pt.y) - coordPos) < 14) return false;
@@ -3697,8 +3737,126 @@ function buildBandedSectionSvg(
     return true;
   };
 
-  const snapCandidates = classEdges
-    .filter((ce) => ce.kind === "adjacent" || ce.kind === "sameRankAdjacent")
+  const straightSnappedIds = new Set<number>();
+
+  // 1. Joint bidirectional opposing-pair alignment snap (e.g., forward + return between the same 2 nodes)
+  const eligibleSnap = classEdges.filter(
+    (ce) => ce.kind === "adjacent" || ce.kind === "sameRankAdjacent",
+  );
+  for (let i = 0; i < eligibleSnap.length; i++) {
+    const e1 = eligibleSnap[i];
+    if (straightSnappedIds.has(e1.idx)) continue;
+    const e2 = eligibleSnap.find(
+      (cand, j) =>
+        j > i &&
+        !straightSnappedIds.has(cand.idx) &&
+        cand.u.id === e1.v.id &&
+        cand.v.id === e1.u.id,
+    );
+    if (!e2) continue;
+    const ports1 = edgePorts.get(e1.idx);
+    const ports2 = edgePorts.get(e2.idx);
+    const pf1 = portCoord.get(`${e1.idx}:from`);
+    const pt1 = portCoord.get(`${e1.idx}:to`);
+    const pf2 = portCoord.get(`${e2.idx}:from`);
+    const pt2 = portCoord.get(`${e2.idx}:to`);
+    if (!ports1 || !ports2 || !pf1 || !pt1 || !pf2 || !pt2) continue;
+    const vertBoth =
+      ((ports1.fromSide === "bottom" && ports1.toSide === "top") ||
+        (ports1.fromSide === "top" && ports1.toSide === "bottom")) &&
+      ((ports2.fromSide === "bottom" && ports2.toSide === "top") ||
+        (ports2.fromSide === "top" && ports2.toSide === "bottom"));
+    const horizBoth =
+      ((ports1.fromSide === "right" && ports1.toSide === "left") ||
+        (ports1.fromSide === "left" && ports1.toSide === "right")) &&
+      ((ports2.fromSide === "right" && ports2.toSide === "left") ||
+        (ports2.fromSide === "left" && ports2.toSide === "right"));
+    if (vertBoth) {
+      const ovMin = Math.max(e1.u.x + 14, e1.v.x + 14);
+      const ovMax = Math.min(e1.u.x + e1.u.w - 14, e1.v.x + e1.v.w - 14);
+      if (ovMax - ovMin >= 24) {
+        const mid = (ovMin + ovMax) / 2;
+        const gap = Math.min(28, Math.max(20, round4((ovMax - ovMin) * 0.4)));
+        const skipU = new Set([`${e1.idx}:from`, `${e2.idx}:to`]);
+        const skipV = new Set([`${e1.idx}:to`, `${e2.idx}:from`]);
+        const e1Left = pf1.x + pt1.x <= pf2.x + pt2.x;
+        for (const shift of [0, -12, 12, -24, 24]) {
+          const cLeft = round4(mid + shift - gap / 2);
+          const cRight = round4(mid + shift + gap / 2);
+          if (cLeft < ovMin || cRight > ovMax) continue;
+          const c1 = e1Left ? cLeft : cRight;
+          const c2 = e1Left ? cRight : cLeft;
+          const s1: Seg = { x1: c1, y1: pf1.y, x2: c1, y2: pt1.y };
+          const s2: Seg = { x1: c2, y1: pf2.y, x2: c2, y2: pt2.y };
+          const clearNodes = !allNodes.some(
+            (n) =>
+              n.id !== e1.u.id &&
+              n.id !== e1.v.id &&
+              (segIntersectsRect(s1, n, 6) || segIntersectsRect(s2, n, 6)),
+          );
+          if (
+            clearNodes &&
+            portClearOnSide(e1.u.id, ports1.fromSide, skipU, c1) &&
+            portClearOnSide(e1.u.id, ports2.toSide, skipU, c2) &&
+            portClearOnSide(e1.v.id, ports1.toSide, skipV, c1) &&
+            portClearOnSide(e1.v.id, ports2.fromSide, skipV, c2)
+          ) {
+            pf1.x = c1;
+            pt1.x = c1;
+            pf2.x = c2;
+            pt2.x = c2;
+            straightSnappedIds.add(e1.idx);
+            straightSnappedIds.add(e2.idx);
+            break;
+          }
+        }
+      }
+    } else if (horizBoth) {
+      const ovMin = Math.max(e1.u.y + 12, e1.v.y + 12);
+      const ovMax = Math.min(e1.u.y + e1.u.h - 12, e1.v.y + e1.v.h - 12);
+      if (ovMax - ovMin >= 24) {
+        const mid = (ovMin + ovMax) / 2;
+        const gap = Math.min(26, Math.max(18, round4((ovMax - ovMin) * 0.4)));
+        const skipU = new Set([`${e1.idx}:from`, `${e2.idx}:to`]);
+        const skipV = new Set([`${e1.idx}:to`, `${e2.idx}:from`]);
+        const e1Top = pf1.y + pt1.y <= pf2.y + pt2.y;
+        for (const shift of [0, -10, 10, -20, 20]) {
+          const cTop = round4(mid + shift - gap / 2);
+          const cBot = round4(mid + shift + gap / 2);
+          if (cTop < ovMin || cBot > ovMax) continue;
+          const c1 = e1Top ? cTop : cBot;
+          const c2 = e1Top ? cBot : cTop;
+          const s1: Seg = { x1: pf1.x, y1: c1, x2: pt1.x, y2: c1 };
+          const s2: Seg = { x1: pf2.x, y1: c2, x2: pt2.x, y2: c2 };
+          const clearNodes = !allNodes.some(
+            (n) =>
+              n.id !== e1.u.id &&
+              n.id !== e1.v.id &&
+              (segIntersectsRect(s1, n, 6) || segIntersectsRect(s2, n, 6)),
+          );
+          if (
+            clearNodes &&
+            portClearOnSide(e1.u.id, ports1.fromSide, skipU, c1) &&
+            portClearOnSide(e1.u.id, ports2.toSide, skipU, c2) &&
+            portClearOnSide(e1.v.id, ports1.toSide, skipV, c1) &&
+            portClearOnSide(e1.v.id, ports2.fromSide, skipV, c2)
+          ) {
+            pf1.y = c1;
+            pt1.y = c1;
+            pf2.y = c2;
+            pt2.y = c2;
+            straightSnappedIds.add(e1.idx);
+            straightSnappedIds.add(e2.idx);
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Single-edge opposing-port alignment snap across candidates
+  const snapCandidates = eligibleSnap
+    .filter((ce) => !straightSnappedIds.has(ce.idx))
     .map((ce) => {
       const pf = portCoord.get(`${ce.idx}:from`);
       const pt = portCoord.get(`${ce.idx}:to`);
@@ -3706,7 +3864,6 @@ function buildBandedSectionSvg(
     })
     .sort((a, b) => a.delta - b.delta);
 
-  const straightSnappedIds = new Set<number>();
   for (const { ce } of snapCandidates) {
     const ports = edgePorts.get(ce.idx);
     const pFrom = portCoord.get(`${ce.idx}:from`);
@@ -3718,42 +3875,62 @@ function buildBandedSectionSvg(
     const horizOpp =
       (ports.fromSide === "right" && ports.toSide === "left") ||
       (ports.fromSide === "left" && ports.toSide === "right");
+    const skipFrom = new Set([`${ce.idx}:from`]);
+    const skipTo = new Set([`${ce.idx}:to`]);
     if (vertOpp) {
       const ovMin = Math.max(ce.u.x + 14, ce.v.x + 14);
       const ovMax = Math.min(ce.u.x + ce.u.w - 14, ce.v.x + ce.v.w - 14);
-      if (ovMin <= ovMax && Math.abs(pFrom.x - pTo.x) <= 52) {
-        const snapX = round4(Math.min(ovMax, Math.max(ovMin, (pFrom.x + pTo.x) / 2)));
-        const straightSeg: Seg = { x1: snapX, y1: pFrom.y, x2: snapX, y2: pTo.y };
-        const clearNodes = !allNodes.some(
-          (n) => n.id !== ce.u.id && n.id !== ce.v.id && segIntersectsRect(straightSeg, n, 6),
-        );
-        if (
-          clearNodes &&
-          portClearOnSide(ce.u.id, ports.fromSide, `${ce.idx}:from`, snapX) &&
-          portClearOnSide(ce.v.id, ports.toSide, `${ce.idx}:to`, snapX)
-        ) {
-          pFrom.x = snapX;
-          pTo.x = snapX;
-          straightSnappedIds.add(ce.idx);
+      if (ovMin <= ovMax && Math.abs(pFrom.x - pTo.x) <= 76) {
+        const mid = (pFrom.x + pTo.x) / 2;
+        const ovMid = (ovMin + ovMax) / 2;
+        const rawCands = [mid, pTo.x, pFrom.x, ovMid, mid - 8, mid + 8, mid - 16, mid + 16];
+        const tested = new Set<number>();
+        for (const rc of rawCands) {
+          const snapX = round4(Math.min(ovMax, Math.max(ovMin, rc)));
+          if (tested.has(snapX)) continue;
+          tested.add(snapX);
+          const straightSeg: Seg = { x1: snapX, y1: pFrom.y, x2: snapX, y2: pTo.y };
+          const clearNodes = !allNodes.some(
+            (n) => n.id !== ce.u.id && n.id !== ce.v.id && segIntersectsRect(straightSeg, n, 6),
+          );
+          if (
+            clearNodes &&
+            portClearOnSide(ce.u.id, ports.fromSide, skipFrom, snapX) &&
+            portClearOnSide(ce.v.id, ports.toSide, skipTo, snapX)
+          ) {
+            pFrom.x = snapX;
+            pTo.x = snapX;
+            straightSnappedIds.add(ce.idx);
+            break;
+          }
         }
       }
     } else if (horizOpp) {
       const ovMin = Math.max(ce.u.y + 12, ce.v.y + 12);
       const ovMax = Math.min(ce.u.y + ce.u.h - 12, ce.v.y + ce.v.h - 12);
-      if (ovMin <= ovMax && Math.abs(pFrom.y - pTo.y) <= 52) {
-        const snapY = round4(Math.min(ovMax, Math.max(ovMin, (pFrom.y + pTo.y) / 2)));
-        const straightSeg: Seg = { x1: pFrom.x, y1: snapY, x2: pTo.x, y2: snapY };
-        const clearNodes = !allNodes.some(
-          (n) => n.id !== ce.u.id && n.id !== ce.v.id && segIntersectsRect(straightSeg, n, 6),
-        );
-        if (
-          clearNodes &&
-          portClearOnSide(ce.u.id, ports.fromSide, `${ce.idx}:from`, snapY) &&
-          portClearOnSide(ce.v.id, ports.toSide, `${ce.idx}:to`, snapY)
-        ) {
-          pFrom.y = snapY;
-          pTo.y = snapY;
-          straightSnappedIds.add(ce.idx);
+      if (ovMin <= ovMax && Math.abs(pFrom.y - pTo.y) <= 76) {
+        const mid = (pFrom.y + pTo.y) / 2;
+        const ovMid = (ovMin + ovMax) / 2;
+        const rawCands = [mid, pTo.y, pFrom.y, ovMid, mid - 8, mid + 8, mid - 16, mid + 16];
+        const tested = new Set<number>();
+        for (const rc of rawCands) {
+          const snapY = round4(Math.min(ovMax, Math.max(ovMin, rc)));
+          if (tested.has(snapY)) continue;
+          tested.add(snapY);
+          const straightSeg: Seg = { x1: pFrom.x, y1: snapY, x2: pTo.x, y2: snapY };
+          const clearNodes = !allNodes.some(
+            (n) => n.id !== ce.u.id && n.id !== ce.v.id && segIntersectsRect(straightSeg, n, 6),
+          );
+          if (
+            clearNodes &&
+            portClearOnSide(ce.u.id, ports.fromSide, skipFrom, snapY) &&
+            portClearOnSide(ce.v.id, ports.toSide, skipTo, snapY)
+          ) {
+            pFrom.y = snapY;
+            pTo.y = snapY;
+            straightSnappedIds.add(ce.idx);
+            break;
+          }
         }
       }
     }
@@ -3919,7 +4096,8 @@ function buildBandedSectionSvg(
       const pf = portCoord.get(`${ce.idx}:from`)!;
       const pt = portCoord.get(`${ce.idx}:to`)!;
       const horiz = stageGrids[si].internalDir === "TD";
-      usedDetourGaps[si].push({
+      const isGapCoord = isBands ? horiz : !horiz;
+      (isGapCoord ? usedDetourGaps[si] : usedDetourLanes[si]).push({
         pos: gp,
         a: Math.min(horiz ? pf.x : pf.y, horiz ? pt.x : pt.y),
         b: Math.max(horiz ? pf.x : pf.y, horiz ? pt.x : pt.y),
@@ -3970,11 +4148,21 @@ function buildBandedSectionSvg(
     used.push({ pos: chosen, a: Math.min(sa, sb), b: Math.max(sa, sb) });
     return chosen;
   };
+  const buildOffsetCands = (val: number, step = 8, count = 16): number[] => {
+    const res = [round4(val)];
+    for (let k = 1; k <= count; k++) {
+      const dir = k % 2 === 1 ? 1 : -1;
+      const mult = Math.ceil(k / 2);
+      res.push(round4(val + dir * mult * step));
+    }
+    return res;
+  };
   const clearStageExit = (
     node: LayoutNode,
     pStart: { x: number; y: number },
     towardEnd: number,
     stageIdx: number,
+    targetCross?: number,
   ): { pts: { x: number; y: number }[]; laneCoord: number } => {
     const siblings = stages[stageIdx].filter((s) => s.id !== node.id);
     const grid = stageGrids[stageIdx];
@@ -3998,23 +4186,66 @@ function buildBandedSectionSvg(
         (inGutter || (goDown ? gy >= pStart.y + 4 : gy <= pStart.y - 4)) &&
         !siblings.some((s) => segIntersectsRect({ x1: pStart.x, y1: pStart.y, x2: pStart.x, y2: gy }, s, 4));
       const sr = stageRects[stageIdx];
-      const gapY = pickUnique(baseGapY, usedDetourGaps[stageIdx], sr.x, sr.x + sr.w, 8, validGapY, 6);
       const candidates = [sr.x + 14 + detIdx * 10, sr.x + sr.w - 14 - detIdx * 10];
       for (const b of blockers) {
         candidates.push(b.x - 14, b.x + b.w + 14);
       }
-      candidates.sort((a, b) => Math.abs(a - pStart.x) - Math.abs(b - pStart.x));
-      const validBestX = (cx: number) =>
+      // Mid-gaps between adjacent sibling nodes in the blocking row
+      const sortedBlockers = [...siblings]
+        .filter((s) => Math.min(s.y + s.h, Math.max(pStart.y, towardEnd)) > Math.max(s.y, Math.min(pStart.y, towardEnd)))
+        .sort((a, b) => a.x - b.x);
+      for (let bi = 0; bi + 1 < sortedBlockers.length; bi++) {
+        if (sortedBlockers[bi + 1].x - (sortedBlockers[bi].x + sortedBlockers[bi].w) >= 24) {
+          candidates.push(round4((sortedBlockers[bi].x + sortedBlockers[bi].w + sortedBlockers[bi + 1].x) / 2));
+        }
+      }
+      candidates.sort(
+        (a, b) =>
+          Math.abs(a - pStart.x) +
+          (targetCross !== undefined ? Math.abs(a - targetCross) : 0) -
+          (Math.abs(b - pStart.x) + (targetCross !== undefined ? Math.abs(b - targetCross) : 0)),
+      );
+      const validBestXAt = (gy: number, cx: number) =>
         !siblings.some(
           (s) =>
-            segIntersectsRect({ x1: pStart.x, y1: gapY, x2: cx, y2: gapY }, s, 4) ||
-            segIntersectsRect({ x1: cx, y1: gapY, x2: cx, y2: towardEnd }, s, 4),
+            segIntersectsRect({ x1: pStart.x, y1: gy, x2: cx, y2: gy }, s, 4) ||
+            segIntersectsRect({ x1: cx, y1: gy, x2: cx, y2: towardEnd }, s, 4),
         );
-      const rawBestX =
-        candidates.find((cx) => !overlapsSlot(usedDetourLanes[stageIdx], cx, gapY, towardEnd, 10) && validBestX(cx)) ??
-        candidates.find(validBestX) ??
-        (pStart.x < sr.x + sr.w / 2 ? sr.x + 14 + detIdx * 10 : sr.x + sr.w - 14 - detIdx * 10);
-      const bestX = pickUnique(rawBestX, usedDetourLanes[stageIdx], gapY, towardEnd, 8, validBestX, 6);
+      let chosenGapY: number | undefined;
+      let chosenBestX: number | undefined;
+      let fallbackPair: { gy: number; bx: number; minSepDist: number } | undefined;
+      for (const gy of buildOffsetCands(baseGapY, 8, 16)) {
+        if (!validGapY(gy)) continue;
+        const rawX =
+          candidates.find((cx) => !overlapsSlot(usedDetourLanes[stageIdx], cx, gy, towardEnd, 10) && validBestXAt(gy, cx)) ??
+          candidates.find((cx) => validBestXAt(gy, cx)) ??
+          (pStart.x < sr.x + sr.w / 2 ? sr.x + 14 + detIdx * 10 : sr.x + sr.w - 14 - detIdx * 10);
+        const bxCands = buildOffsetCands(rawX, 8, 16);
+        const bx =
+          bxCands.find((cx) => !overlapsSlot(usedDetourLanes[stageIdx], cx, gy, towardEnd, 6) && validBestXAt(gy, cx)) ??
+          bxCands.find((cx) => validBestXAt(gy, cx)) ??
+          bxCands[0];
+        const gapClear = !overlapsSlot(usedDetourGaps[stageIdx], gy, Math.min(pStart.x, bx), Math.max(pStart.x, bx), 6);
+        const laneClear = !overlapsSlot(usedDetourLanes[stageIdx], bx, Math.min(gy, towardEnd), Math.max(gy, towardEnd), 6);
+        if (gapClear && laneClear) {
+          chosenGapY = gy;
+          chosenBestX = bx;
+          break;
+        }
+        const sa = Math.min(pStart.x, bx);
+        const sb = Math.max(pStart.x, bx);
+        const sepDist = usedDetourGaps[stageIdx].reduce(
+          (best, s) => (spansOverlap(s.a, s.b, sa, sb) ? Math.min(best, Math.abs(s.pos - gy)) : best),
+          999,
+        );
+        if (!fallbackPair || sepDist > fallbackPair.minSepDist) {
+          fallbackPair = { gy, bx, minSepDist: sepDist };
+        }
+      }
+      const gapY = chosenGapY ?? fallbackPair?.gy ?? round4(baseGapY);
+      const bestX = chosenBestX ?? fallbackPair?.bx ?? round4(pStart.x < sr.x + sr.w / 2 ? sr.x + 14 + detIdx * 10 : sr.x + sr.w - 14 - detIdx * 10);
+      usedDetourGaps[stageIdx].push({ pos: gapY, a: Math.min(pStart.x, bestX), b: Math.max(pStart.x, bestX) });
+      usedDetourLanes[stageIdx].push({ pos: bestX, a: Math.min(gapY, towardEnd), b: Math.max(gapY, towardEnd) });
       return { pts: [{ x: pStart.x, y: gapY }, { x: bestX, y: gapY }], laneCoord: bestX };
     }
     const seg: Seg = { x1: pStart.x, y1: pStart.y, x2: towardEnd, y2: pStart.y };
@@ -4035,35 +4266,65 @@ function buildBandedSectionSvg(
       (inGutter || (goRight ? gx >= pStart.x + 4 : gx <= pStart.x - 4)) &&
       !siblings.some((s) => segIntersectsRect({ x1: pStart.x, y1: pStart.y, x2: gx, y2: pStart.y }, s, 4));
     const sr = stageRects[stageIdx];
-    const gapEstLow = Math.min(pStart.y, sr.y + sr.h) - 16;
-    const gapEstHigh = Math.max(pStart.y, sr.y) + 16;
-    const gapX = pickUnique(
-      baseGapX,
-      usedDetourGaps[stageIdx],
-      Math.max(sr.y, pStart.y - 60),
-      Math.min(sr.y + sr.h, pStart.y + 60),
-      8,
-      validGapX,
-      6,
-    );
-    void gapEstLow;
-    void gapEstHigh;
     const candidates = [sr.y + innerPadTop - 6, sr.y + sr.h - 12 - detIdx * 10];
     for (const b of blockers) {
       candidates.push(b.y - 14, b.y + b.h + 14);
     }
-    candidates.sort((a, b) => Math.abs(a - pStart.y) - Math.abs(b - pStart.y));
-    const validBestY = (cy: number) =>
+    const sortedBlockers = [...siblings]
+      .filter((s) => Math.min(s.x + s.w, Math.max(pStart.x, towardEnd)) > Math.max(s.x, Math.min(pStart.x, towardEnd)))
+      .sort((a, b) => a.y - b.y);
+    for (let bi = 0; bi + 1 < sortedBlockers.length; bi++) {
+      if (sortedBlockers[bi + 1].y - (sortedBlockers[bi].y + sortedBlockers[bi].h) >= 24) {
+        candidates.push(round4((sortedBlockers[bi].y + sortedBlockers[bi].h + sortedBlockers[bi + 1].y) / 2));
+      }
+    }
+    candidates.sort(
+      (a, b) =>
+        Math.abs(a - pStart.y) +
+        (targetCross !== undefined ? Math.abs(a - targetCross) : 0) -
+        (Math.abs(b - pStart.y) + (targetCross !== undefined ? Math.abs(b - targetCross) : 0)),
+    );
+    const validBestYAt = (gx: number, cy: number) =>
       !siblings.some(
         (s) =>
-          segIntersectsRect({ x1: gapX, y1: pStart.y, x2: gapX, y2: cy }, s, 4) ||
-          segIntersectsRect({ x1: gapX, y1: cy, x2: towardEnd, y2: cy }, s, 4),
+          segIntersectsRect({ x1: gx, y1: pStart.y, x2: gx, y2: cy }, s, 4) ||
+          segIntersectsRect({ x1: gx, y1: cy, x2: towardEnd, y2: cy }, s, 4),
       );
-    const rawBestY =
-      candidates.find((cy) => !overlapsSlot(usedDetourLanes[stageIdx], cy, gapX, towardEnd, 10) && validBestY(cy)) ??
-      candidates.find(validBestY) ??
-      round4(sr.y + sr.h - 12 - detIdx * 10);
-    const bestY = pickUnique(rawBestY, usedDetourLanes[stageIdx], gapX, towardEnd, 8, validBestY, 6);
+    let chosenGapX: number | undefined;
+    let chosenBestY: number | undefined;
+    let fallbackColPair: { gx: number; by: number; minSepDist: number } | undefined;
+    for (const gx of buildOffsetCands(baseGapX, 8, 16)) {
+      if (!validGapX(gx)) continue;
+      const rawY =
+        candidates.find((cy) => !overlapsSlot(usedDetourLanes[stageIdx], cy, gx, towardEnd, 10) && validBestYAt(gx, cy)) ??
+        candidates.find((cy) => validBestYAt(gx, cy)) ??
+        round4(sr.y + sr.h - 12 - detIdx * 10);
+      const byCands = buildOffsetCands(rawY, 8, 16);
+      const by =
+        byCands.find((cy) => !overlapsSlot(usedDetourLanes[stageIdx], cy, gx, towardEnd, 6) && validBestYAt(gx, cy)) ??
+        byCands.find((cy) => validBestYAt(gx, cy)) ??
+        byCands[0];
+      const gapClear = !overlapsSlot(usedDetourGaps[stageIdx], gx, Math.min(pStart.y, by), Math.max(pStart.y, by), 6);
+      const laneClear = !overlapsSlot(usedDetourLanes[stageIdx], by, Math.min(gx, towardEnd), Math.max(gx, towardEnd), 6);
+      if (gapClear && laneClear) {
+        chosenGapX = gx;
+        chosenBestY = by;
+        break;
+      }
+      const sa = Math.min(pStart.y, by);
+      const sb = Math.max(pStart.y, by);
+      const sepDist = usedDetourGaps[stageIdx].reduce(
+        (best, s) => (spansOverlap(s.a, s.b, sa, sb) ? Math.min(best, Math.abs(s.pos - gx)) : best),
+        999,
+      );
+      if (!fallbackColPair || sepDist > fallbackColPair.minSepDist) {
+        fallbackColPair = { gx, by, minSepDist: sepDist };
+      }
+    }
+    const gapX = chosenGapX ?? fallbackColPair?.gx ?? round4(baseGapX);
+    const bestY = chosenBestY ?? fallbackColPair?.by ?? round4(sr.y + sr.h - 12 - detIdx * 10);
+    usedDetourGaps[stageIdx].push({ pos: gapX, a: Math.min(pStart.y, bestY), b: Math.max(pStart.y, bestY) });
+    usedDetourLanes[stageIdx].push({ pos: bestY, a: Math.min(gapX, towardEnd), b: Math.max(gapX, towardEnd) });
     return { pts: [{ x: gapX, y: pStart.y }, { x: gapX, y: bestY }], laneCoord: bestY };
   };
 
@@ -4077,20 +4338,29 @@ function buildBandedSectionSvg(
 
   // Route every edge cleanly
   const intraSkipCounter = new Array(stages.length).fill(0);
+  const intraSkipLeftCounter = new Array(stages.length).fill(0);
+  const intraSkipRightCounter = new Array(stages.length).fill(0);
   const routes: EdgeRoute[] = [];
   for (const ce of classEdges) {
     let pts: { x: number; y: number }[];
     if (ce.kind === "self") {
       const n = ce.u;
-      const sx = round4(n.x + n.w * 0.72);
+      const sxCands = [0.76, 0.84, 0.88, 0.68, 0.6, 0.24].map((f) =>
+        round4(Math.min(n.x + n.w - 12, Math.max(n.x + 12, n.x + n.w * f))),
+      );
+      const sx = sxCands.find((cx) => portClearOnSide(n.id, "top", new Set(), cx)) ?? sxCands[0];
+      const ryCands = [12, 20, 28, n.h - 12].map((off) =>
+        round4(Math.min(n.y + n.h - 10, Math.max(n.y + 10, n.y + off))),
+      );
+      const ry = ryCands.find((cy) => portClearOnSide(n.id, "right", new Set(), cy)) ?? ryCands[0];
       const tx = round4(n.x + n.w * 0.88);
       const topY = round4(n.y - 22);
       pts = [
         { x: sx, y: n.y },
         { x: sx, y: topY },
         { x: tx + 14, y: topY },
-        { x: tx + 14, y: n.y + 12 },
-        { x: n.x + n.w, y: n.y + 12 },
+        { x: tx + 14, y: ry },
+        { x: n.x + n.w, y: ry },
       ];
     } else {
       const pFrom = portCoord.get(`${ce.idx}:from`)!;
@@ -4123,14 +4393,15 @@ function buildBandedSectionSvg(
           }
         }
       } else if (ce.kind === "sameRankNonAdjacent") {
-        const track = intraSkipCounter[su]++;
         const sr = stageRects[su];
         const stageMaxBottom = Math.max(...stages[su].map((n) => n.y + n.h));
         const stageMaxRight = Math.max(...stages[su].map((n) => n.x + n.w));
+        const stageMinLeft = Math.min(...stages[su].map((n) => n.x));
         if (isBands) {
+          const track = intraSkipCounter[su]++;
           const laneY = round4(Math.min(sr.y + sr.h - 6, stageMaxBottom + 16 + track * intraTrackStep));
-          const ex = clearStageExit(ce.u, pFrom, laneY, su);
-          const en = clearStageExit(ce.v, pTo, laneY, sv);
+          const ex = clearStageExit(ce.u, pFrom, laneY, su, pTo.x);
+          const en = clearStageExit(ce.v, pTo, laneY, sv, pFrom.x);
           pts = [
             pFrom,
             ...ex.pts,
@@ -4139,10 +4410,24 @@ function buildBandedSectionSvg(
             ...[...en.pts].reverse(),
             pTo,
           ];
+        } else if ((sameRankSkipSide.get(ce.idx) ?? "right") === "left") {
+          const track = intraSkipLeftCounter[su]++;
+          const laneX = round4(Math.max(sr.x + 8, stageMinLeft - 16 - track * intraTrackStep));
+          const ex = clearStageExit(ce.u, pFrom, laneX, su, pTo.y);
+          const en = clearStageExit(ce.v, pTo, laneX, sv, pFrom.y);
+          pts = [
+            pFrom,
+            ...ex.pts,
+            { x: laneX, y: ex.laneCoord },
+            { x: laneX, y: en.laneCoord },
+            ...[...en.pts].reverse(),
+            pTo,
+          ];
         } else {
-          const laneX = round4(Math.min(sr.x + sr.w - 6, stageMaxRight + 16 + track * intraTrackStep));
-          const ex = clearStageExit(ce.u, pFrom, laneX, su);
-          const en = clearStageExit(ce.v, pTo, laneX, sv);
+          const track = intraSkipRightCounter[su]++;
+          const laneX = round4(Math.min(sr.x + sr.w - 8, stageMaxRight + 16 + track * intraTrackStep));
+          const ex = clearStageExit(ce.u, pFrom, laneX, su, pTo.y);
+          const en = clearStageExit(ce.v, pTo, laneX, sv, pFrom.y);
           pts = [
             pFrom,
             ...ex.pts,
@@ -4157,8 +4442,8 @@ function buildBandedSectionSvg(
           pts = [pFrom, pTo];
         } else {
           const track = corridorTracks.get(ce.idx)!;
-          const ex = clearStageExit(ce.u, pFrom, track, su);
-          const en = clearStageExit(ce.v, pTo, track, sv);
+          const ex = clearStageExit(ce.u, pFrom, track, su, isBands ? pTo.x : pTo.y);
+          const en = clearStageExit(ce.v, pTo, track, sv, isBands ? pFrom.x : pFrom.y);
           if (isBands) {
             pts = [
               pFrom,
@@ -4204,8 +4489,8 @@ function buildBandedSectionSvg(
           };
           const yOut = fwd ? allocBelow(su) : allocAbove(su);
           const yIn = fwd ? allocAbove(sv) : allocBelow(sv);
-          const ex = clearStageExit(ce.u, pFrom, yOut, su);
-          const en = clearStageExit(ce.v, pTo, yIn, sv);
+          const ex = clearStageExit(ce.u, pFrom, yOut, su, busCoord);
+          const en = clearStageExit(ce.v, pTo, yIn, sv, busCoord);
           pts = [
             pFrom,
             ...ex.pts,
@@ -4335,19 +4620,43 @@ function finalizeAndEmitSectionSvg(params: {
   // Place collision-free edge label pills BEFORE finalizing bounds so no edge label ever clips
   const placedMasks: Rect[] = [];
   const allNodeRects: Rect[] = allNodes.map((n) => ({ x: n.x, y: n.y, w: n.w, h: n.h }));
-  const zoneHeaderLines = (title: string, rectW = 200): string[] => {
+  const zoneHeaderLines = (title: string, rectW = 200, reservePx = 36): string[] => {
     const upper = title.toUpperCase();
-    const maxCols = Math.max(18, Math.floor((rectW - 40) / 7));
+    const maxCols = Math.max(14, Math.floor((rectW - reservePx) / 6.2));
     return upper.length > maxCols ? wrapText(upper, maxCols, 2) : [upper];
   };
+  const buildZoneHeaderMeta = (z: { title: string; depth: number; rect: Rect }) => {
+    const stageMatch = z.title.match(/^(STAGE\s+\d+)(?:\s*·\s*(.+))?$/i);
+    const chipX = z.rect.x + 10;
+    const chipY = z.rect.y + 6;
+    if (stageMatch) {
+      const badge = stageMatch[1].toUpperCase();
+      const restRaw = stageMatch[2]?.trim() ?? "";
+      const badgeW = ceil4(textWidth(badge, 8.5, true, 0.08) + 12);
+      const restLines = restRaw ? zoneHeaderLines(restRaw, z.rect.w, badgeW + 40) : [];
+      const fontSize = restLines.length > 1 ? 8 : 8.5;
+      const maxRestW = restLines.length
+        ? Math.max(...restLines.map((l) => textWidth(l, fontSize, true, 0.09)))
+        : 0;
+      const chipW = Math.min(z.rect.w - 20, ceil4(badgeW + (restLines.length ? 10 + maxRestW + 10 : 6)));
+      const chipH = restLines.length > 1 ? 26 : 20;
+      return { kind: "stage" as const, badge, badgeW, restLines, chipX, chipY, chipW, chipH };
+    }
+    const reserve = maxZoneDepth >= 2 ? 62 : 36;
+    const lines = zoneHeaderLines(z.title, z.rect.w, reserve);
+    const fontSize = lines.length > 1 ? 8 : 9;
+    const maxLW = Math.max(...lines.map((l) => textWidth(l, fontSize, true, 0.1)));
+    const chipW = Math.min(z.rect.w - 20, ceil4(maxLW + (maxZoneDepth >= 2 ? 42 : 20)));
+    const chipH = lines.length > 1 ? 26 : 20;
+    return { kind: "zone" as const, lines, chipX, chipY, chipW, chipH };
+  };
   const zoneHeaderRects: Rect[] = zoneFrames.map((z) => {
-    const zLines = zoneHeaderLines(z.title, z.rect.w);
-    const maxLW = Math.max(...zLines.map((l) => textWidth(l, zLines.length > 1 ? 8 : 9, true, 0.1)));
+    const meta = buildZoneHeaderMeta(z);
     return {
-      x: z.rect.x,
-      y: z.rect.y,
-      w: ceil4(maxLW + (maxZoneDepth >= 2 ? 48 : 24)),
-      h: zLines.length > 1 ? 26 : 24,
+      x: meta.chipX - 2,
+      y: meta.chipY - 2,
+      w: meta.chipW + 4,
+      h: meta.chipH + 4,
     };
   });
 
@@ -4441,19 +4750,23 @@ function finalizeAndEmitSectionSvg(params: {
     }
 
     let chosen: Rect | undefined;
+    let chosenTick: { x1: number; y1: number; x2: number; y2: number } | undefined;
     if (strictCands.length) {
       strictCands.sort((a, b) => a.nearPenalty - b.nearPenalty);
       chosen = strictCands[0].rect;
     }
-    // Search small perpendicular offsets off the segment midpoint if on-line positions hit another edge
+    // Search perpendicular offsets off the segment midpoint if on-line positions hit another edge
     if (!chosen) {
       for (const item of sortedSegs) {
         if (item.len < 24) continue;
         const { seg, isHoriz } = item;
+        const perps = isHoriz
+          ? [-14, 14, -20, 20]
+          : [-round4(mw / 2 + 8), round4(mw / 2 + 8), -14, 14, -22, 22];
         for (const t of [0.5, 0.4, 0.6, 0.3, 0.7]) {
           const bx = seg.x1 + (seg.x2 - seg.x1) * t;
           const by = seg.y1 + (seg.y2 - seg.y1) * t;
-          for (const perp of [-14, 14, -20, 20]) {
+          for (const perp of perps) {
             const cx = round4(isHoriz ? bx : bx + perp);
             const cy = round4(isHoriz ? by + perp : by);
             const cand: Rect = { x: round4(cx - mw / 2), y: round4(cy - mh / 2), w: mw, h: mh };
@@ -4463,10 +4776,29 @@ function finalizeAndEmitSectionSvg(params: {
             const hitsOther = routes.some(
               (other) => other !== r && other.segments.some((os) => segIntersectsRect(os, cand, 3)),
             );
-            if (!hitsOther) {
-              chosen = cand;
-              break;
+            if (hitsOther) continue;
+            let tick: { x1: number; y1: number; x2: number; y2: number } | undefined;
+            if (!isHoriz && Math.abs(cx - bx) > mw / 2 + 1) {
+              const nearX = cx > bx ? cand.x : cand.x + cand.w;
+              const tickSeg: Seg = { x1: round4(bx), y1: round4(cy), x2: round4(nearX), y2: round4(cy) };
+              const tickBlocked = routes.some(
+                (other) =>
+                  other !== r &&
+                  other.segments.some((os) =>
+                    segIntersectsRect(os, {
+                      x: Math.min(tickSeg.x1, tickSeg.x2) - 1,
+                      y: tickSeg.y1 - 2,
+                      w: Math.abs(tickSeg.x2 - tickSeg.x1) + 2,
+                      h: 4,
+                    }, 1),
+                  ),
+              );
+              if (tickBlocked) continue;
+              tick = tickSeg;
             }
+            chosen = cand;
+            chosenTick = tick;
+            break;
           }
           if (chosen) break;
         }
@@ -4516,6 +4848,7 @@ function finalizeAndEmitSectionSvg(params: {
         ty: chosen.y + 14.5,
         bg: inZone ? "var(--sc-pill-zone-bg)" : "var(--sc-pill-bg)",
         insideZone: inZone,
+        tick: chosenTick,
       };
     }
   }
@@ -4565,6 +4898,12 @@ function finalizeAndEmitSectionSvg(params: {
       r.labelBox.y += shiftY;
       r.labelBox.tx += shiftX;
       r.labelBox.ty += shiftY;
+      if (r.labelBox.tick) {
+        r.labelBox.tick.x1 += shiftX;
+        r.labelBox.tick.y1 += shiftY;
+        r.labelBox.tick.x2 += shiftX;
+        r.labelBox.tick.y2 += shiftY;
+      }
     }
   }
 
@@ -4655,18 +4994,8 @@ function finalizeAndEmitSectionSvg(params: {
   for (const z of zoneFrames) {
     const zDash = z.depth === 0 ? "6,4" : z.depth === 1 ? "4,3" : "2,2";
     const zSw = z.depth === 0 ? "1.25" : "1.05";
-    const levelChip =
-      maxZoneDepth >= 2
-        ? `<rect x="${z.rect.x + 12}" y="${z.rect.y + 8}" width="22" height="14" rx="4" fill="var(--sc-pill-bg)" stroke="var(--sc-zone-stroke)" stroke-width="0.9"/><text x="${z.rect.x + 23}" y="${z.rect.y + 15}" fill="var(--sc-muted)" font-size="8" font-weight="700" font-family="${FONT_MONO}" text-anchor="middle" dominant-baseline="central">L${z.depth + 1}</text>`
-        : "";
-    const titleX = maxZoneDepth >= 2 ? z.rect.x + 40 : z.rect.x + 14;
-    const zLines = zoneHeaderLines(z.title, z.rect.w);
-    const titleSvg =
-      zLines.length > 1
-        ? `<text x="${titleX}" y="${z.rect.y + 12}" fill="var(--sc-muted)" font-size="8" font-weight="700" font-family="${FONT_MONO}" letter-spacing="0.08em">${escXml(zLines[0])}</text><text x="${titleX}" y="${z.rect.y + 22}" fill="var(--sc-muted)" font-size="8" font-weight="700" font-family="${FONT_MONO}" letter-spacing="0.08em">${escXml(zLines[1])}</text>`
-        : `<text x="${titleX}" y="${z.rect.y + 18}" fill="var(--sc-muted)" font-size="9" font-weight="700" font-family="${FONT_MONO}" letter-spacing="0.10em">${escXml(zLines[0])}</text>`;
     out.push(
-      `<g class="zone-frame" data-depth="${z.depth}"><rect x="${z.rect.x}" y="${z.rect.y}" width="${z.rect.w}" height="${z.rect.h}" rx="12" fill="var(--sc-zone-fill)" stroke="var(--sc-zone-stroke)" stroke-width="${zSw}" stroke-dasharray="${zDash}"/>${levelChip}${titleSvg}</g>`,
+      `<g class="zone-frame" data-depth="${z.depth}"><rect x="${z.rect.x}" y="${z.rect.y}" width="${z.rect.w}" height="${z.rect.h}" rx="12" fill="var(--sc-zone-fill)" stroke="var(--sc-zone-stroke)" stroke-width="${zSw}" stroke-dasharray="${zDash}"/></g>`,
     );
   }
 
@@ -4704,7 +5033,14 @@ function finalizeAndEmitSectionSvg(params: {
     const t = Math.max(0, Math.min(1, ((px - s.x1) * dx + (py - s.y1) * dy) / len2));
     return Math.hypot(px - (s.x1 + t * dx), py - (s.y1 + t * dy));
   };
-  for (const r of routes) {
+  const edgeDrawPrio = (r: EdgeRoute) => {
+    const tone = r.edge.tone ?? "muted";
+    if (tone === "link" || tone === "focal" || tone === "warn" || r.edge.thick) return 2;
+    if (r.ce.busColorIdx !== undefined) return 1;
+    return 0;
+  };
+  const drawRoutes = [...routes].sort((a, b) => edgeDrawPrio(a) - edgeDrawPrio(b) || a.ce.idx - b.ce.idx);
+  for (const r of drawRoutes) {
     const tone = r.edge.tone ?? "muted";
     const isBackEdge = r.ce.v.rank < r.ce.u.rank && tone === "muted";
     const useBusHue = r.ce.busColorIdx !== undefined && tone === "muted";
@@ -4802,11 +5138,58 @@ function finalizeAndEmitSectionSvg(params: {
     );
   }
 
+  // Opaque stage & zone header chips rendered above edge strokes so wires never slice through header labels
+  for (const z of zoneFrames) {
+    const meta = buildZoneHeaderMeta(z);
+    const parts: string[] = [
+      `<g class="zone-header" data-depth="${z.depth}">`,
+      `<rect x="${meta.chipX}" y="${meta.chipY}" width="${meta.chipW}" height="${meta.chipH}" rx="6" fill="var(--sc-paper)" stroke="var(--sc-zone-stroke)" stroke-width="0.85"/>`,
+    ];
+    if (meta.kind === "stage") {
+      parts.push(
+        `<rect x="${meta.chipX + 3}" y="${meta.chipY + 3}" width="${meta.badgeW}" height="${meta.chipH - 6}" rx="4" fill="var(--sc-pill-zone-bg)"/>`,
+        `<text x="${meta.chipX + 3 + round4(meta.badgeW / 2)}" y="${meta.chipY + round4(meta.chipH / 2)}" fill="var(--sc-ink)" font-size="8.5" font-weight="700" font-family="${FONT_MONO}" text-anchor="middle" dominant-baseline="central" letter-spacing="0.06em">${escXml(meta.badge)}</text>`,
+      );
+      const restX = meta.chipX + meta.badgeW + 10;
+      if (meta.restLines.length === 1) {
+        parts.push(
+          `<text x="${restX}" y="${meta.chipY + round4(meta.chipH / 2)}" fill="var(--sc-muted)" font-size="8.5" font-weight="700" font-family="${FONT_MONO}" dominant-baseline="central" letter-spacing="0.09em">${escXml(meta.restLines[0])}</text>`,
+        );
+      } else if (meta.restLines.length > 1) {
+        parts.push(
+          `<text x="${restX}" y="${meta.chipY + 8}" fill="var(--sc-muted)" font-size="8" font-weight="700" font-family="${FONT_MONO}" dominant-baseline="central" letter-spacing="0.08em">${escXml(meta.restLines[0])}</text>`,
+          `<text x="${restX}" y="${meta.chipY + 18}" fill="var(--sc-muted)" font-size="8" font-weight="700" font-family="${FONT_MONO}" dominant-baseline="central" letter-spacing="0.08em">${escXml(meta.restLines[1])}</text>`,
+        );
+      }
+    } else {
+      if (maxZoneDepth >= 2) {
+        parts.push(
+          `<rect x="${meta.chipX + 4}" y="${meta.chipY + 3}" width="22" height="14" rx="4" fill="var(--sc-pill-bg)" stroke="var(--sc-zone-stroke)" stroke-width="0.9"/>`,
+          `<text x="${meta.chipX + 15}" y="${meta.chipY + 10}" fill="var(--sc-muted)" font-size="8" font-weight="700" font-family="${FONT_MONO}" text-anchor="middle" dominant-baseline="central">L${z.depth + 1}</text>`,
+        );
+      }
+      const titleX = meta.chipX + (maxZoneDepth >= 2 ? 32 : 9);
+      if (meta.lines.length > 1) {
+        parts.push(
+          `<text x="${titleX}" y="${meta.chipY + 8}" fill="var(--sc-muted)" font-size="8" font-weight="700" font-family="${FONT_MONO}" dominant-baseline="central" letter-spacing="0.08em">${escXml(meta.lines[0])}</text>`,
+          `<text x="${titleX}" y="${meta.chipY + 18}" fill="var(--sc-muted)" font-size="8" font-weight="700" font-family="${FONT_MONO}" dominant-baseline="central" letter-spacing="0.08em">${escXml(meta.lines[1])}</text>`,
+        );
+      } else {
+        parts.push(
+          `<text x="${titleX}" y="${meta.chipY + round4(meta.chipH / 2)}" fill="var(--sc-muted)" font-size="9" font-weight="700" font-family="${FONT_MONO}" dominant-baseline="central" letter-spacing="0.09em">${escXml(meta.lines[0])}</text>`,
+        );
+      }
+    }
+    parts.push(`</g>`);
+    out.push(parts.join(""));
+  }
+
   // Edge label pills (with inline crimson rule chips or vector flow chevrons on long edges)
   for (const r of routes) {
     if (!r.shortLabel || !r.labelBox) continue;
     const lb = r.labelBox;
     const tone = r.edge.tone ?? "muted";
+    const isBackEdge = r.ce.v.rank < r.ce.u.rank && tone === "muted";
     const useBusHue = r.ce.isLongEdge && r.ce.busColorIdx !== undefined && tone === "muted";
     const pillStroke =
       tone === "focal"
@@ -4819,6 +5202,7 @@ function finalizeAndEmitSectionSvg(params: {
               ? `var(--sc-bus-${r.ce.busColorIdx})`
               : "var(--sc-pill-border)";
     const pillSw = useBusHue ? "1.2" : "1";
+    const pillDash = (r.edge.dashed || isBackEdge) && tone === "muted" && !useBusHue ? ` stroke-dasharray="3.5,2.5"` : "";
     const textFill =
       tone === "focal"
         ? "var(--sc-tone-focal-text)"
@@ -4830,9 +5214,13 @@ function finalizeAndEmitSectionSvg(params: {
     const fontWeight = tone === "link" || tone === "focal" ? "600" : "500";
     const labelRulesAttr = r.edge.rules?.length ? ` data-rules="${escXml(r.edge.rules.join(","))}"` : "";
     const labelBadgesAttr = r.badgeList.length ? ` data-badges="${escXml(r.badgeList.join(","))}"` : "";
+    const tickSvg = lb.tick
+      ? `<line x1="${lb.tick.x1}" y1="${lb.tick.y1}" x2="${lb.tick.x2}" y2="${lb.tick.y2}" stroke="${pillStroke}" stroke-width="1" opacity="0.65"${pillDash}/>`
+      : "";
     const parts: string[] = [
       `<g class="edge-label" data-from="${escXml(r.edge.from)}" data-to="${escXml(r.edge.to)}"${labelRulesAttr}${labelBadgesAttr}>`,
-      `<rect class="pill-bg" x="${lb.x}" y="${lb.y}" width="${lb.w}" height="${lb.h}" rx="${lb.h > 24 ? 9 : 11}" fill="${lb.bg}" stroke="${pillStroke}" stroke-width="${pillSw}"/>`,
+      `<rect class="pill-bg" x="${lb.x}" y="${lb.y}" width="${lb.w}" height="${lb.h}" rx="${lb.h > 24 ? 9 : 11}" fill="${lb.bg}" stroke="${pillStroke}" stroke-width="${pillSw}"${pillDash}/>`,
+      tickSvg,
     ];
     if (r.badgeList.length) {
       let cx = lb.x + 8;
