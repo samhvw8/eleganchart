@@ -709,6 +709,17 @@ pub fn builtin_presets() -> Vec<DiagramPreset> {
             edge_style: Some(EdgeStyle::Rounded),
             motion: Some(MotionMode::Flow),
         },
+        DiagramPreset {
+            name: "pattern".into(),
+            description: "Organic curved-arrow typographic preset for pattern languages, semi-lattices, and concept graphs".into(),
+            best_for: "Christopher Alexander pattern graphs, stratified concept maps, and mindmap graphs".into(),
+            profile: "default".into(),
+            theme: ThemeMode::Light,
+            density: LayoutDensity::Compact,
+            layout: Some(LayoutMode::Flow),
+            edge_style: Some(EdgeStyle::Curved),
+            motion: None,
+        },
     ]
 }
 

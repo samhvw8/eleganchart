@@ -60,6 +60,7 @@ pub enum EditorialNodeShape {
     Subroutine,
     Circle,
     External,
+    Plain,
 }
 
 impl EditorialNodeShape {
@@ -74,6 +75,7 @@ impl EditorialNodeShape {
             EditorialNodeShape::Subroutine => "subroutine",
             EditorialNodeShape::Circle => "circle",
             EditorialNodeShape::External => "external",
+            EditorialNodeShape::Plain => "plain",
         }
     }
 }
@@ -108,6 +110,8 @@ pub struct EditorialNode {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zone: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub rank_hint: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rules: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -132,6 +136,8 @@ pub struct EditorialEdge {
     pub dotted: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thick: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bidirectional: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rules: Option<Vec<String>>,
 }

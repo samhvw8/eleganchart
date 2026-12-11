@@ -482,6 +482,12 @@ pub fn emit_sections_excalidraw(sections: &[FinalizedSection<'_>]) -> String {
                 EditorialNodeShape::Circle => ("ellipse", json!({ "type": 2 })),
                 _ => ("rectangle", json!({ "type": 3 })),
             };
+            let is_plain = shape == EditorialNodeShape::Plain;
+            let (node_stroke, node_bg) = if is_plain {
+                ("transparent", "transparent")
+            } else {
+                (stroke, bg)
+            };
             let stroke_style = if n.raw.dotted == Some(true) {
                 "dotted"
             } else if n.raw.dashed == Some(true) || shape == EditorialNodeShape::External {
@@ -490,7 +496,9 @@ pub fn emit_sections_excalidraw(sections: &[FinalizedSection<'_>]) -> String {
                 "solid"
             };
             let tone = n.raw.tone.unwrap_or(EditorialTone::Default);
-            let stroke_w = if matches!(
+            let stroke_w = if is_plain {
+                0.0
+            } else if matches!(
                 tone,
                 EditorialTone::Focal | EditorialTone::Warn | EditorialTone::Link
             ) {
@@ -506,8 +514,8 @@ pub fn emit_sections_excalidraw(sections: &[FinalizedSection<'_>]) -> String {
                 n.y + y_offset,
                 n.w,
                 n.h,
-                stroke,
-                bg,
+                node_stroke,
+                node_bg,
                 stroke_w,
                 stroke_style,
                 100,
@@ -699,7 +707,12 @@ pub fn emit_sections_excalidraw(sections: &[FinalizedSection<'_>]) -> String {
             am.insert("lastCommittedPoint".into(), Value::Null);
             am.insert("startBinding".into(), start_binding);
             am.insert("endBinding".into(), end_binding);
-            am.insert("startArrowhead".into(), Value::Null);
+            let start_head = if r.edge.bidirectional == Some(true) {
+                json!("arrow")
+            } else {
+                Value::Null
+            };
+            am.insert("startArrowhead".into(), start_head);
             am.insert("endArrowhead".into(), json!("arrow"));
             am.insert("elbowed".into(), json!(!is_curved));
             elements.push(Value::Object(am));

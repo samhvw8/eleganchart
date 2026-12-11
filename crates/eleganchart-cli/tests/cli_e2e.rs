@@ -132,5 +132,42 @@ fn cli_render_svg_and_html() {
     assert!(live_svg.contains(":has("));
     assert!(live_svg.contains("@keyframes sc-flow-"));
 
+    let alex_out = tmp.join("pattern_alexander.svg");
+    let st6 = Command::new(bin_path())
+        .args([
+            "render",
+            root.join("examples/pattern-alexander.mmd").to_str().unwrap(),
+            "--preset",
+            "pattern",
+            "--out",
+            alex_out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("Failed running pattern-alexander render");
+    assert!(st6.success());
+    let alex_svg = fs::read_to_string(&alex_out).unwrap();
+    assert!(alex_svg.contains("data-shape=\"plain\""));
+    assert!(alex_svg.contains("arrow-start"));
+
+    let web_exc_out = tmp.join("pattern_web.excalidraw");
+    let st7 = Command::new(bin_path())
+        .args([
+            "render",
+            root.join("examples/pattern-web-strata.mmd").to_str().unwrap(),
+            "--preset",
+            "pattern",
+            "--format",
+            "excalidraw",
+            "--out",
+            web_exc_out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("Failed running pattern-web-strata excalidraw render");
+    assert!(st7.success());
+    let web_exc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&web_exc_out).unwrap()).unwrap();
+    assert_eq!(web_exc["type"], "excalidraw");
+    assert!(!web_exc["elements"].as_array().unwrap().is_empty());
+
     let _ = fs::remove_dir_all(&tmp);
 }

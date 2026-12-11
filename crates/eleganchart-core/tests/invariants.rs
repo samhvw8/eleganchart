@@ -906,3 +906,98 @@ fn property_fuzz_40_seeded_graphs() {
         assert_eq!(dropped, 0, "Fuzz seed {seed}: dropped labels = {dropped}");
     }
 }
+
+#[test]
+fn mindmap_and_patternmap_graph_invariants() {
+    // 1. Official Mermaid mindmap + YAML frontmatter + graph cross-links
+    let mm_fm = "---\nconfig:\n  mindmap:\n    colorBy: depth\n---\nmindmap\n  root((Central))\n    Branch A --> TargetX\n      Child 1\n    Branch B\n      TargetX[Shared Target] <--> Child 1\n";
+    let ParsedMermaidDiagram::Graph(sec_fm) = parse_mermaid_any(mm_fm, None).unwrap();
+    assert!(sec_fm.nodes.len() >= 5);
+    assert!(sec_fm.edges.iter().any(|e| e.bidirectional == Some(true)));
+
+    let mm_raw = fs::read_to_string(repo_root().join("examples/mindmap-architecture.mmd")).unwrap();
+    let ParsedMermaidDiagram::Graph(mm_sec) = parse_mermaid_any(&mm_raw, None).unwrap();
+    let mm_svg = render_editorial_svg(
+        &[mm_sec.clone()],
+        "mm",
+        Some(&RenderOptions {
+            preset: Some("live".into()),
+            ..Default::default()
+        }),
+    )
+    .unwrap()
+    .svg;
+    assert!(mm_svg.contains("marker-start=\"url(#mm-0-arrow-start"));
+    assert!(mm_svg.contains("@keyframes sc-flow-"));
+    let (col, pierce, _, pp, pn, drop) = audit_svg_geometry(&mm_svg);
+    assert_eq!((col, pierce, pp, pn, drop), (0, 0, 0, 0, 0));
+
+    // 2. Alexander pattern semi-lattice
+    let alex_raw = fs::read_to_string(repo_root().join("examples/pattern-alexander.mmd")).unwrap();
+    let ParsedMermaidDiagram::Graph(alex_sec) = parse_mermaid_any(&alex_raw, None).unwrap();
+    assert!(alex_sec.nodes.iter().any(|n| n.id == "p119" && n.label == "Arcade"));
+    assert!(alex_sec.nodes.iter().any(|n| n.id == "p48" && n.label == "Housing in Between"));
+    assert!(alex_sec.edges.iter().any(|e| e.bidirectional == Some(true)));
+    let alex_svg = render_editorial_svg(
+        &[alex_sec.clone()],
+        "alex",
+        Some(&RenderOptions {
+            preset: Some("pattern".into()),
+            ..Default::default()
+        }),
+    )
+    .unwrap()
+    .svg;
+    assert!(alex_svg.contains("data-shape=\"plain\""));
+    assert!(alex_svg.contains("marker-start=\"url(#alex-0-arrow-start"));
+    let (col, pierce, _, pp, pn, drop) = audit_svg_geometry(&alex_svg);
+    assert_eq!((col, pierce, pp, pn, drop), (0, 0, 0, 0, 0));
+
+    let alex_exc = render_editorial_excalidraw(
+        &[alex_sec],
+        "alex",
+        Some(&RenderOptions {
+            preset: Some("pattern".into()),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let exc_v: serde_json::Value = serde_json::from_str(&alex_exc).unwrap();
+    assert!(exc_v["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["startArrowhead"] == "arrow" && e["endArrowhead"] == "arrow"));
+
+    // 3. Stratified web pattern language
+    let web_raw = fs::read_to_string(repo_root().join("examples/pattern-web-strata.mmd")).unwrap();
+    let ParsedMermaidDiagram::Graph(web_sec) = parse_mermaid_any(&web_raw, None).unwrap();
+    let ranks = eleganchart_core::editorial::geometry::assign_ranks(
+        &web_sec.nodes,
+        &web_sec.edges,
+        web_sec.direction,
+    );
+    assert!(ranks["selling_products"] < ranks["e_commerce"]);
+    assert!(ranks["e_commerce"] < ranks["shopping"]);
+    assert!(ranks["shopping"] < ranks["wizard"]);
+    assert!(ranks["wizard"] < ranks["action_buttons"]);
+    let web_svg = render_editorial_svg(
+        &[web_sec],
+        "webpat",
+        Some(&RenderOptions {
+            preset: Some("pattern".into()),
+            ..Default::default()
+        }),
+    )
+    .unwrap()
+    .svg;
+    let (col, pierce, _, pp, pn, drop) = audit_svg_geometry(&web_svg);
+    assert_eq!((col, pierce, pp, pn, drop), (0, 0, 0, 0, 0));
+
+    // 4. Flowchart `<-->` and `&` fan-out with `&` preserved inside node labels
+    let flow_txt = "flowchart LR\n  A[Client & Edge] & B --> C[API & Core] <--> D[Store]\n";
+    let ParsedMermaidDiagram::Graph(flow_sec) = parse_mermaid_any(flow_txt, None).unwrap();
+    assert_eq!(flow_sec.nodes.len(), 4);
+    assert_eq!(flow_sec.edges.len(), 3);
+    assert_eq!(flow_sec.edges[2].bidirectional, Some(true));
+}

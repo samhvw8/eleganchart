@@ -1,6 +1,7 @@
 # Update Log
 
 ## 2026-12-11
+* 23:17 **Update**: Add Mermaid mindmap with graph expansion, patternmap DSL, Plain shape, stratified rank_hint, flowchart <->/& support, and pattern preset
 * 22:59 **Update**: Add Excalidraw v2 JSON export (--format excalidraw) and SVG-only hover/flow animation (--motion, --preset live)
 
 ## 2026-12-10

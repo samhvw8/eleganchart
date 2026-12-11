@@ -64,6 +64,7 @@ fn parse_shape(s: &str) -> Option<EditorialNodeShape> {
         "subroutine" => Some(EditorialNodeShape::Subroutine),
         "circle" => Some(EditorialNodeShape::Circle),
         "external" => Some(EditorialNodeShape::External),
+        "plain" => Some(EditorialNodeShape::Plain),
         _ => None,
     }
 }
@@ -76,12 +77,36 @@ fn is_id_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')
 }
 
-fn is_valid_id(s: &str) -> bool {
+pub(super) fn is_valid_id(s: &str) -> bool {
     let bytes = s.as_bytes();
     !bytes.is_empty() && is_id_start(bytes[0]) && bytes[1..].iter().all(|&b| is_id_char(b))
 }
 
-fn strip_quotes(s: &str) -> String {
+pub(super) fn slugify_id(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_us = false;
+    for ch in raw.trim().to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            prev_us = false;
+        } else if !out.is_empty() && !prev_us {
+            out.push('_');
+            prev_us = true;
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "node".to_string()
+    } else if !is_id_start(out.as_bytes()[0]) {
+        format!("n_{out}")
+    } else {
+        out
+    }
+}
+
+pub(super) fn strip_quotes(s: &str) -> String {
     let t = s.trim();
     if t.len() >= 2
         && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
@@ -125,7 +150,7 @@ fn split_comma_items(spec: &str) -> Vec<String> {
     out
 }
 
-fn strip_inline_comment(raw: &str) -> &str {
+pub(super) fn strip_inline_comment(raw: &str) -> &str {
     let bytes = raw.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -144,17 +169,17 @@ fn strip_inline_comment(raw: &str) -> &str {
     raw.trim()
 }
 
-struct GraphBuilder {
-    nodes: Vec<EditorialNode>,
-    node_idx: BTreeMap<String, usize>,
-    edges: Vec<EditorialEdge>,
-    phase_labels: Vec<(EditorialPhaseColor, String)>,
-    title: Option<String>,
-    direction: Direction,
+pub(super) struct GraphBuilder {
+    pub(super) nodes: Vec<EditorialNode>,
+    pub(super) node_idx: BTreeMap<String, usize>,
+    pub(super) edges: Vec<EditorialEdge>,
+    pub(super) phase_labels: Vec<(EditorialPhaseColor, String)>,
+    pub(super) title: Option<String>,
+    pub(super) direction: Direction,
 }
 
 impl GraphBuilder {
-    fn new(direction: Direction) -> Self {
+    pub(super) fn new(direction: Direction) -> Self {
         Self {
             nodes: Vec::new(),
             node_idx: BTreeMap::new(),
@@ -165,7 +190,7 @@ impl GraphBuilder {
         }
     }
 
-    fn ensure_node(&mut self, id: &str, zone: Option<&str>) -> usize {
+    pub(super) fn ensure_node(&mut self, id: &str, zone: Option<&str>) -> usize {
         let key = id.trim();
         if let Some(&idx) = self.node_idx.get(key) {
             if let Some(z) = zone {
@@ -186,7 +211,7 @@ impl GraphBuilder {
         idx
     }
 
-    fn apply_directive(&mut self, body: &str, line_no: usize) -> Result<(), String> {
+    pub(super) fn apply_directive(&mut self, body: &str, line_no: usize) -> Result<(), String> {
         let Some(colon_pos) = body.find(':') else {
             return Ok(());
         };
@@ -349,7 +374,7 @@ impl GraphBuilder {
                 let shape_raw = item[eq + 1..].trim().to_ascii_lowercase();
                 let shape = parse_shape(&shape_raw).ok_or_else(|| {
                     format!(
-                        "Line {line_no}: unknown shape \"{shape_raw}\". Expected one of [box, person, database, queue, diamond, hexagon, subroutine, circle, external]."
+                        "Line {line_no}: unknown shape \"{shape_raw}\". Expected one of [box, person, database, queue, diamond, hexagon, subroutine, circle, external, plain]."
                     )
                 })?;
                 let idx = self.ensure_node(id, None);
@@ -359,7 +384,7 @@ impl GraphBuilder {
         Ok(())
     }
 
-    fn build(self, opts: Option<&MermaidParseOptions>) -> Result<EditorialSection, String> {
+    pub(super) fn build(self, opts: Option<&MermaidParseOptions>) -> Result<EditorialSection, String> {
         let dir = opts.and_then(|o| o.direction).unwrap_or(self.direction);
         let title = opts
             .and_then(|o| o.title.clone())
@@ -515,7 +540,7 @@ fn match_wrapped_shape<'a>(s: &'a str, open: &str, close: &str) -> Option<(&'a s
     Some((id, inner))
 }
 
-fn parse_flow_node_token(
+pub(super) fn parse_flow_node_token(
     raw_token: &str,
     builder: &mut GraphBuilder,
     zone: Option<&str>,
@@ -578,8 +603,15 @@ fn match_flow_op(s: &str, start: usize) -> Option<(usize, &'static str, Option<S
     }
     let rem = &s[p..];
 
-    // 1) (-->|-.->|==>)(?:|([^|]+)|)?\s+
-    for &(op, lit) in &[("-.->", "-.->"), ("==>", "==>"), ("-->", "-->")] {
+    // 1) (<->|<-.->|<==>|-->|-.->|==>)(?:|([^|]+)|)?\s+
+    for &(op, lit) in &[
+        ("<-.->", "<-.->"),
+        ("<==>", "<==>"),
+        ("<-->", "<-->"),
+        ("-.->", "-.->"),
+        ("==>", "==>"),
+        ("-->", "-->"),
+    ] {
         if let Some(after_op) = rem.strip_prefix(lit) {
             let mut end_rel = lit.len();
             let mut label: Option<String> = None;
@@ -938,6 +970,56 @@ fn parse_state_edge(s: &str) -> Option<(&str, &str, &str, Option<&str>)> {
     Some((from_tok, op, to_tok, Some(lbl)))
 }
 
+fn split_top_level_amps(raw: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut quote: Option<char> = None;
+    let mut depth = 0i32;
+    for (idx, ch) in raw.char_indices() {
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '[' | '(' | '{' => depth += 1,
+            ']' | ')' | '}' => depth = (depth - 1).max(0),
+            '&' if depth == 0 => {
+                let seg = raw[start..idx].trim();
+                if !seg.is_empty() {
+                    parts.push(seg);
+                }
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = raw[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+fn parse_flow_node_group(
+    raw_group: &str,
+    builder: &mut GraphBuilder,
+    zone: Option<&str>,
+    line_no: usize,
+) -> Result<Vec<String>, String> {
+    let items = split_top_level_amps(raw_group);
+    if items.is_empty() {
+        return Err(format!("Line {line_no}: empty node reference."));
+    }
+    let mut ids = Vec::with_capacity(items.len());
+    for tok in items {
+        ids.push(parse_flow_node_token(tok, builder, zone, line_no)?);
+    }
+    Ok(ids)
+}
+
 fn parse_flowchart(
     lines: &[&str],
     start_line_idx: usize,
@@ -1016,16 +1098,16 @@ fn parse_flowchart(
         let (chain, tail_opt) = split_flow_edge_chain(clean, line_no)?;
         if !chain.is_empty() {
             if let Some(tail) = tail_opt {
-                let mut ids = Vec::with_capacity(chain.len() + 1);
+                let mut groups = Vec::with_capacity(chain.len() + 1);
                 for step in &chain {
-                    ids.push(parse_flow_node_token(
+                    groups.push(parse_flow_node_group(
                         &step.left,
                         &mut b,
                         cur_zone.as_deref(),
                         line_no,
                     )?);
                 }
-                ids.push(parse_flow_node_token(
+                groups.push(parse_flow_node_group(
                     &tail,
                     &mut b,
                     cur_zone.as_deref(),
@@ -1033,33 +1115,33 @@ fn parse_flowchart(
                 )?);
                 for (k, step) in chain.iter().enumerate() {
                     let op = step.op;
-                    b.edges.push(EditorialEdge {
-                        from: ids[k].clone(),
-                        to: ids[k + 1].clone(),
-                        label: step.label.clone(),
-                        dashed: if op == "-.->" {
-                            Some(true)
-                        } else {
-                            Some(false)
-                        },
-                        thick: if op == "==>" {
-                            Some(true)
-                        } else {
-                            Some(false)
-                        },
-                        tone: if op == "==>" {
-                            Some(EditorialTone::Link)
-                        } else {
-                            None
-                        },
-                        ..Default::default()
-                    });
+                    let is_dashed = op == "-.->" || op == "<-.->";
+                    let is_thick = op == "==>" || op == "<==>";
+                    let is_bidi = op.starts_with('<');
+                    for u in &groups[k] {
+                        for v in &groups[k + 1] {
+                            b.edges.push(EditorialEdge {
+                                from: u.clone(),
+                                to: v.clone(),
+                                label: step.label.clone(),
+                                dashed: Some(is_dashed),
+                                thick: Some(is_thick),
+                                bidirectional: if is_bidi { Some(true) } else { None },
+                                tone: if is_thick {
+                                    Some(EditorialTone::Link)
+                                } else {
+                                    None
+                                },
+                                ..Default::default()
+                            });
+                        }
+                    }
                 }
                 continue;
             }
         }
 
-        parse_flow_node_token(clean, &mut b, cur_zone.as_deref(), line_no)?;
+        parse_flow_node_group(clean, &mut b, cur_zone.as_deref(), line_no)?;
     }
 
     if let Some(last) = zone_stack.last() {
@@ -1076,14 +1158,35 @@ pub fn parse_mermaid_any(
     let lines: Vec<&str> = normalized.split('\n').collect();
     let mut header_idx: Option<usize> = None;
     let mut leading_directives: Vec<(String, usize)> = Vec::new();
+    let mut frontmatter_lines: Vec<String> = Vec::new();
+    let mut i = 0usize;
 
-    for (i, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
         if trimmed.is_empty() {
+            i += 1;
+            continue;
+        }
+        if trimmed == "---" && frontmatter_lines.is_empty() && leading_directives.is_empty() {
+            i += 1;
+            let mut closed = false;
+            while i < lines.len() {
+                if lines[i].trim() == "---" {
+                    closed = true;
+                    i += 1;
+                    break;
+                }
+                frontmatter_lines.push(lines[i].to_string());
+                i += 1;
+            }
+            if !closed {
+                return Err("Unclosed YAML frontmatter \"---\" block.".to_string());
+            }
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("%%") {
             leading_directives.push((rest.trim().to_string(), i + 1));
+            i += 1;
             continue;
         }
         header_idx = Some(i);
@@ -1091,7 +1194,7 @@ pub fn parse_mermaid_any(
     }
 
     let Some(h_idx) = header_idx else {
-        return Err("Mermaid input is empty (expected stateDiagram-v2, flowchart LR|TD, sequenceDiagram, erDiagram, classDiagram, or timeline).".to_string());
+        return Err("Mermaid input is empty (expected stateDiagram-v2, flowchart LR|TD, mindmap, patternmap, sequenceDiagram, erDiagram, classDiagram, or timeline).".to_string());
     };
 
     let header = lines[h_idx].trim();
@@ -1113,7 +1216,7 @@ pub fn parse_mermaid_any(
     for future in ["gantt", "gitGraph", "journey", "pie", "quadrantChart", "sankey-beta"] {
         if header_lower.starts_with(&future.to_ascii_lowercase()) {
             return Err(format!(
-                "Line {}: \"{future}\" is not yet supported. Supported headers: stateDiagram-v2, flowchart LR|TD, sequenceDiagram, erDiagram, classDiagram, timeline.",
+                "Line {}: \"{future}\" is not yet supported. Supported headers: stateDiagram-v2, flowchart LR|TD, mindmap, patternmap, sequenceDiagram, erDiagram, classDiagram, timeline.",
                 h_idx + 1
             ));
         }
@@ -1121,6 +1224,21 @@ pub fn parse_mermaid_any(
 
     let section = if header_lower == "statediagram" || header_lower == "statediagram-v2" {
         parse_state_diagram(&lines, h_idx + 1, opts)?
+    } else if header_lower == "mindmap" {
+        super::mindmap::parse_mindmap(&lines, h_idx + 1, &frontmatter_lines, opts)?
+    } else if header_lower == "patternmap"
+        || header_lower == "patternmap td"
+        || header_lower == "patternmap tb"
+        || header_lower == "patternmap lr"
+        || header_lower == "patternmap rl"
+    {
+        let mut parts = header.split_whitespace();
+        let _kw = parts.next();
+        let dir = match parts.next().map(str::to_ascii_uppercase).as_deref() {
+            Some("LR") | Some("RL") => Direction::LR,
+            _ => Direction::TD,
+        };
+        super::patternmap::parse_patternmap(&lines, h_idx + 1, dir, opts)?
     } else {
         let mut parts = header.split_whitespace();
         let kw = parts.next().unwrap_or("");
@@ -1129,7 +1247,7 @@ pub fn parse_mermaid_any(
             || parts.next().is_some()
         {
             return Err(format!(
-                "Line {}: unsupported Mermaid header \"{header}\". Use stateDiagram-v2, flowchart LR|TD, sequenceDiagram, erDiagram, classDiagram, or timeline.",
+                "Line {}: unsupported Mermaid header \"{header}\". Use stateDiagram-v2, flowchart LR|TD, mindmap, patternmap, sequenceDiagram, erDiagram, classDiagram, or timeline.",
                 h_idx + 1
             ));
         }
@@ -1139,7 +1257,7 @@ pub fn parse_mermaid_any(
             Some("LR") | Some("RL") => Direction::LR,
             Some(_) => {
                 return Err(format!(
-                    "Line {}: unsupported Mermaid header \"{header}\". Use stateDiagram-v2, flowchart LR|TD, sequenceDiagram, erDiagram, classDiagram, or timeline.",
+                    "Line {}: unsupported Mermaid header \"{header}\". Use stateDiagram-v2, flowchart LR|TD, mindmap, patternmap, sequenceDiagram, erDiagram, classDiagram, or timeline.",
                     h_idx + 1
                 ));
             }

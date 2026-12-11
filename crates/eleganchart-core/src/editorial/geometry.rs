@@ -483,6 +483,9 @@ pub fn merge_parallel_edges(edges: &[EditorialEdge]) -> Vec<EditorialEdge> {
             if !lbl.is_empty() && !labels[idx].contains(&lbl) {
                 labels[idx].push(lbl);
             }
+            if e.bidirectional == Some(true) {
+                out[idx].bidirectional = Some(true);
+            }
             if let Some(ref b_in) = e.badges {
                 if !b_in.is_empty() {
                     let existing = out[idx].badges.get_or_insert_with(Vec::new);
@@ -527,10 +530,47 @@ pub fn merge_parallel_edges(edges: &[EditorialEdge]) -> Vec<EditorialEdge> {
 pub fn assign_ranks(
     nodes: &[EditorialNode],
     edges: &[EditorialEdge],
-    _direction: Direction,
+    direction: Direction,
 ) -> BTreeMap<String, usize> {
     let mut rank: BTreeMap<String, usize> = BTreeMap::new();
     if nodes.is_empty() {
+        return rank;
+    }
+
+    if nodes.iter().any(|n| n.rank_hint.is_some()) {
+        let mut strata: BTreeSet<usize> = BTreeSet::new();
+        let mut stratum_of: BTreeMap<&str, usize> = BTreeMap::new();
+        for n in nodes {
+            let s = n.rank_hint.unwrap_or(0);
+            strata.insert(s);
+            stratum_of.insert(n.id.as_str(), s);
+        }
+        let mut base = 0usize;
+        for s in strata {
+            let sub_nodes: Vec<EditorialNode> = nodes
+                .iter()
+                .filter(|n| n.rank_hint.unwrap_or(0) == s)
+                .map(|n| {
+                    let mut c = n.clone();
+                    c.rank_hint = None;
+                    c
+                })
+                .collect();
+            let sub_edges: Vec<EditorialEdge> = edges
+                .iter()
+                .filter(|e| {
+                    stratum_of.get(e.from.as_str()) == Some(&s)
+                        && stratum_of.get(e.to.as_str()) == Some(&s)
+                })
+                .cloned()
+                .collect();
+            let local = assign_ranks(&sub_nodes, &sub_edges, direction);
+            let max_local = local.values().copied().max().unwrap_or(0);
+            for (id, lr) in local {
+                rank.insert(id, base + lr);
+            }
+            base += max_local + 1;
+        }
         return rank;
     }
 
@@ -1045,11 +1085,20 @@ pub fn node_size(
         0.0
     };
 
-    let (min_node_w, title_pad_x, sub_pad_x, base_pad_y, min_node_h): (f64, f64, f64, f64, f64) = match density {
-        LayoutDensity::Compact => (128.0, 26.0, 24.0, 18.0, 48.0),
-        LayoutDensity::Spacious => (164.0, 42.0, 38.0, 28.0, 64.0),
-        LayoutDensity::Balanced => (148.0, 36.0, 32.0, 24.0, 56.0),
-    };
+    let (min_node_w, title_pad_x, sub_pad_x, base_pad_y, min_node_h): (f64, f64, f64, f64, f64) =
+        if shape == EditorialNodeShape::Plain {
+            match density {
+                LayoutDensity::Compact => (72.0, 14.0, 14.0, 10.0, 32.0),
+                LayoutDensity::Spacious => (96.0, 22.0, 20.0, 16.0, 44.0),
+                LayoutDensity::Balanced => (84.0, 18.0, 16.0, 14.0, 38.0),
+            }
+        } else {
+            match density {
+                LayoutDensity::Compact => (128.0, 26.0, 24.0, 18.0, 48.0),
+                LayoutDensity::Spacious => (164.0, 42.0, 38.0, 28.0, 64.0),
+                LayoutDensity::Balanced => (148.0, 36.0, 32.0, 24.0, 56.0),
+            }
+        };
 
     let title_side_need = if n.end == Some(true) {
         (title_pad_x + end_pad).max(58.0)
@@ -1155,7 +1204,7 @@ pub fn node_size(
         EditorialNodeShape::Person => {
             h = ceil4(h + 6.0);
         }
-        EditorialNodeShape::Box | EditorialNodeShape::External => {}
+        EditorialNodeShape::Box | EditorialNodeShape::External | EditorialNodeShape::Plain => {}
     }
 
     if dir == Direction::LR {

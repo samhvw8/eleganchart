@@ -1,0 +1,16 @@
+%% title: Platform Mindmap & Cross-Component Links
+mindmap
+  root((Core Platform))
+    edge{{Edge Perimeter}}
+      ::icon(fa fa-shield)
+      waf(WAF & Rate Limit) --> gw
+      gw[API Gateway] <--> auth
+    sec))Trust & Auth((
+      :::urgent
+      auth[OIDC Token Auth]
+      audit[(Audit Ledger)]
+      (waf)
+    data[Data & Analytics]
+      pg[(Primary OLTP)] -.->|CDC Stream| ch[(ClickHouse)]
+      (audit)
+      cache)Redis Cluster( <--> gw

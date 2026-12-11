@@ -977,6 +977,24 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
             "  <marker id=\"{m_prefix}arrow-bus-{bi}\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-bus-{bi})\"/></marker>"
         ));
     }
+    if routes.iter().any(|r| r.edge.bidirectional == Some(true)) {
+        for (suffix, fill) in [
+            ("", "var(--sc-arrow)"),
+            ("-back", "var(--sc-arrow-back)"),
+            ("-focal", "var(--sc-tone-focal-stroke)"),
+            ("-link", "var(--sc-tone-link-stroke)"),
+            ("-warn", "var(--sc-tone-warn-stroke)"),
+        ] {
+            out.push(format!(
+                "  <marker id=\"{m_prefix}arrow-start{suffix}\" markerWidth=\"9\" markerHeight=\"7\" refX=\"1.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"8.5 0.5, 0 3.5, 8.5 6.5, 6.5 3.5\" fill=\"{fill}\"/></marker>"
+            ));
+        }
+        for bi in 0..6 {
+            out.push(format!(
+                "  <marker id=\"{m_prefix}arrow-start-bus-{bi}\" markerWidth=\"9\" markerHeight=\"7\" refX=\"1.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"8.5 0.5, 0 3.5, 8.5 6.5, 6.5 3.5\" fill=\"var(--sc-bus-{bi})\"/></marker>"
+            ));
+        }
+    }
     for (ni, n) in all_nodes.iter().enumerate() {
         out.push(format!(
             "  <clipPath id=\"{m_prefix}clip-{ni}\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"10\"/></clipPath>",
@@ -1235,8 +1253,24 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
             }
         }
 
+        let start_marker_attr = if r.edge.bidirectional == Some(true) {
+            let sm = match tone {
+                EditorialTone::Focal => format!("{m_prefix}arrow-start-focal"),
+                EditorialTone::Link => format!("{m_prefix}arrow-start-link"),
+                EditorialTone::Warn => format!("{m_prefix}arrow-start-warn"),
+                _ if use_bus_hue => {
+                    format!("{m_prefix}arrow-start-bus-{}", r.ce.bus_color_idx.unwrap())
+                }
+                _ if is_back_edge => format!("{m_prefix}arrow-start-back"),
+                _ => format!("{m_prefix}arrow-start"),
+            };
+            format!(" marker-start=\"url(#{sm})\"")
+        } else {
+            String::new()
+        };
+
         out.push(format!(
-            "<g class=\"edge {}{back_cls}{long_cls}\" data-from=\"{}\" data-to=\"{}\"{rules_attr}{badges_attr}>{tip}<path d=\"{}\" fill=\"none\" stroke=\"var(--sc-paper)\" stroke-width=\"{halo_w}\" stroke-linecap=\"round\"/><path d=\"{}\" class=\"edge-stroke\" fill=\"none\" stroke=\"{stroke}\" stroke-width=\"{sw}\" stroke-linecap=\"round\"{dash} marker-end=\"url(#{marker})\"/>{origin_svg}{chevron_svg}</g>",
+            "<g class=\"edge {}{back_cls}{long_cls}\" data-from=\"{}\" data-to=\"{}\"{rules_attr}{badges_attr}>{tip}<path d=\"{}\" fill=\"none\" stroke=\"var(--sc-paper)\" stroke-width=\"{halo_w}\" stroke-linecap=\"round\"/><path d=\"{}\" class=\"edge-stroke\" fill=\"none\" stroke=\"{stroke}\" stroke-width=\"{sw}\" stroke-linecap=\"round\"{dash}{start_marker_attr} marker-end=\"url(#{marker})\"/>{origin_svg}{chevron_svg}</g>",
             tone_palette(tone).css_class,
             esc_xml(&r.edge.from),
             esc_xml(&r.edge.to),
@@ -1744,6 +1778,15 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
                 out.push(format!(
                     "  <polygon class=\"node-bg\" {box_attrs} points=\"{pts}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{sw}\" stroke-linejoin=\"round\"{dash} filter=\"url(#{m_prefix}shadow)\"/>",
                     p.fill, p.stroke,
+                ));
+            }
+            S::Plain => {
+                out.push(format!(
+                    "  <rect class=\"node-bg\" {box_attrs} x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"6\" fill=\"var(--sc-paper)\" fill-opacity=\"0.92\" stroke=\"none\"/>",
+                    fmt_num(n.x),
+                    fmt_num(n.y),
+                    fmt_num(n.w),
+                    fmt_num(n.h),
                 ));
             }
             _ => {
