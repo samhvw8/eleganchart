@@ -2,10 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::profiles::{LayoutDensity, LayoutMode};
 
-use super::banded_layout::{build_banded_section_svg, SectionLayoutOptions};
+use super::banded_layout::{layout_banded_section, SectionLayoutOptions};
 use super::deconflict::deconflict_routes;
 use super::route_polish::{polish_routes, simplify_route_bends};
-use super::emit_svg::{finalize_and_emit_section_svg, BuiltSvg, BusAxis, EmitParams};
+use super::emit_svg::{
+    emit_section_svg, empty_finalized_section, finalize_section, BuiltSvg, BusAxis, EmitParams,
+    FinalizedSection,
+};
 use super::geometry::{
     assign_ranks, ceil4, compute_zone_order_with_edges, format_edge_parts, merge_parallel_edges,
     node_size, order_ranks, partition_two_page_intervals, rects_overlap, round4,
@@ -116,21 +119,33 @@ pub fn build_section_svg(
     slug_prefix: &str,
     options: SectionLayoutOptions<'_>,
 ) -> BuiltSvg {
+    emit_section_svg(layout_section(section, section_index, slug_prefix, options))
+}
+
+pub fn layout_section<'a>(
+    section: &'a EditorialSection,
+    section_index: usize,
+    slug_prefix: &'a str,
+    options: SectionLayoutOptions<'a>,
+) -> FinalizedSection<'a> {
     if options.layout == LayoutMode::Bands || options.layout == LayoutMode::Columns {
-        return build_banded_section_svg(section, section_index, slug_prefix, options);
+        return layout_banded_section(section, section_index, slug_prefix, options);
     }
     let density = options.density;
     let edge_style = options.edge_style;
     let dir = section.direction;
 
     if section.nodes.is_empty() {
-        return BuiltSvg {
-            svg: format!(
-                "<svg id=\"{slug_prefix}-{section_index}-svg\" viewBox=\"0 0 600 160\" width=\"600\" height=\"160\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"100%\" height=\"100%\" rx=\"10\" fill=\"var(--sc-paper)\"/></svg>"
-            ),
-            width: 600.0,
-            height: 160.0,
-        };
+        return empty_finalized_section(
+            section,
+            section_index,
+            slug_prefix,
+            options.theme,
+            options.profile,
+            density,
+            edge_style,
+            options.motion,
+        );
     }
 
     let merged_edges = merge_parallel_edges(&section.edges);
@@ -3837,7 +3852,7 @@ pub fn build_section_svg(
         }
     }
 
-    finalize_and_emit_section_svg(EmitParams {
+    finalize_section(EmitParams {
         section,
         section_index,
         slug_prefix,
@@ -3851,6 +3866,7 @@ pub fn build_section_svg(
         },
         density,
         edge_style,
+        motion: options.motion,
         all_nodes: nodes,
         zone_frames,
         max_zone_depth,

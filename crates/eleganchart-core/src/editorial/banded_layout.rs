@@ -1,10 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::profiles::{EdgeStyle, LayoutDensity, LayoutMode, ThemeMode, ThemeProfile};
+use crate::profiles::{EdgeStyle, LayoutDensity, LayoutMode, MotionMode, ThemeMode, ThemeProfile};
 
 use super::deconflict::deconflict_routes;
 use super::route_polish::{polish_routes, simplify_route_bends};
-use super::emit_svg::{finalize_and_emit_section_svg, BuiltSvg, BusAxis, EmitParams};
+use super::emit_svg::{
+    emit_section_svg, empty_finalized_section, finalize_section, BuiltSvg, BusAxis, EmitParams,
+    FinalizedSection,
+};
 use super::geometry::{
     assign_ranks, ceil4, compute_zone_order_with_edges, format_edge_parts, merge_parallel_edges,
     node_size, order_ranks, partition_two_page_intervals, round4, seg_intersects_rect, segments_of,
@@ -22,6 +25,7 @@ pub struct SectionLayoutOptions<'a> {
     pub density: LayoutDensity,
     pub layout: LayoutMode,
     pub edge_style: EdgeStyle,
+    pub motion: MotionMode,
 }
 
 #[derive(Clone)]
@@ -139,6 +143,15 @@ pub fn build_banded_section_svg(
     slug_prefix: &str,
     options: SectionLayoutOptions<'_>,
 ) -> BuiltSvg {
+    emit_section_svg(layout_banded_section(section, section_index, slug_prefix, options))
+}
+
+pub fn layout_banded_section<'a>(
+    section: &'a EditorialSection,
+    section_index: usize,
+    slug_prefix: &'a str,
+    options: SectionLayoutOptions<'a>,
+) -> FinalizedSection<'a> {
     let is_bands = options.layout != LayoutMode::Columns;
     let density = options.density;
     let edge_style = options.edge_style;
@@ -155,13 +168,16 @@ pub fn build_banded_section_svg(
     };
 
     if section.nodes.is_empty() {
-        return BuiltSvg {
-            svg: format!(
-                "<svg id=\"{slug_prefix}-{section_index}-svg\" viewBox=\"0 0 600 160\" width=\"600\" height=\"160\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"100%\" height=\"100%\" rx=\"10\" fill=\"var(--sc-paper)\"/></svg>"
-            ),
-            width: 600.0,
-            height: 160.0,
-        };
+        return empty_finalized_section(
+            section,
+            section_index,
+            slug_prefix,
+            options.theme,
+            options.profile,
+            density,
+            edge_style,
+            options.motion,
+        );
     }
 
     let (zone_order, _) = compute_zone_order_with_edges(&section.nodes, &merged_edges);
@@ -4216,7 +4232,7 @@ pub fn build_banded_section_svg(
     }
 
     let _ = side_key;
-    finalize_and_emit_section_svg(EmitParams {
+    finalize_section(EmitParams {
         section,
         section_index,
         slug_prefix,
@@ -4226,6 +4242,7 @@ pub fn build_banded_section_svg(
         bus_axis: if is_bands { BusAxis::X } else { BusAxis::Y },
         density,
         edge_style,
+        motion: options.motion,
         all_nodes: nodes,
         zone_frames,
         max_zone_depth: 0,

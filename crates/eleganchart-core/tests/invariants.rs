@@ -3,9 +3,10 @@ use std::fs;
 use std::path::Path;
 
 use eleganchart_core::{
-    parse_json_input, parse_mermaid_any, render_editorial_svg, Direction, EditorialEdge,
-    EditorialNode, EditorialNodeShape, EditorialPhaseColor, EditorialSection, EditorialTone,
-    ParsedJsonInput, ParsedMermaidDiagram, RenderOptions,
+    parse_json_input, parse_mermaid_any, render_editorial_excalidraw, render_editorial_html,
+    render_editorial_svg, Direction, EditorialEdge, EditorialNode, EditorialNodeShape, EditorialPage,
+    EditorialPhaseColor, EditorialSection, EditorialTone, ParsedJsonInput, ParsedMermaidDiagram,
+    RenderOptions,
 };
 use serde::Deserialize;
 
@@ -540,6 +541,190 @@ fn checkout_bands_and_columns_alignment_invariants() {
         (y1 - y2).abs() < 1e-6,
         "Expected horizontal Qualify & settle arrow (y1={y1}, y2={y2})"
     );
+}
+
+#[test]
+fn excalidraw_export_invariants() {
+    let cases = [
+        (
+            "examples/checkout.mmd",
+            RenderOptions {
+                preset: Some("c4".into()),
+                ..Default::default()
+            },
+            6usize,
+            8usize,
+        ),
+        (
+            "examples/extreme/c4-fintech-mega.mmd",
+            RenderOptions {
+                preset: Some("spec-columns".into()),
+                ..Default::default()
+            },
+            22usize,
+            28usize,
+        ),
+        (
+            "examples/service.json",
+            RenderOptions {
+                preset: Some("formal".into()),
+                ..Default::default()
+            },
+            5usize,
+            6usize,
+        ),
+    ];
+
+    for (rel_path, opts, expected_nodes, min_edges) in cases {
+        let raw = fs::read_to_string(repo_root().join(rel_path)).unwrap();
+        let sections = if rel_path.ends_with(".json") {
+            match parse_json_input(&raw).unwrap() {
+                ParsedJsonInput::Section(s) => vec![s],
+                ParsedJsonInput::Page(p) => p.sections,
+            }
+        } else {
+            let ParsedMermaidDiagram::Graph(s) = parse_mermaid_any(&raw, None).unwrap();
+            vec![s]
+        };
+
+        let out1 = render_editorial_excalidraw(&sections, "test", Some(&opts)).unwrap();
+        let out2 = render_editorial_excalidraw(&sections, "test", Some(&opts)).unwrap();
+        assert_eq!(out1, out2, "{rel_path}: excalidraw output must be deterministic");
+        assert!(!out1.contains("NaN") && !out1.contains("Infinity"));
+        assert!(!out1.contains("var(--"), "{rel_path}: unresolved CSS var in Excalidraw JSON");
+
+        let v: serde_json::Value = serde_json::from_str(&out1).unwrap();
+        assert_eq!(v["type"], "excalidraw");
+        assert_eq!(v["version"], 2);
+        let elems = v["elements"].as_array().unwrap();
+        let ids: BTreeSet<&str> = elems
+            .iter()
+            .filter_map(|e| e["id"].as_str())
+            .collect();
+        assert_eq!(ids.len(), elems.len(), "{rel_path}: duplicate Excalidraw element IDs");
+
+        let actual_nodes: usize = sections.iter().map(|s| s.nodes.len()).sum();
+        assert_eq!(actual_nodes, expected_nodes, "{rel_path}: expected section nodes");
+
+        let node_count = elems
+            .iter()
+            .filter(|e| {
+                e["id"]
+                    .as_str()
+                    .is_some_and(|id| id.contains("-node-") && !id.contains("-node-txt-"))
+            })
+            .count();
+        assert_eq!(node_count, actual_nodes, "{rel_path}: nodes={node_count}");
+
+        let arrow_count = elems
+            .iter()
+            .filter(|e| e["id"].as_str().is_some_and(|id| id.contains("-edge-")))
+            .count();
+        assert!(arrow_count >= min_edges, "{rel_path}: arrows={arrow_count}");
+
+        for e in elems {
+            if let Some(cid) = e["containerId"].as_str() {
+                assert!(ids.contains(cid), "{rel_path}: missing containerId {cid}");
+            }
+            if let Some(sb) = e["startBinding"]["elementId"].as_str() {
+                assert!(ids.contains(sb), "{rel_path}: missing startBinding {sb}");
+            }
+            if let Some(eb) = e["endBinding"]["elementId"].as_str() {
+                assert!(ids.contains(eb), "{rel_path}: missing endBinding {eb}");
+            }
+        }
+    }
+}
+
+#[test]
+fn svg_motion_live_preset_and_svg_only_invariants() {
+    let raw = fs::read_to_string(repo_root().join("examples/checkout.mmd")).unwrap();
+    let ParsedMermaidDiagram::Graph(section) = parse_mermaid_any(&raw, None).unwrap();
+
+    let off_svg = render_editorial_svg(
+        &[section.clone()],
+        "checkout",
+        Some(&RenderOptions {
+            preset: Some("c4".into()),
+            ..Default::default()
+        }),
+    )
+    .unwrap()
+    .svg;
+    assert!(!off_svg.contains(":has("));
+    assert!(!off_svg.contains("@keyframes"));
+
+    let hover_svg = render_editorial_svg(
+        &[section.clone()],
+        "checkout",
+        Some(&RenderOptions {
+            motion: Some("hover".into()),
+            ..Default::default()
+        }),
+    )
+    .unwrap()
+    .svg;
+    assert!(hover_svg.contains(":has("));
+    assert!(hover_svg.contains("prefers-reduced-motion: no-preference"));
+    assert!(hover_svg.contains("@keyframes sc-flow-"));
+    assert!(!hover_svg.contains(".edge.edge-long path.edge-stroke { stroke-dasharray: 9 5;"));
+    assert!(!hover_svg.contains("<script"));
+
+    let live_svg = render_editorial_svg(
+        &[section.clone()],
+        "checkout",
+        Some(&RenderOptions {
+            preset: Some("live".into()),
+            ..Default::default()
+        }),
+    )
+    .unwrap()
+    .svg;
+    assert!(live_svg.contains(":has("));
+    assert!(live_svg.contains("@keyframes sc-flow-"));
+    assert!(live_svg.contains("sc-dash-"));
+    assert!(!live_svg.contains("<script"));
+
+    // Motion stays SVG-only: HTML shell and Excalidraw suppress CSS motion rules even under --preset live
+    let page = EditorialPage {
+        title: "Checkout".into(),
+        eyebrow: "TEST".into(),
+        subtitle: String::new(),
+        metrics: Vec::new(),
+        sections: vec![section.clone()],
+        cards_heading: None,
+        cards_meta: None,
+        cards: None,
+        ledger_heading: None,
+        ledger_meta: None,
+        ledger: None,
+        notes_heading: None,
+        notes: None,
+        transitions_heading: None,
+        footer_left: String::new(),
+        footer_right: String::new(),
+    };
+    let html_out = render_editorial_html(
+        &page,
+        Some(&RenderOptions {
+            preset: Some("live".into()),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert!(!html_out.contains("@keyframes sc-flow-"));
+    assert!(!html_out.contains("svg:has(.node:hover"));
+
+    let exc_out = render_editorial_excalidraw(
+        &[section],
+        "checkout",
+        Some(&RenderOptions {
+            preset: Some("live".into()),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert!(!exc_out.contains("@keyframes"));
 }
 
 struct XorShift64(u64);

@@ -1,7 +1,8 @@
 use eleganchart_core::{
-    builtin_presets, builtin_profile_names, edge_style_guides, layout_guides, parse_json_input,
-    parse_mermaid_any, render_editorial_html, render_editorial_svg, EditorialMetric, EditorialPage,
-    ParsedJsonInput, ParsedMermaidDiagram, RenderOptions,
+    builtin_presets, builtin_profile_names, edge_style_guides, layout_guides, motion_guides,
+    parse_json_input, parse_mermaid_any, render_editorial_excalidraw, render_editorial_html,
+    render_editorial_svg, EditorialMetric, EditorialPage, ParsedJsonInput, ParsedMermaidDiagram,
+    RenderOptions,
 };
 use wasm_bindgen::prelude::*;
 
@@ -83,6 +84,29 @@ pub fn render_json_svg(input: &str, options_json: &str) -> Result<String, JsValu
 }
 
 #[wasm_bindgen]
+pub fn render_mermaid_excalidraw(input: &str, options_json: &str) -> Result<String, JsValue> {
+    let opts = parse_options(options_json)?;
+    let ParsedMermaidDiagram::Graph(section) =
+        parse_mermaid_any(input, None).map_err(|e| JsValue::from_str(&e))?;
+    render_editorial_excalidraw(&[section.clone()], &section.id, opts.as_ref())
+        .map_err(|e| JsValue::from_str(&e))
+}
+
+#[wasm_bindgen]
+pub fn render_json_excalidraw(input: &str, options_json: &str) -> Result<String, JsValue> {
+    let opts = parse_options(options_json)?;
+    match parse_json_input(input).map_err(|e| JsValue::from_str(&e))? {
+        ParsedJsonInput::Section(section) => {
+            render_editorial_excalidraw(&[section.clone()], &section.id, opts.as_ref())
+        }
+        ParsedJsonInput::Page(page) => {
+            render_editorial_excalidraw(&page.sections, "eleganchart", opts.as_ref())
+        }
+    }
+    .map_err(|e| JsValue::from_str(&e))
+}
+
+#[wasm_bindgen]
 pub fn list_presets_json() -> String {
     let presets = builtin_presets();
     let presets_json: Vec<serde_json::Value> = presets
@@ -97,6 +121,7 @@ pub fn list_presets_json() -> String {
                 "density": p.density,
                 "layout": p.layout.map(|l| l.as_str()).unwrap_or("flow"),
                 "edgeStyle": p.edge_style.map(|e| e.as_str()).unwrap_or("rounded"),
+                "motion": p.motion.map(|m| m.as_str()).unwrap_or("off"),
             })
         })
         .collect();
@@ -108,6 +133,8 @@ pub fn list_presets_json() -> String {
         "layoutGuides": layout_guides(),
         "edgeStyles": ["rounded", "sharp", "curved"],
         "edgeStyleGuides": edge_style_guides(),
+        "motions": ["off", "hover", "flow"],
+        "motionGuides": motion_guides(),
         "targets": ["auto", "report", "slides", "doc", "print", "wide", "dark"],
     })
     .to_string()

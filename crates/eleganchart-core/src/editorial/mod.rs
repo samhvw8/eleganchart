@@ -1,5 +1,6 @@
 pub mod banded_layout;
 pub mod deconflict;
+pub mod emit_excalidraw;
 pub mod emit_svg;
 pub mod flow_layout;
 pub mod geometry;
@@ -10,14 +11,33 @@ pub mod types;
 
 use std::collections::BTreeMap;
 
-use crate::profiles::{resolve_render_options, RenderOptions};
+use crate::profiles::{resolve_render_options, MotionMode, RenderOptions, ResolvedRenderOptions};
 
 use self::banded_layout::SectionLayoutOptions;
-use self::emit_svg::BuiltSvg;
-use self::flow_layout::build_section_svg;
+use self::emit_excalidraw::emit_sections_excalidraw;
+use self::emit_svg::{BuiltSvg, FinalizedSection};
+use self::flow_layout::{build_section_svg, layout_section};
 use self::geometry::{esc_xml, fmt_num, FONT_SANS};
 use self::html_shell::render_html_shell;
 use self::types::{EditorialPage, EditorialSection, HtmlDiagramBlock, HtmlShellPage};
+
+fn section_layout_options(
+    resolved: &ResolvedRenderOptions,
+    allow_motion: bool,
+) -> SectionLayoutOptions<'_> {
+    SectionLayoutOptions {
+        theme: resolved.theme,
+        profile: resolved.profile.as_ref(),
+        density: resolved.density,
+        layout: resolved.layout,
+        edge_style: resolved.edge_style,
+        motion: if allow_motion {
+            resolved.motion
+        } else {
+            MotionMode::Off
+        },
+    }
+}
 
 fn slugify_title(title: &str) -> String {
     let mut out = String::new();
@@ -47,13 +67,7 @@ pub fn render_editorial_svg(
     options: Option<&RenderOptions>,
 ) -> Result<BuiltSvg, String> {
     let resolved = resolve_render_options(options)?;
-    let layout_opts = SectionLayoutOptions {
-        theme: resolved.theme,
-        profile: resolved.profile.as_ref(),
-        density: resolved.density,
-        layout: resolved.layout,
-        edge_style: resolved.edge_style,
-    };
+    let layout_opts = section_layout_options(&resolved, true);
 
     let built: Vec<(&EditorialSection, BuiltSvg)> = sections
         .iter()
@@ -113,18 +127,27 @@ pub fn render_editorial_svg(
     })
 }
 
+pub fn render_editorial_excalidraw(
+    sections: &[EditorialSection],
+    slug_prefix: &str,
+    options: Option<&RenderOptions>,
+) -> Result<String, String> {
+    let resolved = resolve_render_options(options)?;
+    let layout_opts = section_layout_options(&resolved, false);
+    let finalized: Vec<FinalizedSection<'_>> = sections
+        .iter()
+        .enumerate()
+        .map(|(idx, sec)| layout_section(sec, idx, slug_prefix, layout_opts))
+        .collect();
+    Ok(emit_sections_excalidraw(&finalized))
+}
+
 pub fn render_editorial_html(
     page: &EditorialPage,
     options: Option<&RenderOptions>,
 ) -> Result<String, String> {
     let resolved = resolve_render_options(options)?;
-    let layout_opts = SectionLayoutOptions {
-        theme: resolved.theme,
-        profile: resolved.profile.as_ref(),
-        density: resolved.density,
-        layout: resolved.layout,
-        edge_style: resolved.edge_style,
-    };
+    let layout_opts = section_layout_options(&resolved, false);
     let slug = slugify_title(&page.title);
 
     let blocks: Vec<HtmlDiagramBlock> = page

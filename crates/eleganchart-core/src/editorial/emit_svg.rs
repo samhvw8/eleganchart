@@ -1,12 +1,14 @@
 use std::collections::BTreeMap;
 
-use crate::profiles::{EdgeStyle, LayoutDensity, ThemeProfile, ThemeMode};
+use crate::profiles::{EdgeStyle, LayoutDensity, MotionMode, ThemeMode, ThemeProfile};
 
 use super::geometry::{
     ceil4, esc_xml, fmt_num, format_edge_path, rects_overlap, round4, seg_intersects_rect,
     segments_of, text_width, wrap_text, FONT_MONO, FONT_SANS,
 };
-use super::theme::{resolve_legend_palette, resolve_node_palette, svg_theme_style, tone_palette};
+use super::theme::{
+    resolve_legend_palette, resolve_node_palette, svg_motion_css, svg_theme_style, tone_palette,
+};
 use super::types::{
     Direction, EdgeKind, EdgeRoute, EditorialLegendItem, EditorialSection, EditorialTone,
     LabelBox, LayoutNode, LegendKind, LongDir, Point, Rect, Seg, TickLine, ZoneFrame,
@@ -28,6 +30,7 @@ pub struct EmitParams<'a> {
     pub bus_axis: BusAxis,
     pub density: LayoutDensity,
     pub edge_style: EdgeStyle,
+    pub motion: MotionMode,
     pub all_nodes: Vec<LayoutNode>,
     pub zone_frames: Vec<ZoneFrame>,
     pub max_zone_depth: usize,
@@ -35,6 +38,67 @@ pub struct EmitParams<'a> {
     pub port_coord: BTreeMap<String, Point>,
     pub margin_x: f64,
     pub margin_top: f64,
+}
+
+pub struct FinalizedSection<'a> {
+    pub section: &'a EditorialSection,
+    pub section_index: usize,
+    pub slug_prefix: &'a str,
+    pub theme: ThemeMode,
+    pub profile: Option<&'a ThemeProfile>,
+    pub dir: Direction,
+    pub bus_axis: BusAxis,
+    pub density: LayoutDensity,
+    pub edge_style: EdgeStyle,
+    pub motion: MotionMode,
+    pub all_nodes: Vec<LayoutNode>,
+    pub zone_frames: Vec<ZoneFrame>,
+    pub max_zone_depth: usize,
+    pub routes: Vec<EdgeRoute>,
+    pub port_coord: BTreeMap<String, Point>,
+    pub shift_x: f64,
+    pub shift_y: f64,
+    pub svg_w: f64,
+    pub svg_h: f64,
+    pub content_bottom: f64,
+    pub legend_rows: Vec<(&'a EditorialLegendItem, f64, usize)>,
+    pub is_empty: bool,
+}
+
+pub fn empty_finalized_section<'a>(
+    section: &'a EditorialSection,
+    section_index: usize,
+    slug_prefix: &'a str,
+    theme: ThemeMode,
+    profile: Option<&'a ThemeProfile>,
+    density: LayoutDensity,
+    edge_style: EdgeStyle,
+    motion: MotionMode,
+) -> FinalizedSection<'a> {
+    FinalizedSection {
+        section,
+        section_index,
+        slug_prefix,
+        theme,
+        profile,
+        dir: section.direction,
+        bus_axis: BusAxis::Y,
+        density,
+        edge_style,
+        motion,
+        all_nodes: Vec::new(),
+        zone_frames: Vec::new(),
+        max_zone_depth: 0,
+        routes: Vec::new(),
+        port_coord: BTreeMap::new(),
+        shift_x: 0.0,
+        shift_y: 0.0,
+        svg_w: 600.0,
+        svg_h: 160.0,
+        content_bottom: 160.0,
+        legend_rows: Vec::new(),
+        is_empty: true,
+    }
 }
 
 pub struct BuiltSvg {
@@ -200,6 +264,10 @@ fn dist_point_to_seg(px: f64, py: f64, s: Seg) -> f64 {
 }
 
 pub fn finalize_and_emit_section_svg(params: EmitParams<'_>) -> BuiltSvg {
+    emit_section_svg(finalize_section(params))
+}
+
+pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
     let section = params.section;
     let section_index = params.section_index;
     let slug_prefix = params.slug_prefix;
@@ -784,6 +852,59 @@ pub fn finalize_and_emit_section_svg(params: EmitParams<'_>) -> BuiltSvg {
     };
     let svg_h = content_bottom + legend_height;
 
+    FinalizedSection {
+        section,
+        section_index,
+        slug_prefix,
+        theme: params.theme,
+        profile: params.profile,
+        dir,
+        bus_axis,
+        density,
+        edge_style,
+        motion: params.motion,
+        all_nodes,
+        zone_frames,
+        max_zone_depth,
+        routes,
+        port_coord,
+        shift_x,
+        shift_y,
+        svg_w,
+        svg_h,
+        content_bottom,
+        legend_rows,
+        is_empty: false,
+    }
+}
+
+pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
+    let section = fin.section;
+    let section_index = fin.section_index;
+    let slug_prefix = fin.slug_prefix;
+    if fin.is_empty {
+        return BuiltSvg {
+            svg: format!(
+                "<svg id=\"{slug_prefix}-{section_index}-svg\" viewBox=\"0 0 600 160\" width=\"600\" height=\"160\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"100%\" height=\"100%\" rx=\"10\" fill=\"var(--sc-paper)\"/></svg>"
+            ),
+            width: 600.0,
+            height: 160.0,
+        };
+    }
+
+    let dir = fin.dir;
+    let all_nodes = fin.all_nodes;
+    let zone_frames = fin.zone_frames;
+    let max_zone_depth = fin.max_zone_depth;
+    let routes = fin.routes;
+    let port_coord = fin.port_coord;
+    let shift_x = fin.shift_x;
+    let shift_y = fin.shift_y;
+    let svg_w = fin.svg_w;
+    let svg_h = fin.svg_h;
+    let content_bottom = fin.content_bottom;
+    let legend_rows = fin.legend_rows;
+
     let mut node_rank: BTreeMap<&str, usize> = BTreeMap::new();
     for n in &all_nodes {
         node_rank.insert(n.raw.id.as_str(), n.rank);
@@ -793,7 +914,7 @@ pub fn finalize_and_emit_section_svg(params: EmitParams<'_>) -> BuiltSvg {
     let title_id = format!("{slug_prefix}-{section_index}-title");
     let desc_id = format!("{slug_prefix}-{section_index}-desc");
     let m_prefix = format!("{slug_prefix}-{section_index}-");
-    let theme_attr = match params.theme {
+    let theme_attr = match fin.theme {
         ThemeMode::Light => " data-theme=\"light\"",
         ThemeMode::Dark => " data-theme=\"dark\"",
         ThemeMode::Auto => "",
@@ -822,7 +943,14 @@ pub fn finalize_and_emit_section_svg(params: EmitParams<'_>) -> BuiltSvg {
         )
     ));
     out.push("<defs>".to_string());
-    out.push(format!("  <style>{}</style>", svg_theme_style(&root_id, params.profile)));
+    let base_css = svg_theme_style(&root_id, fin.profile);
+    let motion_css = svg_motion_css(&root_id, fin.motion, &all_nodes, &routes);
+    let style_body = if motion_css.is_empty() {
+        base_css
+    } else {
+        format!("{base_css}\n{motion_css}")
+    };
+    out.push(format!("  <style>{style_body}</style>"));
     out.push(format!(
         "  <pattern id=\"{m_prefix}grid\" width=\"20\" height=\"20\" patternUnits=\"userSpaceOnUse\"><circle cx=\"1\" cy=\"1\" r=\"0.85\" fill=\"var(--sc-grid)\" opacity=\"0.45\"/></pattern>"
     ));

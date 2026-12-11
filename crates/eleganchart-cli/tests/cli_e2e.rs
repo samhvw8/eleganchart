@@ -94,5 +94,43 @@ fn cli_render_svg_and_html() {
     let svc_svg = fs::read_to_string(&service_out).unwrap();
     assert!(svc_svg.contains("viewBox=\"0 0 1192 388\""));
 
+    let excalidraw_out = tmp.join("checkout.excalidraw");
+    let st4 = Command::new(bin_path())
+        .args([
+            "render",
+            root.join("examples/checkout.mmd").to_str().unwrap(),
+            "--format",
+            "excalidraw",
+            "--preset",
+            "c4",
+            "--out",
+            excalidraw_out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("Failed running excalidraw render");
+    assert!(st4.success());
+    let exc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&excalidraw_out).unwrap()).unwrap();
+    assert_eq!(exc["type"], "excalidraw");
+    assert_eq!(exc["version"], 2);
+    assert!(!exc["elements"].as_array().unwrap().is_empty());
+
+    let live_out = tmp.join("checkout_live.svg");
+    let st5 = Command::new(bin_path())
+        .args([
+            "render",
+            root.join("examples/checkout.mmd").to_str().unwrap(),
+            "--preset",
+            "live",
+            "--out",
+            live_out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("Failed running live preset render");
+    assert!(st5.success());
+    let live_svg = fs::read_to_string(&live_out).unwrap();
+    assert!(live_svg.contains(":has("));
+    assert!(live_svg.contains("@keyframes sc-flow-"));
+
     let _ = fs::remove_dir_all(&tmp);
 }

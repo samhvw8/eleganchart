@@ -77,6 +77,25 @@ pub enum EdgeStyle {
     Curved,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MotionMode {
+    #[default]
+    Off,
+    Hover,
+    Flow,
+}
+
+impl MotionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MotionMode::Off => "off",
+            MotionMode::Hover => "hover",
+            MotionMode::Flow => "flow",
+        }
+    }
+}
+
 impl EdgeStyle {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -113,6 +132,8 @@ pub struct DiagramPreset {
     pub layout: Option<LayoutMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edge_style: Option<EdgeStyle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motion: Option<MotionMode>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -156,6 +177,7 @@ pub struct RenderOptions {
     pub density: Option<String>,
     pub layout: Option<String>,
     pub edge_style: Option<String>,
+    pub motion: Option<String>,
     pub target: Option<String>,
     pub preset: Option<String>,
 }
@@ -175,6 +197,7 @@ pub struct ResolvedRenderOptions {
     pub layout: LayoutMode,
     pub layout_auto: bool,
     pub edge_style: EdgeStyle,
+    pub motion: MotionMode,
     pub target: PresentationTarget,
     pub preset_name: Option<String>,
 }
@@ -220,6 +243,26 @@ pub fn edge_style_guides() -> Vec<(&'static str, &'static str, &'static str)> {
             "curved",
             "Smooth quadratic Q and cubic C splines on turns and Z-jogs.",
             "Compact storytelling statecharts (<=12 nodes) and presentation visuals",
+        ),
+    ]
+}
+
+pub fn motion_guides() -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![
+        (
+            "off",
+            "Static SVG with baseline hover stroke-width boost only.",
+            "Reports, printouts, Excalidraw exports, and byte-deterministic snapshots",
+        ),
+        (
+            "hover",
+            "Pure-CSS SVG :has() path tracing that highlights hovered nodes, incident wires, and connected neighbors while gently flowing dashes.",
+            "Interactive SVG documentation and embeds (inline <svg> or <object>)",
+        ),
+        (
+            "flow",
+            "Combines hover path highlighting with subtle ambient dash motion on dashed, back, and long bus edges (respects prefers-reduced-motion).",
+            "Live architecture walkthroughs, developer demos, and standalone SVGs",
         ),
     ]
 }
@@ -532,6 +575,7 @@ pub fn builtin_presets() -> Vec<DiagramPreset> {
             density: LayoutDensity::Compact,
             layout: None,
             edge_style: None,
+            motion: None,
         },
         DiagramPreset {
             name: "c4-dark".into(),
@@ -542,6 +586,7 @@ pub fn builtin_presets() -> Vec<DiagramPreset> {
             density: LayoutDensity::Compact,
             layout: None,
             edge_style: None,
+            motion: None,
         },
         DiagramPreset {
             name: "compact".into(),
@@ -552,6 +597,7 @@ pub fn builtin_presets() -> Vec<DiagramPreset> {
             density: LayoutDensity::Compact,
             layout: None,
             edge_style: None,
+            motion: None,
         },
         DiagramPreset {
             name: "report".into(),
@@ -562,6 +608,7 @@ pub fn builtin_presets() -> Vec<DiagramPreset> {
             density: LayoutDensity::Balanced,
             layout: None,
             edge_style: None,
+            motion: None,
         },
         DiagramPreset {
             name: "slides".into(),
@@ -572,6 +619,7 @@ pub fn builtin_presets() -> Vec<DiagramPreset> {
             density: LayoutDensity::Compact,
             layout: None,
             edge_style: None,
+            motion: None,
         },
         DiagramPreset {
             name: "print".into(),
@@ -582,6 +630,7 @@ pub fn builtin_presets() -> Vec<DiagramPreset> {
             density: LayoutDensity::Compact,
             layout: None,
             edge_style: None,
+            motion: None,
         },
         DiagramPreset {
             name: "formal".into(),
@@ -592,6 +641,7 @@ pub fn builtin_presets() -> Vec<DiagramPreset> {
             density: LayoutDensity::Balanced,
             layout: None,
             edge_style: None,
+            motion: None,
         },
         DiagramPreset {
             name: "executive".into(),
@@ -602,6 +652,7 @@ pub fn builtin_presets() -> Vec<DiagramPreset> {
             density: LayoutDensity::Balanced,
             layout: None,
             edge_style: None,
+            motion: None,
         },
         DiagramPreset {
             name: "neon".into(),
@@ -612,6 +663,7 @@ pub fn builtin_presets() -> Vec<DiagramPreset> {
             density: LayoutDensity::Compact,
             layout: None,
             edge_style: None,
+            motion: None,
         },
         DiagramPreset {
             name: "spec-bands".into(),
@@ -622,6 +674,7 @@ pub fn builtin_presets() -> Vec<DiagramPreset> {
             density: LayoutDensity::Compact,
             layout: Some(LayoutMode::Bands),
             edge_style: Some(EdgeStyle::Sharp),
+            motion: None,
         },
         DiagramPreset {
             name: "spec-columns".into(),
@@ -632,6 +685,7 @@ pub fn builtin_presets() -> Vec<DiagramPreset> {
             density: LayoutDensity::Compact,
             layout: Some(LayoutMode::Columns),
             edge_style: Some(EdgeStyle::Sharp),
+            motion: None,
         },
         DiagramPreset {
             name: "circuit".into(),
@@ -642,6 +696,18 @@ pub fn builtin_presets() -> Vec<DiagramPreset> {
             density: LayoutDensity::Compact,
             layout: Some(LayoutMode::Bands),
             edge_style: Some(EdgeStyle::Sharp),
+            motion: None,
+        },
+        DiagramPreset {
+            name: "live".into(),
+            description: "Interactive SVG-only preset with node/edge hover path highlighting and gentle directional dash flow".into(),
+            best_for: "Standalone interactive SVGs, architecture walkthroughs, and embeds (SVG output only)".into(),
+            profile: "default".into(),
+            theme: ThemeMode::Auto,
+            density: LayoutDensity::Compact,
+            layout: Some(LayoutMode::Flow),
+            edge_style: Some(EdgeStyle::Rounded),
+            motion: Some(MotionMode::Flow),
         },
     ]
 }
@@ -742,6 +808,20 @@ pub fn resolve_edge_style(val: Option<&str>) -> Result<EdgeStyle, String> {
         "curved" => Ok(EdgeStyle::Curved),
         _ => Err(format!(
             "Unsupported --edge-style \"{raw}\". Use rounded, sharp, or curved."
+        )),
+    }
+}
+
+pub fn resolve_motion_mode(val: Option<&str>) -> Result<MotionMode, String> {
+    let Some(raw) = val else {
+        return Ok(MotionMode::Off);
+    };
+    match raw.trim().to_lowercase().as_str() {
+        "off" => Ok(MotionMode::Off),
+        "hover" => Ok(MotionMode::Hover),
+        "flow" => Ok(MotionMode::Flow),
+        _ => Err(format!(
+            "Unsupported --motion \"{raw}\". Use off, hover, or flow."
         )),
     }
 }
@@ -851,6 +931,14 @@ pub fn resolve_render_options(options: Option<&RenderOptions>) -> Result<Resolve
         EdgeStyle::Rounded
     };
 
+    let motion = if let Some(ref m) = opts.motion {
+        resolve_motion_mode(Some(m))?
+    } else if let Some(ref p) = preset {
+        p.motion.unwrap_or(MotionMode::Off)
+    } else {
+        MotionMode::Off
+    };
+
     let target = resolve_presentation_target(opts.target.as_deref())?;
     let profile_spec = opts
         .profile
@@ -864,6 +952,7 @@ pub fn resolve_render_options(options: Option<&RenderOptions>) -> Result<Resolve
         layout,
         layout_auto,
         edge_style,
+        motion,
         target,
         preset_name: preset.map(|p| p.name),
     })

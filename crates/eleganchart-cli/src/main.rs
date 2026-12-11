@@ -5,9 +5,10 @@ use std::process;
 
 use eleganchart_core::{
     builtin_presets, builtin_profile, builtin_profile_names, edge_style_guides, layout_guides,
-    parse_json_input, parse_mermaid_any, parse_theme_profile_json, render_editorial_html,
-    render_editorial_svg, resolve_render_options, Direction, EditorialMetric, EditorialPage,
-    MermaidParseOptions, ParsedJsonInput, ParsedMermaidDiagram, ProfileSpec, RenderOptions,
+    motion_guides, parse_json_input, parse_mermaid_any, parse_theme_profile_json,
+    render_editorial_excalidraw, render_editorial_html, render_editorial_svg,
+    resolve_render_options, Direction, EditorialMetric, EditorialPage, MermaidParseOptions,
+    ParsedJsonInput, ParsedMermaidDiagram, ProfileSpec, RenderOptions,
 };
 
 const VERSION: &str = "0.1.0";
@@ -26,10 +27,11 @@ Usage:
 
 Render options:
   --from <auto|mermaid|json>   Input format override (default: auto)
-  --format <svg|html>          Output format (default: svg)
+  --format <svg|html|excalidraw> Output format (default: svg)
   --preset <name>              Built-in preset ({})
   --layout <mode>              Placement mode: flow (default), bands, columns, or auto
   --edge-style <style>         Edge elbow style: rounded (default), sharp (90deg corners), curved (bezier splines)
+  --motion <off|hover|flow>    SVG-only interaction/motion: off (default), hover (CSS path trace), flow (hover + dash flow)
   --target <audience>          Medium: auto, report, slides, doc, print, wide, dark
   --density <mode>             Layout spacing: compact, balanced (default), spacious
   --theme <auto|light|dark>    Color scheme (default: auto, or preset default)
@@ -53,6 +55,7 @@ struct RenderCliArgs {
     preset: Option<String>,
     layout: Option<String>,
     edge_style: Option<String>,
+    motion: Option<String>,
     target: Option<String>,
     density: Option<String>,
     theme: Option<String>,
@@ -105,6 +108,7 @@ fn parse_render_cli_args(args: &[String]) -> Result<RenderCliArgs, String> {
                 "preset" => out.preset = Some(take_val(&mut i)?),
                 "layout" => out.layout = Some(take_val(&mut i)?),
                 "edge-style" => out.edge_style = Some(take_val(&mut i)?),
+                "motion" => out.motion = Some(take_val(&mut i)?),
                 "target" => out.target = Some(take_val(&mut i)?),
                 "density" => out.density = Some(take_val(&mut i)?),
                 "theme" => out.theme = Some(take_val(&mut i)?),
@@ -247,6 +251,10 @@ fn run_presets(rest: &[String]) -> Result<i32, String> {
             .into_iter()
             .map(|(a, b, c)| vec![a, b, c])
             .collect();
+        let motion_guides_json: Vec<Vec<&str>> = motion_guides()
+            .into_iter()
+            .map(|(a, b, c)| vec![a, b, c])
+            .collect();
         let presets_json: Vec<serde_json::Value> = presets
             .into_iter()
             .map(|p| {
@@ -259,6 +267,7 @@ fn run_presets(rest: &[String]) -> Result<i32, String> {
                     "density": p.density,
                     "layout": p.layout.map(|l| l.as_str()).unwrap_or("flow"),
                     "edgeStyle": p.edge_style.map(|e| e.as_str()).unwrap_or("rounded"),
+                    "motion": p.motion.map(|m| m.as_str()).unwrap_or("off"),
                 })
             })
             .collect();
@@ -270,6 +279,8 @@ fn run_presets(rest: &[String]) -> Result<i32, String> {
             "layoutGuides": layout_guides_json,
             "edgeStyles": ["rounded", "sharp", "curved"],
             "edgeStyleGuides": edge_guides_json,
+            "motions": ["off", "hover", "flow"],
+            "motionGuides": motion_guides_json,
             "targets": ["auto", "report", "slides", "doc", "print", "wide", "dark"],
         });
         println!(
@@ -281,14 +292,16 @@ fn run_presets(rest: &[String]) -> Result<i32, String> {
         for p in presets {
             let l = p.layout.map(|x| x.as_str()).unwrap_or("flow");
             let e = p.edge_style.map(|x| x.as_str()).unwrap_or("rounded");
+            let m = p.motion.map(|x| x.as_str()).unwrap_or("off");
             println!(
-                "  {:<13} {:<15} {:<6} {:<9} {:<8} {:<8} {}",
+                "  {:<13} {:<15} {:<6} {:<9} {:<8} {:<8} {:<6} {}",
                 p.name,
                 p.profile,
                 p.theme.as_str(),
                 p.density.as_str(),
                 l,
                 e,
+                m,
                 p.best_for
             );
         }
@@ -296,6 +309,7 @@ fn run_presets(rest: &[String]) -> Result<i32, String> {
         println!("Densities (--density): compact, balanced, spacious");
         println!("Layouts (--layout): auto, flow, bands, columns");
         println!("Edge styles (--edge-style): rounded, sharp, curved");
+        println!("Motion modes (--motion, SVG only): off, hover, flow");
         println!("Targets (--target): auto, report, slides, doc, print, wide, dark");
     }
     Ok(0)
@@ -311,9 +325,9 @@ fn run_render(forced_from: &str, rest: &[String]) -> Result<i32, String> {
         "Missing input path (or pass '-' to read stdin). Run with --help for usage.".to_string()
     })?;
     let format = args.format.as_deref().unwrap_or("svg");
-    if format != "svg" && format != "html" {
+    if format != "svg" && format != "html" && format != "excalidraw" {
         return Err(format!(
-            "Unsupported --format \"{format}\". Use svg or html."
+            "Unsupported --format \"{format}\". Use svg, html, or excalidraw."
         ));
     }
 
@@ -322,6 +336,7 @@ fn run_render(forced_from: &str, rest: &[String]) -> Result<i32, String> {
         preset: args.preset,
         layout: args.layout,
         edge_style: args.edge_style,
+        motion: args.motion,
         target: args.target,
         theme: args.theme,
         profile: profile_spec,
@@ -365,6 +380,7 @@ fn run_render(forced_from: &str, rest: &[String]) -> Result<i32, String> {
         density: Some(resolved.density.as_str().to_string()),
         layout: Some(resolved.layout.as_str().to_string()),
         edge_style: Some(resolved.edge_style.as_str().to_string()),
+        motion: Some(resolved.motion.as_str().to_string()),
         target: None,
         preset: None,
     };
@@ -383,6 +399,8 @@ fn run_render(forced_from: &str, rest: &[String]) -> Result<i32, String> {
         let ParsedMermaidDiagram::Graph(section) = parse_mermaid_any(&raw, Some(&parse_opts))?;
         if format == "svg" {
             render_editorial_svg(&[section.clone()], &section.id, Some(&final_opts))?.svg
+        } else if format == "excalidraw" {
+            render_editorial_excalidraw(&[section.clone()], &section.id, Some(&final_opts))?
         } else {
             let page = EditorialPage {
                 title: section
@@ -437,6 +455,8 @@ fn run_render(forced_from: &str, rest: &[String]) -> Result<i32, String> {
                 }
                 if format == "svg" {
                     render_editorial_svg(&[section.clone()], &section.id, Some(&final_opts))?.svg
+                } else if format == "excalidraw" {
+                    render_editorial_excalidraw(&[section.clone()], &section.id, Some(&final_opts))?
                 } else {
                     let sub = section.subtitle.clone().unwrap_or_else(|| {
                         format!(
@@ -499,6 +519,8 @@ fn run_render(forced_from: &str, rest: &[String]) -> Result<i32, String> {
                 }
                 if format == "svg" {
                     render_editorial_svg(&page.sections, "eleganchart", Some(&final_opts))?.svg
+                } else if format == "excalidraw" {
+                    render_editorial_excalidraw(&page.sections, "eleganchart", Some(&final_opts))?
                 } else {
                     render_editorial_html(&page, Some(&final_opts))?
                 }

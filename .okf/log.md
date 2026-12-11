@@ -1,5 +1,8 @@
 # Update Log
 
+## 2026-12-11
+* 22:59 **Update**: Add Excalidraw v2 JSON export (--format excalidraw) and SVG-only hover/flow animation (--motion, --preset live)
+
 ## 2026-12-10
 * 22:52 **Update**: Add route_polish post-routing port/track swaps and bend simplification, direct-exit bus-side bias, cross-chunk swaps, and 2-tier pill search
 * 22:24 **Update**: Cut Rust layout edge crossings by 50.2% and enforce 0 collinear/piercing/pill defects across 412 graphs
