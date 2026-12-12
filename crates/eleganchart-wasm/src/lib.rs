@@ -129,7 +129,7 @@ pub fn list_presets_json() -> String {
         "presets": presets_json,
         "profiles": builtin_profile_names(),
         "densities": ["compact", "balanced", "spacious"],
-        "layouts": ["auto", "flow", "bands", "columns"],
+        "layouts": ["auto", "flow", "bands", "columns", "atlas", "organic"],
         "layoutGuides": layout_guides(),
         "edgeStyles": ["rounded", "sharp", "curved"],
         "edgeStyleGuides": edge_style_guides(),

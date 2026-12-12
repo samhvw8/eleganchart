@@ -256,6 +256,7 @@ fn normalize_section(raw: &Map<String, Value>, label: &str) -> Result<EditorialS
         title,
         subtitle,
         direction: dir,
+        diagram_kind: None,
         nodes,
         edges,
         legend,

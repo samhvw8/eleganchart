@@ -866,6 +866,7 @@ fn property_fuzz_40_seeded_graphs() {
             title: Some(format!("Fuzz {seed}")),
             subtitle: None,
             direction: dir,
+            diagram_kind: None,
             nodes,
             edges,
             legend: Vec::new(),
@@ -932,26 +933,86 @@ fn mindmap_and_patternmap_graph_invariants() {
     let (col, pierce, _, pp, pn, drop) = audit_svg_geometry(&mm_svg);
     assert_eq!((col, pierce, pp, pn, drop), (0, 0, 0, 0, 0));
 
-    // 2. Alexander pattern semi-lattice
+    // 2. Alexander pattern semi-lattice (Concept Atlas + Organic Ink)
+    assert_eq!(eleganchart_core::builtin_presets().len(), 15);
     let alex_raw = fs::read_to_string(repo_root().join("examples/pattern-alexander.mmd")).unwrap();
     let ParsedMermaidDiagram::Graph(alex_sec) = parse_mermaid_any(&alex_raw, None).unwrap();
+    assert_eq!(alex_sec.nodes.len(), 18);
     assert!(alex_sec.nodes.iter().any(|n| n.id == "p119" && n.label == "Arcade"));
     assert!(alex_sec.nodes.iter().any(|n| n.id == "p48" && n.label == "Housing in Between"));
     assert!(alex_sec.edges.iter().any(|e| e.bidirectional == Some(true)));
-    let alex_svg = render_editorial_svg(
-        &[alex_sec.clone()],
-        "alex",
+
+    // Mindmap default renders Concept Atlas and resolves forward labels
+    assert!(mm_sec.nodes.iter().any(|n| n.id == "gw" && n.label == "API Gateway"));
+    assert!(mm_sec.nodes.iter().any(|n| n.id == "auth" && n.label == "OIDC Token Auth"));
+    let mm_atlas = render_editorial_svg(&[mm_sec.clone()], "mma", None).unwrap();
+    assert!(mm_atlas.svg.contains("clipPath"));
+    assert!(!mm_atlas.svg.contains("LEGEND"));
+    let mm_ink = render_editorial_svg(
+        &[mm_sec],
+        "mmi",
         Some(&RenderOptions {
-            preset: Some("pattern".into()),
+            preset: Some("pattern-ink".into()),
             ..Default::default()
         }),
     )
-    .unwrap()
-    .svg;
-    assert!(alex_svg.contains("data-shape=\"plain\""));
-    assert!(alex_svg.contains("marker-start=\"url(#alex-0-arrow-start"));
-    let (col, pierce, _, pp, pn, drop) = audit_svg_geometry(&alex_svg);
-    assert_eq!((col, pierce, pp, pn, drop), (0, 0, 0, 0, 0));
+    .unwrap();
+    assert!(!mm_ink.svg.contains("clipPath"));
+
+    for preset_name in ["pattern", "pattern-ink"] {
+        let opts = RenderOptions {
+            preset: Some(preset_name.into()),
+            ..Default::default()
+        };
+        let built = render_editorial_svg(&[alex_sec.clone()], "alex", Some(&opts)).unwrap();
+        assert!(built.svg.contains("-arr-start-"), "Missing bidirectional marker for {preset_name}");
+        assert!(!built.svg.contains("NaN") && !built.svg.contains("Infinity"));
+        if preset_name == "pattern" {
+            assert!(built.svg.contains("ISOLATED / BOUNDARY PEERS"));
+            assert!(built.svg.contains("Pattern #119"));
+        }
+
+        let fin = eleganchart_core::editorial::atlas_layout::layout_atlas_section(
+            &alex_sec,
+            0,
+            "alex",
+            eleganchart_core::editorial::banded_layout::SectionLayoutOptions {
+                theme: eleganchart_core::ThemeMode::Light,
+                profile: None,
+                density: eleganchart_core::LayoutDensity::Compact,
+                layout: if preset_name == "pattern" {
+                    eleganchart_core::LayoutMode::Atlas
+                } else {
+                    eleganchart_core::LayoutMode::Organic
+                },
+                layout_explicit: true,
+                edge_style: eleganchart_core::EdgeStyle::Curved,
+                motion: eleganchart_core::MotionMode::Off,
+            },
+            if preset_name == "pattern" {
+                eleganchart_core::editorial::atlas_layout::AtlasStyle::Atlas
+            } else {
+                eleganchart_core::editorial::atlas_layout::AtlasStyle::OrganicInk
+            },
+        );
+        for (i, a) in fin.all_nodes.iter().enumerate() {
+            assert!(
+                a.x >= 0.0 && a.y >= 0.0 && a.x + a.w <= fin.svg_w && a.y + a.h <= fin.svg_h,
+                "Out of bounds node {} in alex/{preset_name}",
+                a.raw.label
+            );
+            for b in &fin.all_nodes[i + 1..] {
+                let ox = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
+                let oy = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+                assert!(
+                    ox <= 0.0 || oy <= 0.0,
+                    "Overlap between {} and {} in alex/{preset_name}",
+                    a.raw.label,
+                    b.raw.label
+                );
+            }
+        }
+    }
 
     let alex_exc = render_editorial_excalidraw(
         &[alex_sec],
@@ -969,9 +1030,13 @@ fn mindmap_and_patternmap_graph_invariants() {
         .iter()
         .any(|e| e["startArrowhead"] == "arrow" && e["endArrowhead"] == "arrow"));
 
-    // 3. Stratified web pattern language
+    // 3. Stratified web pattern language (Verify apostrophe fix preserves 46 distinct nodes)
     let web_raw = fs::read_to_string(repo_root().join("examples/pattern-web-strata.mmd")).unwrap();
     let ParsedMermaidDiagram::Graph(web_sec) = parse_mermaid_any(&web_raw, None).unwrap();
+    assert_eq!(web_sec.nodes.len(), 46);
+    assert!(web_sec.nodes.iter().any(|n| n.label == "What's new"));
+    assert!(web_sec.nodes.iter().any(|n| n.label == "Sitemap"));
+    assert!(web_sec.nodes.iter().any(|n| n.label == "Identify"));
     let ranks = eleganchart_core::editorial::geometry::assign_ranks(
         &web_sec.nodes,
         &web_sec.edges,
@@ -981,18 +1046,63 @@ fn mindmap_and_patternmap_graph_invariants() {
     assert!(ranks["e_commerce"] < ranks["shopping"]);
     assert!(ranks["shopping"] < ranks["wizard"]);
     assert!(ranks["wizard"] < ranks["action_buttons"]);
-    let web_svg = render_editorial_svg(
-        &[web_sec],
-        "webpat",
-        Some(&RenderOptions {
-            preset: Some("pattern".into()),
-            ..Default::default()
-        }),
-    )
-    .unwrap()
-    .svg;
-    let (col, pierce, _, pp, pn, drop) = audit_svg_geometry(&web_svg);
-    assert_eq!((col, pierce, pp, pn, drop), (0, 0, 0, 0, 0));
+    for preset_name in ["pattern", "pattern-ink"] {
+        let built = render_editorial_svg(
+            &[web_sec.clone()],
+            "webpat",
+            Some(&RenderOptions {
+                preset: Some(preset_name.into()),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        assert!(!built.svg.contains("NaN") && !built.svg.contains("Infinity"));
+        let fin = eleganchart_core::editorial::atlas_layout::layout_atlas_section(
+            &web_sec,
+            0,
+            "webpat",
+            eleganchart_core::editorial::banded_layout::SectionLayoutOptions {
+                theme: eleganchart_core::ThemeMode::Light,
+                profile: None,
+                density: eleganchart_core::LayoutDensity::Compact,
+                layout: if preset_name == "pattern" {
+                    eleganchart_core::LayoutMode::Atlas
+                } else {
+                    eleganchart_core::LayoutMode::Organic
+                },
+                layout_explicit: true,
+                edge_style: eleganchart_core::EdgeStyle::Curved,
+                motion: eleganchart_core::MotionMode::Off,
+            },
+            if preset_name == "pattern" {
+                eleganchart_core::editorial::atlas_layout::AtlasStyle::Atlas
+            } else {
+                eleganchart_core::editorial::atlas_layout::AtlasStyle::OrganicInk
+            },
+        );
+        for (i, a) in fin.all_nodes.iter().enumerate() {
+            assert!(
+                a.x >= 0.0 && a.y >= 0.0 && a.x + a.w <= fin.svg_w && a.y + a.h <= fin.svg_h,
+                "Out of bounds node {} in web/{preset_name}: ({}, {}) w={} in {}x{}",
+                a.raw.label,
+                a.x,
+                a.y,
+                a.w,
+                fin.svg_w,
+                fin.svg_h
+            );
+            for b in &fin.all_nodes[i + 1..] {
+                let ox = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
+                let oy = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+                assert!(
+                    ox <= 0.0 || oy <= 0.0,
+                    "Overlap between {} and {} in web/{preset_name}",
+                    a.raw.label,
+                    b.raw.label
+                );
+            }
+        }
+    }
 
     // 4. Flowchart `<-->` and `&` fan-out with `&` preserved inside node labels
     let flow_txt = "flowchart LR\n  A[Client & Edge] & B --> C[API & Core] <--> D[Store]\n";

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::profiles::{LayoutDensity, LayoutMode};
 
+use super::atlas_layout::{build_atlas_section_svg, layout_atlas_section, AtlasStyle};
 use super::banded_layout::{layout_banded_section, SectionLayoutOptions};
 use super::deconflict::deconflict_routes;
 use super::route_polish::{polish_routes, simplify_route_bends};
@@ -15,8 +16,9 @@ use super::geometry::{
     seg_intersects_rect, segments_of, zone_parts_of,
 };
 use super::types::{
-    ClassEdge, Direction, EdgeKind, EdgeRoute, EditorialNode, EditorialNodeShape, EditorialPhaseColor,
-    EditorialSection, EditorialTone, LEdgeMode, LayoutNode, Point, Rect, Seg, Side, ZoneFrame,
+    ClassEdge, Direction, EdgeKind, EdgeRoute, EditorialDiagramKind, EditorialNode,
+    EditorialNodeShape, EditorialPhaseColor, EditorialSection, EditorialTone, LEdgeMode, LayoutNode,
+    Point, Rect, Seg, Side, ZoneFrame,
 };
 
 struct RankSpan {
@@ -113,12 +115,34 @@ fn is_under_prefix(path_str: Option<&str>, prefix: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(" / "))
 }
 
+fn resolve_atlas_style(
+    section: &EditorialSection,
+    options: SectionLayoutOptions<'_>,
+) -> Option<AtlasStyle> {
+    match options.layout {
+        LayoutMode::Atlas => Some(AtlasStyle::Atlas),
+        LayoutMode::Organic => Some(AtlasStyle::OrganicInk),
+        _ if !options.layout_explicit
+            && matches!(
+                section.diagram_kind,
+                Some(EditorialDiagramKind::PatternMap | EditorialDiagramKind::Mindmap)
+            ) =>
+        {
+            Some(AtlasStyle::Atlas)
+        }
+        _ => None,
+    }
+}
+
 pub fn build_section_svg(
     section: &EditorialSection,
     section_index: usize,
     slug_prefix: &str,
     options: SectionLayoutOptions<'_>,
 ) -> BuiltSvg {
+    if let Some(style) = resolve_atlas_style(section, options) {
+        return build_atlas_section_svg(section, section_index, slug_prefix, options, style);
+    }
     emit_section_svg(layout_section(section, section_index, slug_prefix, options))
 }
 
@@ -128,6 +152,9 @@ pub fn layout_section<'a>(
     slug_prefix: &'a str,
     options: SectionLayoutOptions<'a>,
 ) -> FinalizedSection<'a> {
+    if let Some(style) = resolve_atlas_style(section, options) {
+        return layout_atlas_section(section, section_index, slug_prefix, options, style);
+    }
     if options.layout == LayoutMode::Bands || options.layout == LayoutMode::Columns {
         return layout_banded_section(section, section_index, slug_prefix, options);
     }

@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::editorial::types::{
-    Direction, EditorialEdge, EditorialNodeShape, EditorialSection, EditorialTone,
+    Direction, EditorialDiagramKind, EditorialEdge, EditorialNodeShape, EditorialSection,
+    EditorialTone,
 };
 
 use super::mermaid::{
@@ -103,7 +104,13 @@ fn find_first_op(s: &str) -> Option<(usize, EdgeSpec, usize)> {
             i += 1;
             continue;
         }
-        if ch == '"' || ch == '\'' {
+        if ch == '"'
+            || (ch == '\''
+                && (i == 0 || {
+                    let prev = bytes[i - 1] as char;
+                    prev.is_whitespace() || prev == ',' || prev == ';'
+                }))
+        {
             quote = Some(ch);
             i += 1;
             continue;
@@ -133,15 +140,22 @@ fn split_top_level_delims(raw: &str) -> Vec<&str> {
     let mut start = 0usize;
     let mut quote: Option<char> = None;
     let mut depth = 0i32;
+    let mut prev_ch: Option<char> = None;
     for (idx, ch) in raw.char_indices() {
         if let Some(q) = quote {
             if ch == q {
                 quote = None;
             }
+            prev_ch = Some(ch);
             continue;
         }
         match ch {
-            '"' | '\'' => quote = Some(ch),
+            '"' => quote = Some(ch),
+            '\'' if idx == 0
+                || prev_ch.is_some_and(|p| p.is_whitespace() || p == ',' || p == ';') =>
+            {
+                quote = Some(ch);
+            }
             '[' | '(' | '{' => depth += 1,
             ']' | ')' | '}' => depth = (depth - 1).max(0),
             ',' | ';' if depth == 0 => {
@@ -153,6 +167,7 @@ fn split_top_level_delims(raw: &str) -> Vec<&str> {
             }
             _ => {}
         }
+        prev_ch = Some(ch);
     }
     let tail = raw[start..].trim();
     if !tail.is_empty() {
@@ -463,5 +478,7 @@ pub(super) fn parse_patternmap(
         indent_stack.push((indent, node_id));
     }
 
-    b.build(opts)
+    let mut sec = b.build(opts)?;
+    sec.diagram_kind = Some(EditorialDiagramKind::PatternMap);
+    Ok(sec)
 }

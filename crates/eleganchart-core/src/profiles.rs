@@ -46,6 +46,8 @@ pub enum LayoutMode {
     Flow,
     Bands,
     Columns,
+    Atlas,
+    Organic,
 }
 
 impl LayoutMode {
@@ -54,6 +56,8 @@ impl LayoutMode {
             LayoutMode::Flow => "flow",
             LayoutMode::Bands => "bands",
             LayoutMode::Columns => "columns",
+            LayoutMode::Atlas => "atlas",
+            LayoutMode::Organic => "organic",
         }
     }
 }
@@ -65,6 +69,8 @@ pub enum LayoutOption {
     Flow,
     Bands,
     Columns,
+    Atlas,
+    Organic,
     Auto,
 }
 
@@ -196,6 +202,7 @@ pub struct ResolvedRenderOptions {
     pub density: LayoutDensity,
     pub layout: LayoutMode,
     pub layout_auto: bool,
+    pub layout_explicit: bool,
     pub edge_style: EdgeStyle,
     pub motion: MotionMode,
     pub target: PresentationTarget,
@@ -223,6 +230,16 @@ pub fn layout_guides() -> Vec<(&'static str, &'static str, &'static str)> {
             "columns",
             "Places stages as uniform-height vertical columns separated by sharp vertical corridors.",
             "Side-by-side phase pipelines, widescreen 16:9 slides, and multi-column specs",
+        ),
+        (
+            "atlas",
+            "Concept Atlas left-accent cards, organic 2D cluster spacing, horizontal dashed strata, and calm curved edges.",
+            "Pattern-language semi-lattices, stratified web/concept maps, and mindmaps",
+        ),
+        (
+            "organic",
+            "Frameless organic ink typography with tapered mindmap stems, direct charcoal arcs, and dashed horizontal strata.",
+            "Classic printed pattern plates and minimal distraction-free ink diagrams",
         ),
     ]
 }
@@ -711,12 +728,23 @@ pub fn builtin_presets() -> Vec<DiagramPreset> {
         },
         DiagramPreset {
             name: "pattern".into(),
-            description: "Organic curved-arrow typographic preset for pattern languages, semi-lattices, and concept graphs".into(),
+            description: "Concept Atlas left-accent cards with calm curved arcs, 2D organic clusters, and clean horizontal strata".into(),
             best_for: "Christopher Alexander pattern graphs, stratified concept maps, and mindmap graphs".into(),
             profile: "default".into(),
             theme: ThemeMode::Light,
             density: LayoutDensity::Compact,
-            layout: Some(LayoutMode::Flow),
+            layout: Some(LayoutMode::Atlas),
+            edge_style: Some(EdgeStyle::Curved),
+            motion: None,
+        },
+        DiagramPreset {
+            name: "pattern-ink".into(),
+            description: "Frameless organic ink book-plate style with direct charcoal curves and clean dashed horizontal strata".into(),
+            best_for: "Christopher Alexander pattern plates, minimal ink concept maps, and print-ready diagrams".into(),
+            profile: "default".into(),
+            theme: ThemeMode::Light,
+            density: LayoutDensity::Compact,
+            layout: Some(LayoutMode::Organic),
             edge_style: Some(EdgeStyle::Curved),
             motion: None,
         },
@@ -770,8 +798,10 @@ pub fn resolve_layout_mode(val: Option<&str>) -> Result<LayoutMode, String> {
         "flow" => Ok(LayoutMode::Flow),
         "bands" => Ok(LayoutMode::Bands),
         "columns" => Ok(LayoutMode::Columns),
+        "atlas" => Ok(LayoutMode::Atlas),
+        "organic" => Ok(LayoutMode::Organic),
         _ => Err(format!(
-            "Unsupported --layout \"{raw}\". Use flow, bands, or columns."
+            "Unsupported --layout \"{raw}\". Use flow, bands, columns, atlas, or organic."
         )),
     }
 }
@@ -785,8 +815,10 @@ pub fn resolve_layout_option(val: Option<&str>) -> Result<LayoutOption, String> 
         "flow" => Ok(LayoutOption::Flow),
         "bands" => Ok(LayoutOption::Bands),
         "columns" => Ok(LayoutOption::Columns),
+        "atlas" => Ok(LayoutOption::Atlas),
+        "organic" => Ok(LayoutOption::Organic),
         _ => Err(format!(
-            "Unsupported --layout \"{raw}\". Use auto, flow, bands, or columns."
+            "Unsupported --layout \"{raw}\". Use auto, flow, bands, columns, atlas, or organic."
         )),
     }
 }
@@ -916,22 +948,28 @@ pub fn resolve_render_options(options: Option<&RenderOptions>) -> Result<Resolve
         LayoutDensity::Balanced
     };
 
-    let layout_opt = if let Some(ref l) = opts.layout {
-        resolve_layout_option(Some(l))?
+    let (layout_opt, layout_explicit) = if let Some(ref l) = opts.layout {
+        let opt = resolve_layout_option(Some(l))?;
+        (opt, opt != LayoutOption::Auto)
     } else if let Some(ref p) = preset {
         match p.layout {
-            Some(LayoutMode::Flow) | None => LayoutOption::Flow,
-            Some(LayoutMode::Bands) => LayoutOption::Bands,
-            Some(LayoutMode::Columns) => LayoutOption::Columns,
+            Some(LayoutMode::Flow) => (LayoutOption::Flow, true),
+            Some(LayoutMode::Bands) => (LayoutOption::Bands, true),
+            Some(LayoutMode::Columns) => (LayoutOption::Columns, true),
+            Some(LayoutMode::Atlas) => (LayoutOption::Atlas, true),
+            Some(LayoutMode::Organic) => (LayoutOption::Organic, true),
+            None => (LayoutOption::Flow, false),
         }
     } else {
-        LayoutOption::Flow
+        (LayoutOption::Flow, false)
     };
     let layout_auto = layout_opt == LayoutOption::Auto;
     let layout = match layout_opt {
         LayoutOption::Auto | LayoutOption::Flow => LayoutMode::Flow,
         LayoutOption::Bands => LayoutMode::Bands,
         LayoutOption::Columns => LayoutMode::Columns,
+        LayoutOption::Atlas => LayoutMode::Atlas,
+        LayoutOption::Organic => LayoutMode::Organic,
     };
 
     let edge_style = if let Some(ref e) = opts.edge_style {
@@ -962,6 +1000,7 @@ pub fn resolve_render_options(options: Option<&RenderOptions>) -> Result<Resolve
         density,
         layout,
         layout_auto,
+        layout_explicit,
         edge_style,
         motion,
         target,

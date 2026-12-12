@@ -24,6 +24,7 @@ pub struct SectionLayoutOptions<'a> {
     pub profile: Option<&'a ThemeProfile>,
     pub density: LayoutDensity,
     pub layout: LayoutMode,
+    pub layout_explicit: bool,
     pub edge_style: EdgeStyle,
     pub motion: MotionMode,
 }

@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use crate::editorial::types::{
-    Direction, EditorialEdge, EditorialNodeShape, EditorialPhaseColor, EditorialSection,
-    EditorialTone,
+    Direction, EditorialDiagramKind, EditorialEdge, EditorialNodeShape, EditorialPhaseColor,
+    EditorialSection, EditorialTone,
 };
 
 use super::mermaid::{
@@ -180,7 +180,14 @@ fn find_mindmap_cross_link(s: &str) -> Option<CrossLink<'_>> {
             i += 1;
             continue;
         }
-        if ch == '"' || ch == '\'' || ch == '`' {
+        if ch == '"'
+            || ch == '`'
+            || (ch == '\''
+                && (i == 0 || {
+                    let prev = bytes[i - 1] as char;
+                    prev.is_whitespace() || prev == ',' || prev == ';'
+                }))
+        {
             quote = Some(ch);
             i += 1;
             continue;
@@ -230,15 +237,22 @@ fn split_targets_preserving_shapes(raw: &str) -> Vec<&str> {
     let mut start = 0usize;
     let mut quote: Option<char> = None;
     let mut depth = 0i32;
+    let mut prev_ch: Option<char> = None;
     for (idx, ch) in raw.char_indices() {
         if let Some(q) = quote {
             if ch == q {
                 quote = None;
             }
+            prev_ch = Some(ch);
             continue;
         }
         match ch {
-            '"' | '\'' | '`' => quote = Some(ch),
+            '"' | '`' => quote = Some(ch),
+            '\'' if idx == 0
+                || prev_ch.is_some_and(|p| p.is_whitespace() || p == ',' || p == ';') =>
+            {
+                quote = Some(ch);
+            }
             '[' | '(' | '{' => depth += 1,
             ']' | ')' | '}' => depth = (depth - 1).max(0),
             ',' if depth == 0 => {
@@ -250,6 +264,7 @@ fn split_targets_preserving_shapes(raw: &str) -> Vec<&str> {
             }
             _ => {}
         }
+        prev_ch = Some(ch);
     }
     let tail = raw[start..].trim();
     if !tail.is_empty() {
@@ -349,6 +364,7 @@ pub(super) fn parse_mindmap(
                         from: parent_id.clone(),
                         to: target_id.clone(),
                         dashed: Some(true),
+                        cross_link: Some(true),
                         ..Default::default()
                     });
                     last_node_id = Some(target_id);
@@ -412,6 +428,7 @@ pub(super) fn parse_mindmap(
                     dashed: Some(is_dashed),
                     thick: Some(is_thick),
                     bidirectional: if is_bidi { Some(true) } else { None },
+                    cross_link: Some(true),
                     tone: if is_thick {
                         Some(EditorialTone::Link)
                     } else {
@@ -426,5 +443,7 @@ pub(super) fn parse_mindmap(
         stack.push((indent, parsed.id, node_color));
     }
 
-    b.build(opts)
+    let mut sec = b.build(opts)?;
+    sec.diagram_kind = Some(EditorialDiagramKind::Mindmap);
+    Ok(sec)
 }

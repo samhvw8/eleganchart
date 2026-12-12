@@ -1,5 +1,8 @@
 # Update Log
 
+## 2026-12-12
+* 10:20 **Update**: Implement Concept Atlas (default for pattern/mindmap) and Organic Ink (pattern-ink) Rust layout engine with parser apostrophe and default-layout fixes
+
 ## 2026-12-11
 * 23:17 **Update**: Add Mermaid mindmap with graph expansion, patternmap DSL, Plain shape, stratified rank_hint, flowchart <->/& support, and pattern preset
 * 22:59 **Update**: Add Excalidraw v2 JSON export (--format excalidraw) and SVG-only hover/flow animation (--motion, --preset live)

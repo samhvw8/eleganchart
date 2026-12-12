@@ -29,7 +29,7 @@ Render options:
   --from <auto|mermaid|json>   Input format override (default: auto)
   --format <svg|html|excalidraw> Output format (default: svg)
   --preset <name>              Built-in preset ({})
-  --layout <mode>              Placement mode: flow (default), bands, columns, or auto
+  --layout <mode>              Placement mode: flow (default), bands, columns, atlas, organic, or auto
   --edge-style <style>         Edge elbow style: rounded (default), sharp (90deg corners), curved (bezier splines)
   --motion <off|hover|flow>    SVG-only interaction/motion: off (default), hover (CSS path trace), flow (hover + dash flow)
   --target <audience>          Medium: auto, report, slides, doc, print, wide, dark
@@ -275,7 +275,7 @@ fn run_presets(rest: &[String]) -> Result<i32, String> {
             "presets": presets_json,
             "profiles": profiles,
             "densities": ["compact", "balanced", "spacious"],
-            "layouts": ["auto", "flow", "bands", "columns"],
+            "layouts": ["auto", "flow", "bands", "columns", "atlas", "organic"],
             "layoutGuides": layout_guides_json,
             "edgeStyles": ["rounded", "sharp", "curved"],
             "edgeStyleGuides": edge_guides_json,
@@ -307,7 +307,7 @@ fn run_presets(rest: &[String]) -> Result<i32, String> {
         }
         println!("\nProfiles (--profile): {}", profiles.join(", "));
         println!("Densities (--density): compact, balanced, spacious");
-        println!("Layouts (--layout): auto, flow, bands, columns");
+        println!("Layouts (--layout): auto, flow, bands, columns, atlas, organic");
         println!("Edge styles (--edge-style): rounded, sharp, curved");
         println!("Motion modes (--motion, SVG only): off, hover, flow");
         println!("Targets (--target): auto, report, slides, doc, print, wide, dark");
@@ -378,7 +378,13 @@ fn run_render(forced_from: &str, rest: &[String]) -> Result<i32, String> {
         theme: Some(resolved.theme.as_str().to_string()),
         profile: resolved.profile.clone().map(ProfileSpec::Profile),
         density: Some(resolved.density.as_str().to_string()),
-        layout: Some(resolved.layout.as_str().to_string()),
+        layout: if resolved.layout_explicit {
+            Some(resolved.layout.as_str().to_string())
+        } else if resolved.layout_auto {
+            Some("auto".to_string())
+        } else {
+            None
+        },
         edge_style: Some(resolved.edge_style.as_str().to_string()),
         motion: Some(resolved.motion.as_str().to_string()),
         target: None,

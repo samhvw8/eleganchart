@@ -515,6 +515,7 @@ impl GraphBuilder {
             title,
             subtitle: Some(subtitle),
             direction: dir,
+            diagram_kind: None,
             nodes,
             edges: self.edges,
             legend,
@@ -1266,6 +1267,7 @@ pub fn parse_mermaid_any(
     };
 
     if !leading_directives.is_empty() {
+        let saved_kind = section.diagram_kind;
         let mut replay = GraphBuilder::new(section.direction);
         replay.title = section.title;
         for (idx, n) in section.nodes.into_iter().enumerate() {
@@ -1276,7 +1278,9 @@ pub fn parse_mermaid_any(
         for (body, line_no) in leading_directives {
             replay.apply_directive(&body, line_no)?;
         }
-        return Ok(ParsedMermaidDiagram::Graph(replay.build(opts)?));
+        let mut built = replay.build(opts)?;
+        built.diagram_kind = saved_kind;
+        return Ok(ParsedMermaidDiagram::Graph(built));
     }
 
     Ok(ParsedMermaidDiagram::Graph(section))

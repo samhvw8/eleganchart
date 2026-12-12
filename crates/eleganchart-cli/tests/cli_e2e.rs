@@ -31,8 +31,9 @@ fn cli_presets_json_works() {
     let stdout = String::from_utf8(out.stdout).unwrap();
     let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     let presets = v["presets"].as_array().unwrap();
-    assert!(presets.len() >= 12);
+    assert_eq!(presets.len(), 15);
     assert!(stdout.contains("spec-bands"));
+    assert!(stdout.contains("pattern-ink"));
     assert!(stdout.contains("c4"));
 }
 
@@ -146,8 +147,8 @@ fn cli_render_svg_and_html() {
         .expect("Failed running pattern-alexander render");
     assert!(st6.success());
     let alex_svg = fs::read_to_string(&alex_out).unwrap();
-    assert!(alex_svg.contains("data-shape=\"plain\""));
-    assert!(alex_svg.contains("arrow-start"));
+    assert!(alex_svg.contains("clipPath"));
+    assert!(alex_svg.contains("-arr-start-"));
 
     let web_exc_out = tmp.join("pattern_web.excalidraw");
     let st7 = Command::new(bin_path())
@@ -168,6 +169,21 @@ fn cli_render_svg_and_html() {
         serde_json::from_str(&fs::read_to_string(&web_exc_out).unwrap()).unwrap();
     assert_eq!(web_exc["type"], "excalidraw");
     assert!(!web_exc["elements"].as_array().unwrap().is_empty());
+
+    let mm_out = tmp.join("mindmap_default.svg");
+    let st8 = Command::new(bin_path())
+        .args([
+            "render",
+            root.join("examples/mindmap-architecture.mmd").to_str().unwrap(),
+            "--out",
+            mm_out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("Failed running default mindmap render");
+    assert!(st8.success());
+    let mm_svg = fs::read_to_string(&mm_out).unwrap();
+    assert!(mm_svg.contains("clipPath"));
+    assert!(mm_svg.contains("API Gateway"));
 
     let _ = fs::remove_dir_all(&tmp);
 }

@@ -1,3 +1,4 @@
+pub mod atlas_layout;
 pub mod banded_layout;
 pub mod deconflict;
 pub mod emit_excalidraw;
@@ -30,6 +31,7 @@ fn section_layout_options(
         profile: resolved.profile.as_ref(),
         density: resolved.density,
         layout: resolved.layout,
+        layout_explicit: resolved.layout_explicit,
         edge_style: resolved.edge_style,
         motion: if allow_motion {
             resolved.motion

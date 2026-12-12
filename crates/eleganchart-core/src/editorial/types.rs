@@ -139,7 +139,19 @@ pub struct EditorialEdge {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bidirectional: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub cross_link: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rules: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum EditorialDiagramKind {
+    #[default]
+    Graph,
+    #[serde(rename = "patternmap")]
+    PatternMap,
+    Mindmap,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -178,6 +190,8 @@ pub struct EditorialSection {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subtitle: Option<String>,
     pub direction: Direction,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagram_kind: Option<EditorialDiagramKind>,
     pub nodes: Vec<EditorialNode>,
     pub edges: Vec<EditorialEdge>,
     #[serde(default)]
