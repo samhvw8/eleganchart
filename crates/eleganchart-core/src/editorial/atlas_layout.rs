@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt::Write as _;
 
 use crate::profiles::{EdgeStyle, MotionMode, ThemeMode};
 
@@ -9,7 +10,7 @@ use super::theme::svg_motion_css;
 use super::types::{
     ClassEdge, Direction, EdgeKind, EdgeRoute, EditorialDiagramKind, EditorialEdge, EditorialNode,
     EditorialNodeShape, EditorialPhaseColor, EditorialSection, LabelBox, LayoutNode, Point, Rect,
-    Seg,
+    Seg, Side,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,7 +29,6 @@ struct ClusterTone {
 }
 
 const LIGHT_CLUSTERS: [ClusterTone; 6] = [
-    // Slate-Teal (Core)
     ClusterTone {
         fill: "#eaf2f5",
         stroke: "#4b7a8a",
@@ -36,7 +36,6 @@ const LIGHT_CLUSTERS: [ClusterTone; 6] = [
         ink: "#1c2b33",
         sub: "#4a606b",
     },
-    // Terracotta
     ClusterTone {
         fill: "#faede7",
         stroke: "#c06c50",
@@ -44,7 +43,6 @@ const LIGHT_CLUSTERS: [ClusterTone; 6] = [
         ink: "#2b1d18",
         sub: "#6e4e44",
     },
-    // Muted Plum
     ClusterTone {
         fill: "#f2ebf8",
         stroke: "#8b6bb0",
@@ -52,7 +50,6 @@ const LIGHT_CLUSTERS: [ClusterTone; 6] = [
         ink: "#241c2e",
         sub: "#5e506e",
     },
-    // Ochre Amber
     ClusterTone {
         fill: "#faf0dc",
         stroke: "#c28a38",
@@ -60,7 +57,6 @@ const LIGHT_CLUSTERS: [ClusterTone; 6] = [
         ink: "#2c2214",
         sub: "#6b5a42",
     },
-    // Sage Forest
     ClusterTone {
         fill: "#e6f3ec",
         stroke: "#3b8768",
@@ -68,7 +64,6 @@ const LIGHT_CLUSTERS: [ClusterTone; 6] = [
         ink: "#162921",
         sub: "#426354",
     },
-    // Clean Steel-Blue
     ClusterTone {
         fill: "#eaf1fa",
         stroke: "#4775a8",
@@ -139,6 +134,22 @@ const DARK_BOUNDARY: ClusterTone = ClusterTone {
     sub: "#8b949e",
 };
 
+const LIGHT_MINDMAP_ROOT: ClusterTone = ClusterTone {
+    fill: "#1c3d4d",
+    stroke: "#142c38",
+    bar: "#6ec1db",
+    ink: "#f8fafc",
+    sub: "#cbd5e1",
+};
+
+const DARK_MINDMAP_ROOT: ClusterTone = ClusterTone {
+    fill: "#1c3d4d",
+    stroke: "#4e92a8",
+    bar: "#6ec1db",
+    ink: "#f8fafc",
+    sub: "#cbd5e1",
+};
+
 struct ThemeColors {
     dark: bool,
     paper: &'static str,
@@ -172,8 +183,8 @@ fn theme_colors(theme: ThemeMode, style: AtlasStyle) -> ThemeColors {
             pill_text: "#c9d1d9",
             boundary_box_fill: "#11161d",
             boundary_box_stroke: "#3b434d",
-            root_pill_fill: "#1f5164",
-            root_pill_text: "#f0f6fc",
+            root_pill_fill: "#1c3d4d",
+            root_pill_text: "#f8fafc",
         },
         (false, AtlasStyle::Atlas) => ThemeColors {
             dark: false,
@@ -188,8 +199,8 @@ fn theme_colors(theme: ThemeMode, style: AtlasStyle) -> ThemeColors {
             pill_text: "#57534e",
             boundary_box_fill: "#faf9f6",
             boundary_box_stroke: "#c7c2b9",
-            root_pill_fill: "#1f2937",
-            root_pill_text: "#fcfbf9",
+            root_pill_fill: "#1c3d4d",
+            root_pill_text: "#f8fafc",
         },
         (false, AtlasStyle::OrganicInk) => ThemeColors {
             dark: false,
@@ -243,7 +254,6 @@ struct AtlasCard {
     isolated: bool,
     is_root: bool,
     rank: usize,
-    side: i32, // -1 left, 1 right, 0 center (for OrganicInk mindmap)
     depth: usize,
 }
 
@@ -257,6 +267,102 @@ struct AtlasBand {
 }
 
 #[derive(Clone)]
+enum EdgeGeom {
+    Quad { a: Point, ctrl: Point, b: Point },
+    Cubic { p0: Point, p1: Point, p2: Point, p3: Point },
+}
+
+impl EdgeGeom {
+    fn shift(&mut self, dx: f64, dy: f64) {
+        match self {
+            EdgeGeom::Quad { a, ctrl, b } => {
+                for p in [a, ctrl, b] {
+                    p.x += dx;
+                    p.y += dy;
+                }
+            }
+            EdgeGeom::Cubic { p0, p1, p2, p3 } => {
+                for p in [p0, p1, p2, p3] {
+                    p.x += dx;
+                    p.y += dy;
+                }
+            }
+        }
+    }
+
+    fn bounds(&self) -> (f64, f64, f64, f64) {
+        let pts = self.sample_pts();
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for p in pts {
+            min_x = min_x.min(p.x);
+            max_x = max_x.max(p.x);
+            min_y = min_y.min(p.y);
+            max_y = max_y.max(p.y);
+        }
+        (min_x, max_x, min_y, max_y)
+    }
+
+    fn to_svg_path(&self) -> String {
+        match *self {
+            EdgeGeom::Quad { a, ctrl, b } => format!(
+                "M {} {} Q {} {} {} {}",
+                fmt_num(a.x),
+                fmt_num(a.y),
+                fmt_num(ctrl.x),
+                fmt_num(ctrl.y),
+                fmt_num(b.x),
+                fmt_num(b.y)
+            ),
+            EdgeGeom::Cubic { p0, p1, p2, p3 } => format!(
+                "M {} {} C {} {}, {} {}, {} {}",
+                fmt_num(p0.x),
+                fmt_num(p0.y),
+                fmt_num(p1.x),
+                fmt_num(p1.y),
+                fmt_num(p2.x),
+                fmt_num(p2.y),
+                fmt_num(p3.x),
+                fmt_num(p3.y)
+            ),
+        }
+    }
+
+    fn sample_pts(&self) -> Vec<Point> {
+        match *self {
+            EdgeGeom::Quad { a, ctrl, b } => (0..=4)
+                .map(|k| {
+                    let t = k as f64 / 4.0;
+                    let mt = 1.0 - t;
+                    Point {
+                        x: mt * mt * a.x + 2.0 * mt * t * ctrl.x + t * t * b.x,
+                        y: mt * mt * a.y + 2.0 * mt * t * ctrl.y + t * t * b.y,
+                    }
+                })
+                .collect(),
+            EdgeGeom::Cubic { p0, p1, p2, p3 } => (0..=4)
+                .map(|k| {
+                    let t = k as f64 / 4.0;
+                    let mt = 1.0 - t;
+                    Point {
+                        x: mt.powi(3) * p0.x
+                            + 3.0 * mt * mt * t * p1.x
+                            + 3.0 * mt * t * t * p2.x
+                            + t.powi(3) * p3.x,
+                        y: mt.powi(3) * p0.y
+                            + 3.0 * mt * mt * t * p1.y
+                            + 3.0 * mt * t * t * p2.y
+                            + t.powi(3) * p3.y,
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone)]
 struct AtlasEdgeDraw {
     edge_idx: usize,
     from_id: String,
@@ -267,7 +373,9 @@ struct AtlasEdgeDraw {
     thick: bool,
     cross_link: bool,
     tree_root_stem: bool,
+    de_emphasized: bool,
     stroke_color: String,
+    geom: EdgeGeom,
     path_d: String,
     pts: Vec<Point>,
     label_pos: Option<Point>,
@@ -327,6 +435,8 @@ fn make_card(
     pad_x_left: f64,
     pad_x_right: f64,
     pad_y: f64,
+    min_w: f64,
+    min_h: f64,
 ) -> AtlasCard {
     let title_lines = wrap_text(&node.label, max_chars, 3);
     let subtitle = format_card_subtitle(node, style);
@@ -338,14 +448,11 @@ fn make_card(
         .as_deref()
         .map(|s| text_width(s, 10.5, false, 0.0))
         .unwrap_or(0.0);
-    let w = ceil4((title_w.max(sub_w) + pad_x_left + pad_x_right).max(68.0));
+    let w = ceil4((title_w.max(sub_w) + pad_x_left + pad_x_right).max(min_w));
     let line_h = 15.0;
     let sub_h = if subtitle.is_some() { 15.0 } else { 0.0 };
-    let h = ceil4((title_lines.len() as f64 * line_h + sub_h + pad_y * 2.0).max(30.0));
-    let cluster = node
-        .phase_color
-        .map(phase_to_cluster_idx)
-        .unwrap_or(0);
+    let h = ceil4((title_lines.len() as f64 * line_h + sub_h + pad_y * 2.0).max(min_h));
+    let cluster = node.phase_color.map(phase_to_cluster_idx).unwrap_or(0);
     AtlasCard {
         node_idx,
         id: node.id.clone(),
@@ -359,19 +466,46 @@ fn make_card(
         isolated: false,
         is_root: node.start == Some(true),
         rank: 0,
-        side: 0,
         depth: 0,
     }
 }
 
-fn anchor_on_rect(card: &AtlasCard, tx: f64, ty: f64, pad: f64) -> Point {
+fn resolve_edge_pairs(section: &EditorialSection) -> (BTreeMap<&str, usize>, Vec<Option<(usize, usize)>>) {
+    let id_to_idx: BTreeMap<&str, usize> = section
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.id.as_str(), i))
+        .collect();
+    let pairs = section
+        .edges
+        .iter()
+        .map(|e| {
+            let u = id_to_idx.get(e.from.as_str()).copied()?;
+            let v = id_to_idx.get(e.to.as_str()).copied()?;
+            Some((u, v))
+        })
+        .collect();
+    (id_to_idx, pairs)
+}
+
+fn anchor_on_rect_with_offset(
+    card: &AtlasCard,
+    tx: f64,
+    ty: f64,
+    pad: f64,
+    tangential_offset: f64,
+) -> (Point, Side) {
     let dx = tx - card.cx;
     let dy = ty - card.cy;
     if dx.abs() < 1e-6 && dy.abs() < 1e-6 {
-        return Point {
-            x: card.cx,
-            y: card.cy,
-        };
+        return (
+            Point {
+                x: card.cx,
+                y: card.cy,
+            },
+            Side::Right,
+        );
     }
     let hw = card.w * 0.5 + pad;
     let hh = card.h * 0.5 + pad;
@@ -386,42 +520,34 @@ fn anchor_on_rect(card: &AtlasCard, tx: f64, ty: f64, pad: f64) -> Point {
         f64::INFINITY
     };
     let t = sx.min(sy);
-    Point {
-        x: ((card.cx + dx * t) * 10.0).round() / 10.0,
-        y: ((card.cy + dy * t) * 10.0).round() / 10.0,
-    }
-}
+    let mut px = card.cx + dx * t;
+    let mut py = card.cy + dy * t;
 
-fn sample_quad(a: Point, ctrl: Point, b: Point) -> Vec<Point> {
-    (0..=4)
-        .map(|k| {
-            let t = k as f64 / 4.0;
-            let mt = 1.0 - t;
-            Point {
-                x: mt * mt * a.x + 2.0 * mt * t * ctrl.x + t * t * b.x,
-                y: mt * mt * a.y + 2.0 * mt * t * ctrl.y + t * t * b.y,
-            }
-        })
-        .collect()
-}
+    let side = if sx <= sy {
+        let max_off = (hh - 8.0).max(0.0);
+        py = (py + tangential_offset).clamp(card.cy - max_off, card.cy + max_off);
+        if dx >= 0.0 {
+            Side::Right
+        } else {
+            Side::Left
+        }
+    } else {
+        let max_off = (hw - 10.0).max(0.0);
+        px = (px + tangential_offset).clamp(card.cx - max_off, card.cx + max_off);
+        if dy >= 0.0 {
+            Side::Bottom
+        } else {
+            Side::Top
+        }
+    };
 
-fn sample_cubic(p0: Point, p1: Point, p2: Point, p3: Point) -> Vec<Point> {
-    (0..=4)
-        .map(|k| {
-            let t = k as f64 / 4.0;
-            let mt = 1.0 - t;
-            Point {
-                x: mt.powi(3) * p0.x
-                    + 3.0 * mt * mt * t * p1.x
-                    + 3.0 * mt * t * t * p2.x
-                    + t.powi(3) * p3.x,
-                y: mt.powi(3) * p0.y
-                    + 3.0 * mt * mt * t * p1.y
-                    + 3.0 * mt * t * t * p2.y
-                    + t.powi(3) * p3.y,
-            }
-        })
-        .collect()
+    (
+        Point {
+            x: (px * 10.0).round() / 10.0,
+            y: (py * 10.0).round() / 10.0,
+        },
+        side,
+    )
 }
 
 fn curve_path_avoiding_nodes(
@@ -430,11 +556,13 @@ fn curve_path_avoiding_nodes(
     cards: &[AtlasCard],
     src_idx: usize,
     dst_idx: usize,
-    default_bow: f64,
+    preferred_bow: f64,
+    prefer_arc: bool,
     pad: f64,
     max_w: f64,
     max_h: f64,
-) -> (String, Point, Vec<Point>) {
+    nearby_buf: &mut Vec<usize>,
+) -> (EdgeGeom, Point) {
     let dx = b.x - a.x;
     let dy = b.y - a.y;
     let len = dx.hypot(dy).max(1.0);
@@ -443,10 +571,33 @@ fn curve_path_avoiding_nodes(
     let mx = (a.x + b.x) * 0.5;
     let my = (a.y + b.y) * 0.5;
 
-    let candidates = [
-        0.0,
-        default_bow,
-        -default_bow,
+    // Spatial AABB pre-filter so obstacle scoring only checks cards near this edge
+    let reach = 165.0;
+    let bb_min_x = a.x.min(b.x) - reach;
+    let bb_max_x = a.x.max(b.x) + reach;
+    let bb_min_y = a.y.min(b.y) - reach;
+    let bb_max_y = a.y.max(b.y) + reach;
+    nearby_buf.clear();
+    for (ci, c) in cards.iter().enumerate() {
+        if ci == src_idx || ci == dst_idx {
+            continue;
+        }
+        let hw = c.w * 0.5 + pad + 18.0;
+        let hh = c.h * 0.5 + pad + 18.0;
+        if c.cx + hw >= bb_min_x
+            && c.cx - hw <= bb_max_x
+            && c.cy + hh >= bb_min_y
+            && c.cy - hh <= bb_max_y
+        {
+            nearby_buf.push(ci);
+        }
+    }
+
+    let first_cand = if prefer_arc { preferred_bow } else { 0.0 };
+    let candidates: [f64; 17] = [
+        first_cand,
+        if prefer_arc { 0.0 } else { preferred_bow },
+        -preferred_bow,
         24.0,
         -24.0,
         38.0,
@@ -462,68 +613,73 @@ fn curve_path_avoiding_nodes(
         148.0,
         -148.0,
     ];
-    let mut best_off = default_bow;
-    let mut best_score = f64::INFINITY;
 
-    for &off in &candidates {
+    let mut best_off = first_cand;
+    let mut best_score = f64::INFINITY;
+    let halo_sq = 196.0; // 14^2
+
+    for (idx, &off) in candidates.iter().enumerate() {
+        if idx > 0 && (off - first_cand).abs() < 1e-6 {
+            continue;
+        }
         let cx = mx + nx * off;
         let cy = my + ny * off;
-        let mut penalty = off.abs() * 0.20;
+        let mut collision_penalty = 0.0_f64;
         if cx < 16.0 || cx > max_w - 16.0 || cy < 16.0 || cy > max_h - 16.0 {
-            penalty += 2500.0;
+            collision_penalty += 2500.0;
         }
-        for s in 1..16 {
-            let t = s as f64 / 16.0;
-            let mt = 1.0 - t;
-            let px = mt * mt * a.x + 2.0 * mt * t * cx + t * t * b.x;
-            let py = mt * mt * a.y + 2.0 * mt * t * cy + t * t * b.y;
-            if px < 10.0 || px > max_w - 10.0 || py < 10.0 || py > max_h - 10.0 {
-                penalty += 1500.0;
-            }
-            for (ci, c) in cards.iter().enumerate() {
-                if ci == src_idx || ci == dst_idx {
-                    continue;
+
+        if !nearby_buf.is_empty() {
+            for s in 1..11 {
+                let t = s as f64 / 11.0;
+                let mt = 1.0 - t;
+                let px = mt * mt * a.x + 2.0 * mt * t * cx + t * t * b.x;
+                let py = mt * mt * a.y + 2.0 * mt * t * cy + t * t * b.y;
+                if px < 10.0 || px > max_w - 10.0 || py < 10.0 || py > max_h - 10.0 {
+                    collision_penalty += 1500.0;
                 }
-                let hw = c.w * 0.5 + pad + 4.0;
-                let hh = c.h * 0.5 + pad + 4.0;
-                let ex = (hw - (px - c.cx).abs()).max(0.0);
-                let ey = (hh - (py - c.cy).abs()).max(0.0);
-                if ex > 0.0 && ey > 0.0 {
-                    penalty += 1400.0 + ex * ey;
-                } else {
-                    let gx = ((px - c.cx).abs() - hw).max(0.0);
-                    let gy = ((py - c.cy).abs() - hh).max(0.0);
-                    let dist = gx.hypot(gy);
-                    if dist < 14.0 {
-                        penalty += (14.0 - dist) * 6.0;
+                for &ci in nearby_buf.iter() {
+                    let c = &cards[ci];
+                    let hw = c.w * 0.5 + pad + 4.0;
+                    let hh = c.h * 0.5 + pad + 4.0;
+                    let ax = (px - c.cx).abs();
+                    let ay = (py - c.cy).abs();
+                    if ax < hw && ay < hh {
+                        collision_penalty += 1400.0 + (hw - ax) * (hh - ay);
+                    } else {
+                        let gx = (ax - hw).max(0.0);
+                        let gy = (ay - hh).max(0.0);
+                        let d_sq = gx * gx + gy * gy;
+                        if d_sq < halo_sq {
+                            collision_penalty += (14.0 - d_sq.sqrt()) * 6.0;
+                        }
                     }
                 }
             }
         }
-        if penalty < best_score {
-            best_score = penalty;
+
+        // Fast path: if preferred gentle curve/line has zero obstacle penalty, take it immediately
+        if idx == 0 && collision_penalty == 0.0 {
+            best_off = off;
+            break;
+        }
+
+        let total_score = collision_penalty + off.abs() * 0.20;
+        if total_score < best_score {
+            best_score = total_score;
             best_off = off;
         }
     }
 
-    let cx = ((mx + nx * best_off) * 10.0).round() / 10.0;
-    let cy = ((my + ny * best_off) * 10.0).round() / 10.0;
-    let ctrl = Point { x: cx, y: cy };
-    let d = format!(
-        "M {} {} Q {} {} {} {}",
-        fmt_num(a.x),
-        fmt_num(a.y),
-        fmt_num(ctrl.x),
-        fmt_num(ctrl.y),
-        fmt_num(b.x),
-        fmt_num(b.y)
-    );
+    let ctrl = Point {
+        x: ((mx + nx * best_off) * 10.0).round() / 10.0,
+        y: ((my + ny * best_off) * 10.0).round() / 10.0,
+    };
     let mid = Point {
         x: 0.25 * a.x + 0.5 * ctrl.x + 0.25 * b.x,
         y: 0.25 * a.y + 0.5 * ctrl.y + 0.25 * b.y,
     };
-    let pts = sample_quad(a, ctrl, b);
-    (d, mid, pts)
+    (EdgeGeom::Quad { a, ctrl, b }, mid)
 }
 
 fn separate_aabbs(
@@ -577,6 +733,82 @@ fn separate_aabbs(
     }
 }
 
+fn finalize_edges_and_tighten_bounds(
+    cards: &mut [AtlasCard],
+    boundary_frame: &mut Option<(String, Rect)>,
+    edges: &mut [AtlasEdgeDraw],
+    preserve_origin: bool,
+) -> (f64, f64) {
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+
+    for c in cards.iter() {
+        min_x = min_x.min(c.cx - c.w * 0.5);
+        max_x = max_x.max(c.cx + c.w * 0.5);
+        min_y = min_y.min(c.cy - c.h * 0.5);
+        max_y = max_y.max(c.cy + c.h * 0.5);
+    }
+    if let Some((_, rect)) = boundary_frame.as_ref() {
+        min_x = min_x.min(rect.x);
+        max_x = max_x.max(rect.x + rect.w);
+        min_y = min_y.min(rect.y);
+        max_y = max_y.max(rect.y + rect.h);
+    }
+    for ed in edges.iter() {
+        let (ex0, ex1, ey0, ey1) = ed.geom.bounds();
+        min_x = min_x.min(ex0);
+        max_x = max_x.max(ex1);
+        min_y = min_y.min(ey0);
+        max_y = max_y.max(ey1);
+        if let Some(lp) = ed.label_pos {
+            min_x = min_x.min(lp.x - 42.0);
+            max_x = max_x.max(lp.x + 42.0);
+            min_y = min_y.min(lp.y - 14.0);
+            max_y = max_y.max(lp.y + 14.0);
+        }
+    }
+
+    if !min_x.is_finite() {
+        return (600.0, 240.0);
+    }
+
+    let pad = 32.0;
+    let (dx, dy) = if preserve_origin {
+        (0.0, 0.0)
+    } else {
+        (pad - min_x, pad - min_y)
+    };
+
+    if dx.abs() > 0.5 || dy.abs() > 0.5 {
+        for c in cards.iter_mut() {
+            c.cx += dx;
+            c.cy += dy;
+        }
+        if let Some((_, rect)) = boundary_frame.as_mut() {
+            rect.x += dx;
+            rect.y += dy;
+        }
+        for ed in edges.iter_mut() {
+            ed.geom.shift(dx, dy);
+            if let Some(ref mut lp) = ed.label_pos {
+                lp.x += dx;
+                lp.y += dy;
+            }
+        }
+    }
+
+    for ed in edges.iter_mut() {
+        ed.path_d = ed.geom.to_svg_path();
+        ed.pts = ed.geom.sample_pts();
+    }
+
+    let w = ceil4((max_x + dx + pad).max(420.0));
+    let h = ceil4((max_y + dy + pad).max(220.0));
+    (w, h)
+}
+
 // ===========================================================================
 // Layout A: Stratified Horizontal Band Map
 // ===========================================================================
@@ -591,17 +823,12 @@ fn build_stratified_scene(
         .iter()
         .enumerate()
         .map(|(ni, n)| match style {
-            AtlasStyle::Atlas => make_card(ni, n, style, 20, 14.0, 11.0, 7.0),
-            AtlasStyle::OrganicInk => make_card(ni, n, style, 20, 9.0, 9.0, 4.0),
+            AtlasStyle::Atlas => make_card(ni, n, style, 20, 15.0, 12.0, 8.0, 72.0, 34.0),
+            AtlasStyle::OrganicInk => make_card(ni, n, style, 20, 9.0, 9.0, 4.0, 56.0, 26.0),
         })
         .collect();
 
-    let id_to_idx: BTreeMap<&str, usize> = section
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (n.id.as_str(), i))
-        .collect();
+    let (_, edge_pairs) = resolve_edge_pairs(section);
 
     let strata: Vec<usize> = section
         .nodes
@@ -613,21 +840,16 @@ fn build_stratified_scene(
     let stratum_to_pos: BTreeMap<usize, usize> =
         strata.iter().enumerate().map(|(i, &s)| (s, i)).collect();
 
-    // Cluster color per stratum
     for (ni, n) in section.nodes.iter().enumerate() {
         let s = n.rank_hint.unwrap_or(0);
         cards[ni].cluster = *stratum_to_pos.get(&s).unwrap_or(&0) % 6;
     }
 
-    // Sub-rank within each stratum (cycle-safe longest path on intra-stratum edges)
     let mut sub_rank = vec![0usize; cards.len()];
     let max_passes = cards.len().min(12);
     for _ in 0..max_passes {
         let mut changed = false;
-        for e in &section.edges {
-            let (Some(&u), Some(&v)) = (id_to_idx.get(e.from.as_str()), id_to_idx.get(e.to.as_str())) else {
-                continue;
-            };
+        for &(u, v) in edge_pairs.iter().flatten() {
             if u == v {
                 continue;
             }
@@ -651,8 +873,8 @@ fn build_stratified_scene(
     let mut rows: Vec<RowSpec> = Vec::new();
     let mut bands: Vec<AtlasBand> = Vec::new();
 
-    let tier_pad_y = if style == AtlasStyle::Atlas { 24.0 } else { 22.0 };
-    let sub_row_gap = if style == AtlasStyle::Atlas { 40.0 } else { 42.0 };
+    let tier_pad_y = if style == AtlasStyle::Atlas { 26.0 } else { 22.0 };
+    let sub_row_gap = if style == AtlasStyle::Atlas { 42.0 } else { 42.0 };
     let mut cursor_y = 14.0;
     let mut max_row_natural_w = 1040.0_f64;
 
@@ -687,7 +909,7 @@ fn build_stratified_scene(
             let row_h = row_items
                 .iter()
                 .map(|&ni| cards[ni].h)
-                .fold(28.0_f64, f64::max);
+                .fold(30.0_f64, f64::max);
             let mid_y = cursor_y + row_h * 0.5;
             let row_nat_w: f64 = row_items.iter().map(|&ni| cards[ni].w).sum::<f64>()
                 + row_items.len().saturating_sub(1) as f64 * 16.0;
@@ -714,7 +936,7 @@ fn build_stratified_scene(
         });
     }
 
-    let left_rail_w = 172.0;
+    let left_rail_w = 176.0;
     let pad_right = 28.0;
     let content_x0 = left_rail_w + 18.0;
     let content_w = (max_row_natural_w + 80.0).max(1140.0);
@@ -722,7 +944,6 @@ fn build_stratified_scene(
     let content_x1 = total_w - pad_right;
     let total_h = ceil4(cursor_y + 14.0);
 
-    // Uniform initial X distribution
     for row in &rows {
         let sum_w: f64 = row.items.iter().map(|&ni| cards[ni].w).sum();
         let cnt = row.items.len();
@@ -739,20 +960,16 @@ fn build_stratified_scene(
         }
     }
 
-    // Build undirected neighbor adjacency for barycenter ordering
     let mut neighbors: Vec<Vec<usize>> = vec![Vec::new(); cards.len()];
-    for e in &section.edges {
-        let (Some(&u), Some(&v)) = (id_to_idx.get(e.from.as_str()), id_to_idx.get(e.to.as_str())) else {
-            continue;
-        };
+    for &(u, v) in edge_pairs.iter().flatten() {
         if u != v {
             neighbors[u].push(v);
             neighbors[v].push(u);
         }
     }
 
-    // 10 barycenter sweeps with strict bounds clamping
-    for sweep in 0..10 {
+    let mut bary_cache = vec![0.0_f64; cards.len()];
+    for sweep in 0..8 {
         let row_order: Vec<usize> = if sweep % 2 == 0 {
             (0..rows.len()).collect()
         } else {
@@ -760,40 +977,32 @@ fn build_stratified_scene(
         };
         for ri in row_order {
             let row_mid_y = rows[ri].mid_y;
-            rows[ri].items.sort_by(|&a, &b| {
-                let bary = |id: usize| -> f64 {
-                    let cross: Vec<f64> = neighbors[id]
-                        .iter()
-                        .filter(|&&nb| (cards[nb].cy - row_mid_y).abs() > 2.0)
-                        .map(|&nb| cards[nb].cx)
-                        .collect();
-                    if cross.is_empty() {
-                        cards[id].cx
-                    } else {
-                        cross.iter().sum::<f64>() / cross.len() as f64
+            for &ni in &rows[ri].items {
+                let mut sum = 0.0;
+                let mut cnt = 0usize;
+                for &nb in &neighbors[ni] {
+                    if (cards[nb].cy - row_mid_y).abs() > 2.0 {
+                        sum += cards[nb].cx;
+                        cnt += 1;
                     }
-                };
-                let ba = bary(a);
-                let bb = bary(b);
+                }
+                bary_cache[ni] = if cnt > 0 { sum / cnt as f64 } else { cards[ni].cx };
+            }
+            rows[ri].items.sort_by(|&a, &b| {
+                let ba = bary_cache[a];
+                let bb = bary_cache[b];
                 if (ba - bb).abs() > 4.0 {
                     ba.total_cmp(&bb)
                 } else {
                     a.cmp(&b)
                 }
             });
-
             for &ni in &rows[ri].items {
-                let cross: Vec<f64> = neighbors[ni]
-                    .iter()
-                    .filter(|&&nb| (cards[nb].cy - row_mid_y).abs() > 2.0)
-                    .map(|&nb| cards[nb].cx)
-                    .collect();
-                if !cross.is_empty() {
-                    let bary = cross.iter().sum::<f64>() / cross.len() as f64;
-                    cards[ni].cx = cards[ni].cx * 0.35 + bary * 0.65;
+                let b = bary_cache[ni];
+                if (b - cards[ni].cx).abs() > 0.5 {
+                    cards[ni].cx = cards[ni].cx * 0.35 + b * 0.65;
                 }
             }
-
             rows[ri].items.sort_by(|&a, &b| cards[a].cx.total_cmp(&cards[b].cx));
             let sum_w: f64 = rows[ri].items.iter().map(|&ni| cards[ni].w).sum();
             let cnt = rows[ri].items.len();
@@ -803,8 +1012,7 @@ fn build_stratified_scene(
                 0.0
             };
 
-            let len = cnt;
-            for i in 0..len {
+            for i in 0..cnt {
                 let ni = rows[ri].items[i];
                 let hw = cards[ni].w * 0.5;
                 cards[ni].cx = cards[ni].cx.clamp(content_x0 + hw, content_x1 - hw);
@@ -816,11 +1024,11 @@ fn build_stratified_scene(
                     }
                 }
             }
-            if len > 0 {
-                let last = rows[ri].items[len - 1];
+            if cnt > 0 {
+                let last = rows[ri].items[cnt - 1];
                 if cards[last].cx + cards[last].w * 0.5 > content_x1 {
                     cards[last].cx = content_x1 - cards[last].w * 0.5;
-                    for i in (0..len - 1).rev() {
+                    for i in (0..cnt - 1).rev() {
                         let next = rows[ri].items[i + 1];
                         let cur = rows[ri].items[i];
                         let max_x = cards[next].cx
@@ -837,65 +1045,74 @@ fn build_stratified_scene(
     }
 
     // Sorted port fanning along top/bottom borders
-    let mut out_port_x: BTreeMap<usize, f64> = BTreeMap::new();
-    let mut in_port_x: BTreeMap<usize, f64> = BTreeMap::new();
+    let mut out_buckets: Vec<Vec<(usize, f64)>> = vec![Vec::new(); cards.len()];
+    let mut in_buckets: Vec<Vec<(usize, f64)>> = vec![Vec::new(); cards.len()];
+    for (ei, pair) in edge_pairs.iter().enumerate() {
+        let Some((u, v)) = *pair else { continue };
+        if (cards[v].cy - cards[u].cy).abs() > 4.0 {
+            out_buckets[u].push((ei, cards[v].cx));
+            in_buckets[v].push((ei, cards[u].cx));
+        }
+    }
+    let mut out_port_x = vec![f64::NAN; section.edges.len()];
+    let mut in_port_x = vec![f64::NAN; section.edges.len()];
     for ci in 0..cards.len() {
-        let mut outs: Vec<(usize, f64)> = section
-            .edges
-            .iter()
-            .enumerate()
-            .filter_map(|(ei, e)| {
-                let u = *id_to_idx.get(e.from.as_str())?;
-                let v = *id_to_idx.get(e.to.as_str())?;
-                (u == ci && (cards[v].cy - cards[u].cy).abs() > 4.0).then_some((ei, cards[v].cx))
-            })
-            .collect();
-        outs.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-        if outs.len() > 1 {
-            let span = (cards[ci].w * 0.65).min((outs.len() - 1) as f64 * 8.0);
-            for (k, (ei, _)) in outs.iter().enumerate() {
-                let px = cards[ci].cx - span * 0.5 + span * k as f64 / (outs.len() - 1) as f64;
-                out_port_x.insert(*ei, px);
+        if out_buckets[ci].len() > 1 {
+            out_buckets[ci].sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+            let span = (cards[ci].w * 0.65).min((out_buckets[ci].len() - 1) as f64 * 8.0);
+            let denom = (out_buckets[ci].len() - 1) as f64;
+            for (k, &(ei, _)) in out_buckets[ci].iter().enumerate() {
+                out_port_x[ei] = cards[ci].cx - span * 0.5 + span * k as f64 / denom;
             }
         }
-
-        let mut ins: Vec<(usize, f64)> = section
-            .edges
-            .iter()
-            .enumerate()
-            .filter_map(|(ei, e)| {
-                let u = *id_to_idx.get(e.from.as_str())?;
-                let v = *id_to_idx.get(e.to.as_str())?;
-                (v == ci && (cards[v].cy - cards[u].cy).abs() > 4.0).then_some((ei, cards[u].cx))
-            })
-            .collect();
-        ins.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-        if ins.len() > 1 {
-            let span = (cards[ci].w * 0.65).min((ins.len() - 1) as f64 * 8.0);
-            for (k, (ei, _)) in ins.iter().enumerate() {
-                let px = cards[ci].cx - span * 0.5 + span * k as f64 / (ins.len() - 1) as f64;
-                in_port_x.insert(*ei, px);
+        if in_buckets[ci].len() > 1 {
+            in_buckets[ci].sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+            let span = (cards[ci].w * 0.65).min((in_buckets[ci].len() - 1) as f64 * 8.0);
+            let denom = (in_buckets[ci].len() - 1) as f64;
+            for (k, &(ei, _)) in in_buckets[ci].iter().enumerate() {
+                in_port_x[ei] = cards[ci].cx - span * 0.5 + span * k as f64 / denom;
             }
         }
     }
 
+    let dense = section.edges.len() >= 18;
+    let mut nearby_buf = Vec::with_capacity(32);
     let mut edges_draw = Vec::with_capacity(section.edges.len());
+
     for (ei, e) in section.edges.iter().enumerate() {
-        let (Some(&u), Some(&v)) = (id_to_idx.get(e.from.as_str()), id_to_idx.get(e.to.as_str())) else {
-            continue;
-        };
+        let Some((u, v)) = edge_pairs[ei] else { continue };
         let src = &cards[u];
         let dst = &cards[v];
         let same_row = (src.cy - dst.cy).abs() < 4.0;
         let pad = if style == AtlasStyle::Atlas { 1.5 } else { 3.5 };
-        let (path_d, mid, pts) = if same_row {
-            let a = anchor_on_rect(src, dst.cx, dst.cy, pad);
-            let b = anchor_on_rect(dst, src.cx, src.cy, pad);
+        let (geom, mid) = if same_row {
+            let (a, _) = anchor_on_rect_with_offset(src, dst.cx, dst.cy, pad, 0.0);
+            let (b, _) = anchor_on_rect_with_offset(dst, src.cx, src.cy, pad, 0.0);
             let bow = if ei % 2 == 0 { -20.0 } else { 20.0 };
-            curve_path_avoiding_nodes(a, b, &cards, u, v, bow, pad + 2.0, total_w, total_h)
+            curve_path_avoiding_nodes(
+                a,
+                b,
+                &cards,
+                u,
+                v,
+                bow,
+                true,
+                pad + 2.0,
+                total_w,
+                total_h,
+                &mut nearby_buf,
+            )
         } else {
-            let sx = *out_port_x.get(&ei).unwrap_or(&src.cx);
-            let tx = *in_port_x.get(&ei).unwrap_or(&dst.cx);
+            let sx = if out_port_x[ei].is_finite() {
+                out_port_x[ei]
+            } else {
+                src.cx
+            };
+            let tx = if in_port_x[ei].is_finite() {
+                in_port_x[ei]
+            } else {
+                dst.cx
+            };
             let going_down = dst.cy > src.cy;
             let sy = if going_down {
                 src.cy + src.h * 0.5 + pad
@@ -918,39 +1135,39 @@ fn build_stratified_scene(
                 y: ty - dy * 0.44,
             };
             let p3 = Point { x: tx, y: ty };
-            let d = format!(
-                "M {} {} C {} {}, {} {}, {} {}",
-                fmt_num(p0.x),
-                fmt_num(p0.y),
-                fmt_num(p1.x),
-                fmt_num(p1.y),
-                fmt_num(p2.x),
-                fmt_num(p2.y),
-                fmt_num(p3.x),
-                fmt_num(p3.y)
-            );
             let mid = Point {
                 x: (p0.x + p3.x) * 0.5,
                 y: (p0.y + p3.y) * 0.5,
             };
-            (d, mid, sample_cubic(p0, p1, p2, p3))
+            (EdgeGeom::Cubic { p0, p1, p2, p3 }, mid)
         };
 
-        let _ = rows.get(src.rank);
+        let dist = (dst.cx - src.cx).hypot(dst.cy - src.cy);
+        let stratum_span = section.nodes[u]
+            .rank_hint
+            .unwrap_or(0)
+            .abs_diff(section.nodes[v].rank_hint.unwrap_or(0));
+        let de_emphasized = dense && (stratum_span >= 2 || dist > 360.0);
+        let path_d = geom.to_svg_path();
+        let pts = geom.sample_pts();
+        let lbl = e.label.clone().filter(|s| !s.trim().is_empty());
+
         edges_draw.push(AtlasEdgeDraw {
             edge_idx: ei,
             from_id: e.from.clone(),
             to_id: e.to.clone(),
-            label: e.label.clone().filter(|s| !s.trim().is_empty()),
+            label_pos: lbl.as_ref().map(|_| mid),
+            label: lbl,
             bidirectional: e.bidirectional == Some(true),
             dashed: e.dashed == Some(true) || e.dotted == Some(true),
             thick: e.thick == Some(true),
             cross_link: false,
             tree_root_stem: false,
+            de_emphasized,
             stroke_color: tc.edge.to_string(),
+            geom,
             path_d,
             pts,
-            label_pos: e.label.as_ref().filter(|s| !s.trim().is_empty()).map(|_| mid),
             rank_from: src.rank,
             rank_to: dst.rank,
         });
@@ -982,19 +1199,13 @@ fn build_mindmap_scene(
         .iter()
         .enumerate()
         .map(|(ni, n)| match style {
-            AtlasStyle::Atlas => make_card(ni, n, style, 22, 14.0, 12.0, 6.0),
-            AtlasStyle::OrganicInk => make_card(ni, n, style, 22, 10.0, 10.0, 4.0),
+            AtlasStyle::Atlas => make_card(ni, n, style, 22, 15.0, 13.0, 8.0, 124.0, 34.0),
+            AtlasStyle::OrganicInk => make_card(ni, n, style, 22, 10.0, 10.0, 4.0, 72.0, 26.0),
         })
         .collect();
 
-    let id_to_idx: BTreeMap<&str, usize> = section
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (n.id.as_str(), i))
-        .collect();
+    let (_, edge_pairs) = resolve_edge_pairs(section);
 
-    // Split tree edges vs cross-links
     let mut tree_adj: Vec<Vec<usize>> = vec![Vec::new(); cards.len()];
     let mut tree_in_deg = vec![0usize; cards.len()];
     let mut is_cross = vec![false; section.edges.len()];
@@ -1004,7 +1215,7 @@ fn build_mindmap_scene(
             is_cross[ei] = true;
             continue;
         }
-        if let (Some(&u), Some(&v)) = (id_to_idx.get(e.from.as_str()), id_to_idx.get(e.to.as_str())) {
+        if let Some((u, v)) = edge_pairs[ei] {
             if u != v && !tree_adj[u].contains(&v) {
                 tree_adj[u].push(v);
                 tree_in_deg[v] += 1;
@@ -1020,8 +1231,6 @@ fn build_mindmap_scene(
         .unwrap_or(0);
     cards[root_idx].is_root = true;
 
-    // Build clean acyclic tree hierarchy + attach detached cross-link targets beside their source
-    let mut parent: Vec<Option<usize>> = vec![None; cards.len()];
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); cards.len()];
     let mut visited = vec![false; cards.len()];
     visited[root_idx] = true;
@@ -1032,25 +1241,22 @@ fn build_mindmap_scene(
         for &v in &tree_adj[u] {
             if !visited[v] {
                 visited[v] = true;
-                parent[v] = Some(u);
                 children[u].push(v);
                 q.push_back(v);
             }
         }
     }
 
-    // Attach detached nodes reachable via cross-links (e.g. `pg -.-> ch`)
     let mut changed = true;
     while changed {
         changed = false;
-        for (ei, e) in section.edges.iter().enumerate() {
+        for (ei, pair) in edge_pairs.iter().enumerate() {
             if !is_cross[ei] {
                 continue;
             }
-            if let (Some(&u), Some(&v)) = (id_to_idx.get(e.from.as_str()), id_to_idx.get(e.to.as_str())) {
+            if let Some((u, v)) = *pair {
                 if visited[u] && !visited[v] {
                     visited[v] = true;
-                    parent[v] = Some(u);
                     children[u].push(v);
                     changed = true;
                 }
@@ -1060,12 +1266,10 @@ fn build_mindmap_scene(
     for i in 0..cards.len() {
         if !visited[i] && i != root_idx {
             visited[i] = true;
-            parent[i] = Some(root_idx);
             children[root_idx].push(i);
         }
     }
 
-    // Propagate branch cluster colors cleanly from primary children
     for (bi, &child_idx) in children[root_idx].iter().enumerate() {
         let cluster = section.nodes[child_idx]
             .phase_color
@@ -1080,13 +1284,7 @@ fn build_mindmap_scene(
         }
     }
 
-    // Compute depths
-    fn set_depth(
-        u: usize,
-        d: usize,
-        children: &[Vec<usize>],
-        cards: &mut [AtlasCard],
-    ) {
+    fn set_depth(u: usize, d: usize, children: &[Vec<usize>], cards: &mut [AtlasCard]) {
         cards[u].depth = d;
         cards[u].rank = d;
         for &v in &children[u] {
@@ -1134,7 +1332,6 @@ fn build_mindmap_scene(
     }
 
     let (total_w, total_h) = if style == AtlasStyle::OrganicInk && children[root_idx].len() >= 2 {
-        // Balanced Left-Right Organic Ink Mindmap keeping cross-linked branches on the same side when balanced
         let mut branch_of = vec![usize::MAX; cards.len()];
         for (bi, &b) in children[root_idx].iter().enumerate() {
             let mut st = vec![b];
@@ -1147,11 +1344,11 @@ fn build_mindmap_scene(
         }
         let nb = children[root_idx].len();
         let mut cross_pair_score = vec![vec![0usize; nb]; nb];
-        for (ei, e) in section.edges.iter().enumerate() {
+        for (ei, pair) in edge_pairs.iter().enumerate() {
             if !is_cross[ei] {
                 continue;
             }
-            if let (Some(&u), Some(&v)) = (id_to_idx.get(e.from.as_str()), id_to_idx.get(e.to.as_str())) {
+            if let Some((u, v)) = *pair {
                 let bu = branch_of[u];
                 let bv = branch_of[v];
                 if bu < nb && bv < nb && bu != bv {
@@ -1160,91 +1357,117 @@ fn build_mindmap_scene(
                 }
             }
         }
+        let b_weights: Vec<f64> = children[root_idx]
+            .iter()
+            .map(|&b| subtree_weight(b, &children, &cards))
+            .collect();
 
         let mut left_branches = Vec::new();
         let mut right_branches = Vec::new();
-        let mut left_idx = Vec::new();
-        let mut right_idx = Vec::new();
-        let mut left_w = 0.0_f64;
-        let mut right_w = 0.0_f64;
-        for (bi, &b) in children[root_idx].iter().enumerate() {
-            let w = subtree_weight(b, &children, &cards);
-            let aff_right: usize = right_idx.iter().map(|&ri: &usize| cross_pair_score[bi][ri]).sum();
-            let aff_left: usize = left_idx.iter().map(|&li: &usize| cross_pair_score[bi][li]).sum();
-            let put_right = if right_branches.is_empty() {
-                true
-            } else if left_branches.is_empty() {
-                false
-            } else if aff_right != aff_left {
-                aff_right > aff_left
-            } else {
-                right_w <= left_w
-            };
-            if put_right {
-                right_branches.push(b);
-                right_idx.push(bi);
-                right_w += w;
-            } else {
-                left_branches.push(b);
-                left_idx.push(bi);
-                left_w += w;
+        if nb <= 8 {
+            // Exact optimal branch split minimizing cross-root arcs and height imbalance
+            let mut best_mask = 1usize; // bit i = 1 -> right, bit 0 fixed to right
+            let mut best_cost = f64::INFINITY;
+            for mask in 1..(1usize << nb) {
+                if (mask & 1) == 0 {
+                    continue;
+                }
+                let rc = mask.count_ones() as usize;
+                if rc == 0 || rc == nb {
+                    continue;
+                }
+                let mut lw = 0.0_f64;
+                let mut rw = 0.0_f64;
+                for i in 0..nb {
+                    if (mask & (1 << i)) != 0 {
+                        rw += b_weights[i];
+                    } else {
+                        lw += b_weights[i];
+                    }
+                }
+                let mut cross_cost = 0.0_f64;
+                for i in 0..nb {
+                    for j in (i + 1)..nb {
+                        let same_side = ((mask >> i) & 1) == ((mask >> j) & 1);
+                        if !same_side {
+                            cross_cost += cross_pair_score[i][j] as f64 * 200.0;
+                        }
+                    }
+                }
+                let cost = cross_cost + (lw - rw).abs();
+                if cost < best_cost {
+                    best_cost = cost;
+                    best_mask = mask;
+                }
+            }
+            for (bi, &b) in children[root_idx].iter().enumerate() {
+                if (best_mask & (1 << bi)) != 0 {
+                    right_branches.push(b);
+                } else {
+                    left_branches.push(b);
+                }
+            }
+        } else {
+            let mut lw = 0.0_f64;
+            let mut rw = 0.0_f64;
+            for (bi, &b) in children[root_idx].iter().enumerate() {
+                if rw <= lw {
+                    right_branches.push(b);
+                    rw += b_weights[bi];
+                } else {
+                    left_branches.push(b);
+                    lw += b_weights[bi];
+                }
             }
         }
-        let side_h = left_w.max(right_w).max(280.0);
+
+        let lw_sum: f64 = left_branches
+            .iter()
+            .map(|&b| subtree_weight(b, &children, &cards))
+            .sum();
+        let rw_sum: f64 = right_branches
+            .iter()
+            .map(|&b| subtree_weight(b, &children, &cards))
+            .sum();
+        let side_h = lw_sum.max(rw_sum).max(280.0);
         let top_pad = 36.0;
         let h = ceil4(side_h + top_pad * 2.0);
-        let max_depth_left = left_branches
-            .iter()
-            .map(|&b| {
-                let mut m = 1usize;
-                let mut st = vec![b];
-                while let Some(u) = st.pop() {
-                    m = m.max(cards[u].depth);
-                    for &v in &children[u] {
-                        st.push(v);
+        let max_d = |branches: &[usize]| -> usize {
+            branches
+                .iter()
+                .map(|&b| {
+                    let mut m = 1usize;
+                    let mut st = vec![b];
+                    while let Some(u) = st.pop() {
+                        m = m.max(cards[u].depth);
+                        for &v in &children[u] {
+                            st.push(v);
+                        }
                     }
-                }
-                m
-            })
-            .max()
-            .unwrap_or(1);
-        let max_depth_right = right_branches
-            .iter()
-            .map(|&b| {
-                let mut m = 1usize;
-                let mut st = vec![b];
-                while let Some(u) = st.pop() {
-                    m = m.max(cards[u].depth);
-                    for &v in &children[u] {
-                        st.push(v);
-                    }
-                }
-                m
-            })
-            .max()
-            .unwrap_or(1);
+                    m
+                })
+                .max()
+                .unwrap_or(1)
+        };
         let col_step = 215.0;
-        let left_margin = 120.0 + max_depth_left as f64 * col_step;
-        let root_x = left_margin;
+        let max_d_left = max_d(&left_branches);
+        let max_d_right = max_d(&right_branches);
+        let root_x = 120.0 + max_d_left as f64 * col_step;
         cards[root_idx].cx = root_x;
         cards[root_idx].cy = h * 0.5;
-        cards[root_idx].side = 0;
 
         let mut assign_side = |branches: &[usize], dir: i32| {
             let bw: Vec<f64> = branches
                 .iter()
                 .map(|&b| subtree_weight(b, &children, &cards))
                 .collect();
-            let btot: f64 = bw.iter().sum::<f64>().max(1.0);
-            let mut cur = top_pad + (side_h - side_h.min(btot)) * 0.5;
-            let span_avail = side_h;
+            let mut cur = top_pad;
             for (idx, &b) in branches.iter().enumerate() {
-                let sp = span_avail * (bw[idx] / btot);
+                let sp = side_h * (bw[idx] / bw.iter().sum::<f64>().max(1.0));
                 assign_y(b, cur, sp, &children, &mut cards);
                 cur += sp;
                 let mut st = vec![b];
                 while let Some(u) = st.pop() {
-                    cards[u].side = dir;
                     cards[u].cx = root_x + dir as f64 * (cards[u].depth as f64 * col_step);
                     for &v in &children[u] {
                         st.push(v);
@@ -1255,13 +1478,11 @@ fn build_mindmap_scene(
         assign_side(&left_branches, -1);
         assign_side(&right_branches, 1);
 
-        let w = ceil4(root_x + max_depth_right as f64 * col_step + 140.0);
-        // Clamp bounds & separate if needed
+        let w = ceil4(root_x + max_d_right as f64 * col_step + 140.0);
         let all_idx: Vec<usize> = (0..cards.len()).collect();
         separate_aabbs(&mut cards, &all_idx, 24.0, w - 24.0, 24.0, h - 24.0, 24.0, 18.0, 80);
         (w, h)
     } else {
-        // Left-to-Right Structured Concept Atlas Mindmap
         let total_leaf_h = subtree_weight(root_idx, &children, &cards).max(320.0);
         let top_pad = 36.0;
         let h = ceil4(total_leaf_h + top_pad * 2.0);
@@ -1274,14 +1495,13 @@ fn build_mindmap_scene(
         }
         let col_gap = 108.0;
         let mut col_cx = vec![0.0_f64; max_depth + 1];
-        let mut cur_x = 46.0;
+        let mut cur_x = 42.0;
         for d in 0..=max_depth {
             col_cx[d] = cur_x + col_max_w[d] * 0.5;
             cur_x += col_max_w[d] + col_gap;
         }
         for c in &mut cards {
             c.cx = col_cx[c.depth];
-            c.side = if c.depth == 0 { 0 } else { 1 };
         }
         let w = ceil4(cur_x - col_gap + 96.0);
         let all_idx: Vec<usize> = (0..cards.len()).collect();
@@ -1289,18 +1509,16 @@ fn build_mindmap_scene(
         (w, h)
     };
 
+    let mut nearby_buf = Vec::with_capacity(16);
     let mut edges_draw = Vec::with_capacity(section.edges.len());
     for (ei, e) in section.edges.iter().enumerate() {
-        let (Some(&u), Some(&v)) = (id_to_idx.get(e.from.as_str()), id_to_idx.get(e.to.as_str())) else {
-            continue;
-        };
+        let Some((u, v)) = edge_pairs[ei] else { continue };
         let src = &cards[u];
         let dst = &cards[v];
         let cross = is_cross[ei];
         let dir = if dst.cx >= src.cx { 1.0 } else { -1.0 };
 
-        let (path_d, mid, pts, stroke_col, tree_root_stem) = if !cross {
-            // Solid organic tree branch
+        let (geom, mid, stroke_col, tree_root_stem) = if !cross {
             let x1 = if style == AtlasStyle::OrganicInk && src.depth > 0 {
                 src.cx + dir * (src.w * 0.5 - 2.0)
             } else {
@@ -1322,78 +1540,81 @@ fn build_mindmap_scene(
             let p1 = Point { x: mx, y: y1 };
             let p2 = Point { x: mx, y: y2 };
             let p3 = Point { x: x2, y: y2 };
-            let d = format!(
-                "M {} {} C {} {}, {} {}, {} {}",
-                fmt_num(p0.x),
-                fmt_num(p0.y),
-                fmt_num(p1.x),
-                fmt_num(p1.y),
-                fmt_num(p2.x),
-                fmt_num(p2.y),
-                fmt_num(p3.x),
-                fmt_num(p3.y)
-            );
             let col = if style == AtlasStyle::Atlas {
                 cluster_for(tc.dark, dst.cluster).stroke.to_string()
             } else {
                 tc.edge.to_string()
             };
             (
-                d,
+                EdgeGeom::Cubic { p0, p1, p2, p3 },
                 Point {
                     x: mx,
                     y: (y1 + y2) * 0.5,
                 },
-                sample_cubic(p0, p1, p2, p3),
                 col,
                 style == AtlasStyle::OrganicInk && src.is_root,
             )
         } else {
-            // Cross-link dashed arc bowing cleanly clear of all cards
             let pad = if style == AtlasStyle::Atlas { 2.0 } else { 4.0 };
             let same_col = (src.cx - dst.cx).abs() < 45.0;
             let (a, b, default_bow) = if same_col && style == AtlasStyle::Atlas {
                 let ax = src.cx + src.w * 0.5 + pad;
                 let bx = dst.cx + dst.w * 0.5 + pad;
-                let p_a = Point { x: ax, y: src.cy };
-                let p_b = Point { x: bx, y: dst.cy };
                 let span_y = (dst.cy - src.cy).abs();
                 let sign = if dst.cy >= src.cy { -1.0 } else { 1.0 };
                 let bow = sign * (30.0 + (span_y * 0.14).min(24.0));
-                (p_a, p_b, bow)
+                (Point { x: ax, y: src.cy }, Point { x: bx, y: dst.cy }, bow)
             } else {
-                let p_a = anchor_on_rect(src, dst.cx, dst.cy, pad);
-                let p_b = anchor_on_rect(dst, src.cx, src.cy, pad);
+                let (p_a, _) = anchor_on_rect_with_offset(src, dst.cx, dst.cy, pad, 0.0);
+                let (p_b, _) = anchor_on_rect_with_offset(dst, src.cx, src.cy, pad, 0.0);
                 let bow = if ei % 2 == 0 { -34.0 } else { 34.0 };
                 (p_a, p_b, bow)
             };
-            let (d, mid, pts) =
-                curve_path_avoiding_nodes(a, b, &cards, u, v, default_bow, pad + 3.0, total_w, total_h);
-            (d, mid, pts, tc.edge_cross.to_string(), false)
+            let (g, m) = curve_path_avoiding_nodes(
+                a,
+                b,
+                &cards,
+                u,
+                v,
+                default_bow,
+                true,
+                pad + 3.0,
+                total_w,
+                total_h,
+                &mut nearby_buf,
+            );
+            (g, m, tc.edge_cross.to_string(), false)
         };
 
+        let lbl = e.label.clone().filter(|s| !s.trim().is_empty());
         edges_draw.push(AtlasEdgeDraw {
             edge_idx: ei,
             from_id: e.from.clone(),
             to_id: e.to.clone(),
-            label: e.label.clone().filter(|s| !s.trim().is_empty()),
+            label_pos: lbl.as_ref().map(|_| mid),
+            label: lbl,
             bidirectional: e.bidirectional == Some(true),
             dashed: cross || e.dashed == Some(true) || e.dotted == Some(true),
             thick: e.thick == Some(true),
             cross_link: cross,
             tree_root_stem,
+            de_emphasized: false,
             stroke_color: stroke_col,
-            path_d,
-            pts,
-            label_pos: e.label.as_ref().filter(|s| !s.trim().is_empty()).map(|_| mid),
+            path_d: geom.to_svg_path(),
+            pts: geom.sample_pts(),
+            geom,
             rank_from: src.rank,
             rank_to: dst.rank,
         });
     }
 
+    let mut boundary_frame = None;
+    let (final_w, final_h) =
+        finalize_edges_and_tighten_bounds(&mut cards, &mut boundary_frame, &mut edges_draw, false);
+
     AtlasScene {
-        width: total_w,
-        height: total_h,
+        width: final_w,
+        height: final_h,
         cards,
         bands: Vec::new(),
         boundary_frame: None,
@@ -1417,27 +1638,19 @@ fn build_organic_semi_lattice_scene(
         .iter()
         .enumerate()
         .map(|(ni, n)| match style {
-            AtlasStyle::Atlas => make_card(ni, n, style, 20, 14.0, 12.0, 7.0),
-            AtlasStyle::OrganicInk => make_card(ni, n, style, 20, 8.0, 8.0, 4.0),
+            AtlasStyle::Atlas => make_card(ni, n, style, 20, 15.0, 13.0, 8.0, 124.0, 34.0),
+            AtlasStyle::OrganicInk => make_card(ni, n, style, 20, 8.0, 8.0, 4.0, 64.0, 26.0),
         })
         .collect();
 
-    let id_to_idx: BTreeMap<&str, usize> = section
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (n.id.as_str(), i))
-        .collect();
+    let (_, edge_pairs) = resolve_edge_pairs(section);
 
     let mut out_adj: Vec<Vec<usize>> = vec![Vec::new(); cards.len()];
     let mut undir_adj: Vec<Vec<usize>> = vec![Vec::new(); cards.len()];
     let mut in_deg = vec![0usize; cards.len()];
     let mut out_deg = vec![0usize; cards.len()];
 
-    for e in &section.edges {
-        let (Some(&u), Some(&v)) = (id_to_idx.get(e.from.as_str()), id_to_idx.get(e.to.as_str())) else {
-            continue;
-        };
+    for &(u, v) in edge_pairs.iter().flatten() {
         if u == v {
             continue;
         }
@@ -1465,7 +1678,6 @@ fn build_organic_semi_lattice_scene(
         }
     }
 
-    // Roots: directed in-degree 0 among connected nodes, or fallback to highest degree
     let mut roots: Vec<usize> = connected_idx
         .iter()
         .copied()
@@ -1477,7 +1689,6 @@ fn build_organic_semi_lattice_scene(
         }
     }
 
-    // Shallow BFS depth along directed + undirected expansion so cyclic webs stay compact (0..4)
     let mut depth = vec![usize::MAX; cards.len()];
     let mut q = VecDeque::new();
     for &r in &roots {
@@ -1494,7 +1705,6 @@ fn build_organic_semi_lattice_scene(
             }
         }
     }
-    // Also attach any remaining cyclic components via undirected BFS
     for &i in &connected_idx {
         if depth[i] == usize::MAX {
             depth[i] = 1;
@@ -1522,9 +1732,7 @@ fn build_organic_semi_lattice_scene(
         cards[i].rank = cards[i].depth;
     }
 
-    // Domain cluster assignment: seed from primary hubs/neighbors for coherent pastel grouping
     if section.nodes.iter().all(|n| n.phase_color.is_none()) {
-        // Assign hub-based clusters deterministically by degree & depth
         let mut hubs: Vec<usize> = connected_idx.clone();
         hubs.sort_by(|&a, &b| {
             undir_adj[b]
@@ -1536,9 +1744,10 @@ fn build_organic_semi_lattice_scene(
         let num_seeds = (connected_idx.len() / 4).clamp(2, 5).min(hubs.len());
         let seeds: Vec<usize> = hubs.into_iter().take(num_seeds).collect();
         let mut best_dist = vec![usize::MAX; cards.len()];
+        let mut dist = vec![usize::MAX; cards.len()];
         for (ci, &s) in seeds.iter().enumerate() {
+            dist.fill(usize::MAX);
             let mut bfs = VecDeque::new();
-            let mut dist = vec![usize::MAX; cards.len()];
             dist[s] = 0;
             bfs.push_back(s);
             while let Some(u) = bfs.pop_front() {
@@ -1554,25 +1763,29 @@ fn build_organic_semi_lattice_scene(
                 }
             }
         }
-        // Keep true roots distinct in Slate-Teal (0)
         for &r in &roots {
             cards[r].cluster = 0;
         }
     }
 
-    // Size canvas cleanly for connected graph + optional isolated box
     let n_conn = connected_idx.len();
     let reserve_right_box = style == AtlasStyle::Atlas && !isolated_idx.is_empty();
     let reserve_left_margin = style == AtlasStyle::OrganicInk && !isolated_idx.is_empty();
 
-    let base_w = if n_conn > 22 { 1260.0 } else { 1120.0 };
+    let base_w = if n_conn > 40 {
+        1560.0
+    } else if n_conn > 22 {
+        1300.0
+    } else {
+        1120.0
+    };
     let iso_col_w = if isolated_idx.is_empty() {
         0.0
     } else {
         isolated_idx
             .iter()
             .map(|&i| cards[i].w)
-            .fold(140.0_f64, f64::max)
+            .fold(146.0_f64, f64::max)
             + 44.0
     };
     let total_w = ceil4(
@@ -1584,7 +1797,8 @@ fn build_organic_semi_lattice_scene(
             },
     );
     let tier_h = if style == AtlasStyle::Atlas { 108.0 } else { 94.0 };
-    let total_h = ceil4(((max_d + 1) as f64 * tier_h + 76.0).max(560.0));
+    let extra_h = if n_conn > 40 { 160.0 } else { 76.0 };
+    let total_h = ceil4(((max_d + 1) as f64 * tier_h + extra_h).max(560.0));
 
     let work_x0 = if reserve_left_margin {
         36.0 + iso_col_w + 20.0
@@ -1598,7 +1812,6 @@ fn build_organic_semi_lattice_scene(
     };
     let work_w = (work_x1 - work_x0).max(600.0);
 
-    // Group connected nodes into depth rows and run barycenter X initialization
     let mut tier_rows: Vec<Vec<usize>> = (0..=max_d)
         .map(|d| {
             connected_idx
@@ -1627,6 +1840,7 @@ fn build_organic_semi_lattice_scene(
         }
     }
 
+    let mut bary_cache = vec![0.0_f64; cards.len()];
     for sweep in 0..6 {
         let seq: Vec<usize> = if sweep % 2 == 0 {
             (0..tier_rows.len()).collect()
@@ -1634,26 +1848,22 @@ fn build_organic_semi_lattice_scene(
             (0..tier_rows.len()).rev().collect()
         };
         for d in seq {
-            tier_rows[d].sort_by(|&a, &b| {
-                let bary = |id: usize| -> f64 {
-                    if undir_adj[id].is_empty() {
-                        cards[id].cx
-                    } else {
-                        undir_adj[id].iter().map(|&nb| cards[nb].cx).sum::<f64>()
-                            / undir_adj[id].len() as f64
-                    }
-                };
-                bary(a).total_cmp(&bary(b)).then(a.cmp(&b))
-            });
             let row_len = tier_rows[d].len();
             if row_len == 0 {
                 continue;
             }
             for &ni in &tier_rows[d] {
+                bary_cache[ni] = if undir_adj[ni].is_empty() {
+                    cards[ni].cx
+                } else {
+                    undir_adj[ni].iter().map(|&nb| cards[nb].cx).sum::<f64>()
+                        / undir_adj[ni].len() as f64
+                };
+            }
+            tier_rows[d].sort_by(|&a, &b| bary_cache[a].total_cmp(&bary_cache[b]).then(a.cmp(&b)));
+            for &ni in &tier_rows[d] {
                 if !undir_adj[ni].is_empty() {
-                    let avg = undir_adj[ni].iter().map(|&nb| cards[nb].cx).sum::<f64>()
-                        / undir_adj[ni].len() as f64;
-                    cards[ni].cx = cards[ni].cx * 0.4 + avg * 0.6;
+                    cards[ni].cx = cards[ni].cx * 0.4 + bary_cache[ni] * 0.6;
                 }
             }
             tier_rows[d].sort_by(|&a, &b| cards[a].cx.total_cmp(&cards[b].cx));
@@ -1685,16 +1895,18 @@ fn build_organic_semi_lattice_scene(
         }
     }
 
-    // 150 deterministic iterations of constrained 2D spring relaxation around depth targets
+    // Hoisted force-relaxation buffers with squared-distance pruning and early convergence exit
     let target_y: Vec<f64> = cards.iter().map(|c| c.cy).collect();
-    for _ in 0..150 {
-        let mut fx = vec![0.0_f64; cards.len()];
-        let mut fy = vec![0.0_f64; cards.len()];
+    let mut fx = vec![0.0_f64; cards.len()];
+    let mut fy = vec![0.0_f64; cards.len()];
+    let max_spring_iters = if n_conn > 30 { 65 } else { 110 };
+    let repulse_r_sq = 190.0 * 190.0;
 
-        for e in &section.edges {
-            let (Some(&u), Some(&v)) = (id_to_idx.get(e.from.as_str()), id_to_idx.get(e.to.as_str())) else {
-                continue;
-            };
+    for _ in 0..max_spring_iters {
+        fx.fill(0.0);
+        fy.fill(0.0);
+
+        for &(u, v) in edge_pairs.iter().flatten() {
             if u == v || cards[u].isolated || cards[v].isolated {
                 continue;
             }
@@ -1702,11 +1914,13 @@ fn build_organic_semi_lattice_scene(
             let dy = cards[v].cy - cards[u].cy;
             let dist = dx.hypot(dy).max(1.0);
             let ideal = 178.0;
-            let f = (dist - ideal) * 0.042;
-            fx[u] += (dx / dist) * f;
-            fy[u] += (dy / dist) * f * 0.35;
-            fx[v] -= (dx / dist) * f;
-            fy[v] -= (dy / dist) * f * 0.35;
+            let f = (dist - ideal) * 0.045;
+            let sx = (dx / dist) * f;
+            let sy = (dy / dist) * f * 0.35;
+            fx[u] += sx;
+            fy[u] += sy;
+            fx[v] -= sx;
+            fy[v] -= sy;
         }
 
         for ii in 0..connected_idx.len() {
@@ -1716,24 +1930,34 @@ fn build_organic_semi_lattice_scene(
                 let b = connected_idx[jj];
                 let dx = cards[b].cx - cards[a].cx;
                 let dy = cards[b].cy - cards[a].cy;
-                let dist = dx.hypot(dy).max(1.0);
-                if dist < 190.0 {
+                let d_sq = dx * dx + dy * dy;
+                if d_sq > 1e-6 && d_sq < repulse_r_sq {
+                    let dist = d_sq.sqrt();
                     let push = ((190.0 - dist) / dist) * 0.44;
-                    fx[a] -= dx * push;
-                    fy[a] -= dy * push * 0.35;
-                    fx[b] += dx * push;
-                    fy[b] += dy * push * 0.35;
+                    let px = dx * push;
+                    let py = dy * push * 0.35;
+                    fx[a] -= px;
+                    fy[a] -= py;
+                    fx[b] += px;
+                    fy[b] += py;
                 }
             }
         }
 
+        let mut max_step = 0.0_f64;
         for &i in &connected_idx {
-            cards[i].cx += fx[i].clamp(-5.5, 5.5);
-            cards[i].cy += fy[i].clamp(-4.0, 4.0);
+            let step_x = fx[i].clamp(-5.5, 5.5);
+            let step_y = fy[i].clamp(-4.0, 4.0);
+            max_step = max_step.max(step_x.abs()).max(step_y.abs());
+            cards[i].cx += step_x;
+            cards[i].cy += step_y;
             let hw = cards[i].w * 0.5;
             let hh = cards[i].h * 0.5;
             cards[i].cx = cards[i].cx.clamp(work_x0 + hw, work_x1 - hw);
             cards[i].cy = cards[i].cy.clamp(28.0 + hh, total_h - 28.0 - hh);
+        }
+        if max_step < 0.15 {
+            break;
         }
     }
 
@@ -1746,14 +1970,19 @@ fn build_organic_semi_lattice_scene(
         total_h - 24.0,
         32.0,
         26.0,
-        180,
+        140,
     );
 
     // Place isolated nodes cleanly
     let mut boundary_frame = None;
     if !isolated_idx.is_empty() {
         if style == AtlasStyle::Atlas {
-            let box_x = total_w - 28.0 - iso_col_w;
+            // Place inset box neatly right of connected graph bounding box
+            let conn_max_x = connected_idx
+                .iter()
+                .map(|&i| cards[i].cx + cards[i].w * 0.5)
+                .fold(work_x0, f64::max);
+            let box_x = (conn_max_x + 40.0).min(total_w - 28.0 - iso_col_w);
             let box_y = 32.0;
             let mut cur_y = box_y + 38.0;
             for &idx in &isolated_idx {
@@ -1772,59 +2001,118 @@ fn build_organic_semi_lattice_scene(
                 },
             ));
         } else {
-            let start_y = total_h * 0.42;
-            let mut cur_y = start_y;
+            let conn_min_x = connected_idx
+                .iter()
+                .map(|&i| cards[i].cx - cards[i].w * 0.5)
+                .fold(work_x1, f64::min);
+            let iso_cx = (conn_min_x - 42.0 - iso_col_w * 0.5).max(36.0 + iso_col_w * 0.5);
+            let mut cur_y = total_h * 0.42;
             for &idx in &isolated_idx {
-                cards[idx].cx = 36.0 + iso_col_w * 0.5;
+                cards[idx].cx = iso_cx;
                 cards[idx].cy = cur_y;
                 cur_y += cards[idx].h + 28.0;
             }
         }
     }
 
-    // Route edges with perimeter anchoring and anti-piercing bow search
-    let mut edges_draw = Vec::with_capacity(section.edges.len());
-    for (ei, e) in section.edges.iter().enumerate() {
-        let (Some(&u), Some(&v)) = (id_to_idx.get(e.from.as_str()), id_to_idx.get(e.to.as_str())) else {
-            continue;
+    // Spread anchor ports cleanly when multiple edges enter/exit the same card face
+    let pad = if style == AtlasStyle::Atlas { 2.0 } else { 5.0 };
+    let mut face_ports: BTreeMap<(usize, Side), Vec<(usize, bool, f64)>> = BTreeMap::new();
+    for (ei, pair) in edge_pairs.iter().enumerate() {
+        let Some((u, v)) = *pair else { continue };
+        let (_, side_u) = anchor_on_rect_with_offset(&cards[u], cards[v].cx, cards[v].cy, pad, 0.0);
+        let sort_u = match side_u {
+            Side::Top | Side::Bottom => cards[v].cx,
+            Side::Left | Side::Right => cards[v].cy,
         };
-        let pad = if style == AtlasStyle::Atlas { 2.0 } else { 5.0 };
-        let a = anchor_on_rect(&cards[u], cards[v].cx, cards[v].cy, pad);
-        let b = anchor_on_rect(&cards[v], cards[u].cx, cards[u].cy, pad);
-        let bow = if ei % 2 == 0 { 14.0 } else { -14.0 };
-        let (path_d, mid, pts) = curve_path_avoiding_nodes(
+        face_ports.entry((u, side_u)).or_default().push((ei, true, sort_u));
+
+        let (_, side_v) = anchor_on_rect_with_offset(&cards[v], cards[u].cx, cards[u].cy, pad, 0.0);
+        let sort_v = match side_v {
+            Side::Top | Side::Bottom => cards[u].cx,
+            Side::Left | Side::Right => cards[u].cy,
+        };
+        face_ports.entry((v, side_v)).or_default().push((ei, false, sort_v));
+    }
+
+    let mut out_off = vec![0.0_f64; section.edges.len()];
+    let mut in_off = vec![0.0_f64; section.edges.len()];
+    for ((ci, side), mut list) in face_ports {
+        if list.len() <= 1 {
+            continue;
+        }
+        list.sort_by(|a, b| a.2.total_cmp(&b.2).then(a.0.cmp(&b.0)));
+        let face_len = match side {
+            Side::Top | Side::Bottom => cards[ci].w,
+            Side::Left | Side::Right => cards[ci].h,
+        };
+        let span = (face_len - 20.0).clamp(0.0, 26.0);
+        let denom = (list.len() - 1) as f64;
+        for (k, &(ei, is_out, _)) in list.iter().enumerate() {
+            let off = -span * 0.5 + span * k as f64 / denom;
+            if is_out {
+                out_off[ei] = off;
+            } else {
+                in_off[ei] = off;
+            }
+        }
+    }
+
+    let dense = section.edges.len() >= 18;
+    let mut nearby_buf = Vec::with_capacity(24);
+    let mut edges_draw = Vec::with_capacity(section.edges.len());
+
+    for (ei, e) in section.edges.iter().enumerate() {
+        let Some((u, v)) = edge_pairs[ei] else { continue };
+        let (a, _) = anchor_on_rect_with_offset(&cards[u], cards[v].cx, cards[v].cy, pad, out_off[ei]);
+        let (b, _) = anchor_on_rect_with_offset(&cards[v], cards[u].cx, cards[u].cy, pad, in_off[ei]);
+        let diag = (b.x - a.x).abs() > 24.0 && (b.y - a.y).abs() > 24.0;
+        let bow = if ei % 2 == 0 { 12.0 } else { -12.0 };
+        let (geom, mid) = curve_path_avoiding_nodes(
             a,
             b,
             &cards,
             u,
             v,
             bow,
+            diag,
             pad + 4.0,
             work_x1 + 12.0,
             total_h,
+            &mut nearby_buf,
         );
+        let dist = (cards[v].cx - cards[u].cx).hypot(cards[v].cy - cards[u].cy);
+        let rank_span = cards[u].rank.abs_diff(cards[v].rank);
+        let de_emphasized = dense && (rank_span >= 2 || dist > 320.0);
+        let lbl = e.label.clone().filter(|s| !s.trim().is_empty());
+
         edges_draw.push(AtlasEdgeDraw {
             edge_idx: ei,
             from_id: e.from.clone(),
             to_id: e.to.clone(),
-            label: e.label.clone().filter(|s| !s.trim().is_empty()),
+            label_pos: lbl.as_ref().map(|_| mid),
+            label: lbl,
             bidirectional: e.bidirectional == Some(true),
             dashed: e.dashed == Some(true) || e.dotted == Some(true),
             thick: e.thick == Some(true),
             cross_link: false,
             tree_root_stem: false,
+            de_emphasized,
             stroke_color: tc.edge.to_string(),
-            path_d,
-            pts,
-            label_pos: e.label.as_ref().filter(|s| !s.trim().is_empty()).map(|_| mid),
+            path_d: geom.to_svg_path(),
+            pts: geom.sample_pts(),
+            geom,
             rank_from: cards[u].rank,
             rank_to: cards[v].rank,
         });
     }
 
+    let (final_w, final_h) =
+        finalize_edges_and_tighten_bounds(&mut cards, &mut boundary_frame, &mut edges_draw, false);
+
     AtlasScene {
-        width: total_w,
-        height: total_h,
+        width: final_w,
+        height: final_h,
         cards,
         bands: Vec::new(),
         boundary_frame,
@@ -1850,7 +2138,7 @@ fn build_scene(
 }
 
 // ===========================================================================
-// SVG + Excalidraw Emitters
+// Single-Buffer Streaming SVG Emitter + Excalidraw Adapter
 // ===========================================================================
 
 fn tapered_stem_path(p0: Point, p1: Point, p2: Point, p3: Point, r_start: f64, r_end: f64) -> String {
@@ -1886,10 +2174,7 @@ fn tapered_stem_path(p0: Point, p1: Point, p2: Point, p3: Point, r_start: f64, r
 }
 
 fn sanitize_marker_suffix(color: &str) -> String {
-    color
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect()
+    color.chars().filter(|c| c.is_ascii_alphanumeric()).collect()
 }
 
 pub fn build_atlas_section_svg(
@@ -1904,27 +2189,31 @@ pub fn build_atlas_section_svg(
     let root_id = format!("{slug_prefix}-{section_index}-svg");
     let w_s = fmt_num(scene.width);
     let h_s = fmt_num(scene.height);
-
-    let mut out = Vec::<String>::new();
     let title_str = section.title.as_deref().unwrap_or("Diagram");
     let theme_attr = match options.theme {
         ThemeMode::Light => " data-theme=\"light\"",
         ThemeMode::Dark => " data-theme=\"dark\"",
         ThemeMode::Auto => "",
     };
-    out.push(format!(
+
+    let cap = section.nodes.len() * 480 + section.edges.len() * 360 + 2048;
+    let mut svg = String::with_capacity(cap);
+
+    let _ = writeln!(
+        svg,
         "<svg id=\"{}\"{theme_attr} viewBox=\"0 0 {w_s} {h_s}\" width=\"{w_s}\" height=\"{h_s}\" style=\"background:{};font-family:{FONT_SANS}\" xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" aria-labelledby=\"{root_id}-title\">",
         esc_xml(&root_id),
         tc.paper
-    ));
-    out.push(format!(
+    );
+    let _ = writeln!(
+        svg,
         "<title id=\"{root_id}-title\">{}</title>",
         esc_xml(title_str)
-    ));
+    );
 
-    // CSS for hover focus (html_shell + standalone CSS motion)
-    let mut css = format!(
-        "#{root_id} .node {{ cursor: pointer; transition: opacity 130ms ease; }}\n\
+    let _ = write!(
+        svg,
+        "<style>#{root_id} .node {{ cursor: pointer; transition: opacity 130ms ease; }}\n\
          #{root_id} .edge, #{root_id} .edge-label {{ transition: opacity 130ms ease; }}\n\
          #{root_id}.is-hovering .node.is-dim {{ opacity: 0.22; }}\n\
          #{root_id}.is-hovering .edge.is-dim {{ opacity: 0.1; }}\n\
@@ -1998,48 +2287,56 @@ pub fn build_atlas_section_svg(
             .collect();
         let motion_css = svg_motion_css(&root_id, options.motion, &layout_nodes, &dummy_routes);
         if !motion_css.is_empty() {
-            css.push('\n');
-            css.push_str(&motion_css);
+            svg.push('\n');
+            svg.push_str(&motion_css);
         }
     }
-    out.push(format!("<style>{css}</style>"));
+    svg.push_str("</style>\n<defs>\n");
 
-    // Markers + card clipPaths
-    let mut marker_colors: BTreeSet<String> = BTreeSet::new();
+    let mut marker_colors: BTreeSet<&str> = BTreeSet::new();
     for ed in &scene.edges {
-        marker_colors.insert(ed.stroke_color.clone());
+        marker_colors.insert(ed.stroke_color.as_str());
     }
     if marker_colors.is_empty() {
-        marker_colors.insert(tc.edge.to_string());
+        marker_colors.insert(tc.edge);
     }
-    out.push("<defs>".to_string());
     for col in &marker_colors {
         let suf = sanitize_marker_suffix(col);
-        out.push(format!(
-            "<marker id=\"{root_id}-arr-end-{suf}\" viewBox=\"0 0 7 7\" refX=\"6\" refY=\"3.5\" markerWidth=\"6.5\" markerHeight=\"6.5\" orient=\"auto\">\
-             <path d=\"M 0 1 L 6.2 3.5 L 0 6 L 1.6 3.5 Z\" fill=\"{col}\" /></marker>"
-        ));
-        out.push(format!(
-            "<marker id=\"{root_id}-arr-start-{suf}\" viewBox=\"0 0 7 7\" refX=\"1\" refY=\"3.5\" markerWidth=\"6.5\" markerHeight=\"6.5\" orient=\"auto\">\
-             <path d=\"M 7 1 L 0.8 3.5 L 7 6 L 5.4 3.5 Z\" fill=\"{col}\" /></marker>"
-        ));
+        let _ = writeln!(
+            svg,
+            "<marker id=\"{root_id}-arr-end-{suf}\" viewBox=\"0 0 7 7\" refX=\"5.8\" refY=\"3.5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto\">\
+             <path d=\"M 0.5 1.2 L 6.4 3.5 L 0.5 5.8 L 1.9 3.5 Z\" fill=\"{col}\" /></marker>"
+        );
+        let _ = writeln!(
+            svg,
+            "<marker id=\"{root_id}-arr-start-{suf}\" viewBox=\"0 0 7 7\" refX=\"1.2\" refY=\"3.5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto\">\
+             <path d=\"M 6.5 1.2 L 0.6 3.5 L 6.5 5.8 L 5.1 3.5 Z\" fill=\"{col}\" /></marker>"
+        );
     }
     if style == AtlasStyle::Atlas {
+        let shadow_opacity = if tc.dark { "0.28" } else { "0.06" };
+        let _ = writeln!(
+            svg,
+            "<filter id=\"{root_id}-card-shadow\" x=\"-6%\" y=\"-6%\" width=\"112%\" height=\"118%\">\
+             <feDropShadow dx=\"0\" dy=\"1.2\" stdDeviation=\"1.6\" flood-color=\"#1c1917\" flood-opacity=\"{shadow_opacity}\" /></filter>"
+        );
         for (ci, c) in scene.cards.iter().enumerate() {
             let x = c.cx - c.w * 0.5;
             let y = c.cy - c.h * 0.5;
-            out.push(format!(
-                "<clipPath id=\"{root_id}-clip-{ci}\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"6\" /></clipPath>",
+            let rx = if scene.is_mindmap && c.is_root { "9" } else { "7" };
+            let _ = writeln!(
+                svg,
+                "<clipPath id=\"{root_id}-clip-{ci}\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{rx}\" /></clipPath>",
                 fmt_num(x),
                 fmt_num(y),
                 fmt_num(c.w),
                 fmt_num(c.h)
-            ));
+            );
         }
     }
-    out.push("</defs>".to_string());
+    svg.push_str("</defs>\n");
 
-    // 1. Optional Horizontal Strata Bands & Left Rail Labels
+    // 1. Horizontal Strata Bands & Left Accent Stripe
     if scene.show_left_rail && !scene.bands.is_empty() {
         for b in &scene.bands {
             if style == AtlasStyle::Atlas {
@@ -2048,78 +2345,75 @@ pub fn build_atlas_section_svg(
                 } else {
                     tc.band_alt
                 };
-                out.push(format!(
-                    "<rect x=\"0\" y=\"{}\" width=\"{w_s}\" height=\"{}\" fill=\"{bg}\" />",
-                    fmt_num(b.top),
-                    fmt_num(b.bottom - b.top)
-                ));
-                if b.index > 0 {
-                    out.push(format!(
-                        "<line x1=\"16\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"1\" stroke-dasharray=\"4 4\" />",
-                        fmt_num(b.top),
-                        fmt_num(scene.width - 16.0),
-                        fmt_num(b.top),
-                        tc.rule
-                    ));
-                }
+                let bh = fmt_num(b.bottom - b.top);
+                let bt = fmt_num(b.top);
                 let cl = cluster_for(tc.dark, b.index);
+                let _ = writeln!(
+                    svg,
+                    "<rect x=\"0\" y=\"{bt}\" width=\"{w_s}\" height=\"{bh}\" fill=\"{bg}\" />"
+                );
+                let _ = writeln!(
+                    svg,
+                    "<rect x=\"0\" y=\"{bt}\" width=\"3.5\" height=\"{bh}\" fill=\"{}\" />",
+                    cl.bar
+                );
+                if b.index > 0 {
+                    let _ = writeln!(
+                        svg,
+                        "<line x1=\"16\" y1=\"{bt}\" x2=\"{}\" y2=\"{bt}\" stroke=\"{}\" stroke-width=\"1\" stroke-dasharray=\"4 4\" />",
+                        fmt_num(scene.width - 16.0),
+                        tc.rule
+                    );
+                }
                 let title_lines = wrap_text(&b.title, 14, 3);
                 let start_y = b.mid_y - (title_lines.len().saturating_sub(1) as f64) * 8.0 + 7.0;
-                out.push(format!(
+                let _ = writeln!(
+                    svg,
                     "<text x=\"20\" y=\"{}\" font-size=\"9.5\" font-weight=\"700\" letter-spacing=\"0.08em\" font-family=\"{FONT_MONO}\" fill=\"{}\">LEVEL {:02}</text>",
                     fmt_num(start_y - 16.0),
                     cl.bar,
                     b.index + 1
-                ));
-                let tspans: String = title_lines
-                    .iter()
-                    .enumerate()
-                    .map(|(i, l)| {
-                        format!(
-                            "<tspan x=\"20\" y=\"{}\">{}</tspan>",
-                            fmt_num(start_y + i as f64 * 16.0),
-                            esc_xml(l)
-                        )
-                    })
-                    .collect();
-                out.push(format!(
-                    "<text font-size=\"12.5\" font-weight=\"700\" fill=\"{}\">{tspans}</text>",
-                    tc.ink
-                ));
+                );
+                let _ = write!(svg, "<text font-size=\"12.5\" font-weight=\"700\" fill=\"{}\">", tc.ink);
+                for (i, l) in title_lines.iter().enumerate() {
+                    let _ = write!(
+                        svg,
+                        "<tspan x=\"20\" y=\"{}\">{}</tspan>",
+                        fmt_num(start_y + i as f64 * 16.0),
+                        esc_xml(l)
+                    );
+                }
+                svg.push_str("</text>\n");
             } else {
                 if b.index > 0 {
-                    out.push(format!(
-                        "<line x1=\"16\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"1\" stroke-dasharray=\"4 4\" />",
-                        fmt_num(b.top),
+                    let bt = fmt_num(b.top);
+                    let _ = writeln!(
+                        svg,
+                        "<line x1=\"16\" y1=\"{bt}\" x2=\"{}\" y2=\"{bt}\" stroke=\"{}\" stroke-width=\"1\" stroke-dasharray=\"4 4\" />",
                         fmt_num(scene.width - 16.0),
-                        fmt_num(b.top),
                         tc.rule
-                    ));
+                    );
                 }
                 let title_lines = wrap_text(&b.title, 14, 3);
                 let start_y = b.mid_y - (title_lines.len().saturating_sub(1) as f64) * 8.0 + 4.0;
-                let tspans: String = title_lines
-                    .iter()
-                    .enumerate()
-                    .map(|(i, l)| {
-                        format!(
-                            "<tspan x=\"20\" y=\"{}\">{}</tspan>",
-                            fmt_num(start_y + i as f64 * 16.0),
-                            esc_xml(l)
-                        )
-                    })
-                    .collect();
-                out.push(format!(
-                    "<text font-size=\"13\" font-weight=\"700\" fill=\"{}\">{tspans}</text>",
-                    tc.ink
-                ));
+                let _ = write!(svg, "<text font-size=\"13\" font-weight=\"700\" fill=\"{}\">", tc.ink);
+                for (i, l) in title_lines.iter().enumerate() {
+                    let _ = write!(
+                        svg,
+                        "<tspan x=\"20\" y=\"{}\">{}</tspan>",
+                        fmt_num(start_y + i as f64 * 16.0),
+                        esc_xml(l)
+                    );
+                }
+                svg.push_str("</text>\n");
             }
         }
     }
 
-    // 2. Optional Boundary Peers Dashed Inset Box
+    // 2. Boundary Peers Dashed Inset Box
     if let Some((ref label, rect)) = scene.boundary_frame {
-        out.push(format!(
+        let _ = writeln!(
+            svg,
             "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"12\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.2\" stroke-dasharray=\"4 4\" />",
             fmt_num(rect.x),
             fmt_num(rect.y),
@@ -2127,41 +2421,27 @@ pub fn build_atlas_section_svg(
             fmt_num(rect.h),
             tc.boundary_box_fill,
             tc.boundary_box_stroke
-        ));
-        out.push(format!(
+        );
+        let _ = writeln!(
+            svg,
             "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"9.5\" font-weight=\"700\" letter-spacing=\"0.08em\" font-family=\"{FONT_MONO}\" fill=\"{}\">{}</text>",
             fmt_num(rect.x + rect.w * 0.5),
             fmt_num(rect.y + 20.0),
             tc.muted,
             esc_xml(label)
-        ));
+        );
     }
 
-    // 3. Edges (calm direct curves with crossing paper halo)
+    // 3. Edges
     for ed in &scene.edges {
         let suf = sanitize_marker_suffix(&ed.stroke_color);
         let needs_arrow = !scene.is_mindmap || ed.cross_link;
-        let m_end = if needs_arrow {
-            format!(" marker-end=\"url(#{root_id}-arr-end-{suf})\"")
-        } else {
-            String::new()
-        };
-        let m_start = if needs_arrow && ed.bidirectional {
-            format!(" marker-start=\"url(#{root_id}-arr-start-{suf})\"")
-        } else {
-            String::new()
-        };
-        let dash = if ed.dashed {
-            " stroke-dasharray=\"4 3.5\""
-        } else {
-            ""
-        };
-
-        out.push(format!(
+        let _ = writeln!(
+            svg,
             "<g class=\"edge\" data-from=\"{}\" data-to=\"{}\">",
             esc_xml(&ed.from_id),
             esc_xml(&ed.to_id)
-        ));
+        );
         if ed.tree_root_stem && ed.pts.len() >= 2 {
             let p0 = ed.pts[0];
             let p3 = *ed.pts.last().unwrap();
@@ -2180,62 +2460,79 @@ pub fn build_atlas_section_svg(
                 4.4,
                 1.4,
             );
-            out.push(format!(
+            let _ = writeln!(
+                svg,
                 "<path class=\"edge-stroke\" d=\"{stem_d}\" fill=\"{}\" />",
                 ed.stroke_color
-            ));
+            );
         } else {
             let stroke_w = if ed.thick {
                 "2.2"
             } else if scene.is_mindmap && !ed.cross_link {
                 "1.85"
+            } else if ed.de_emphasized {
+                "1.15"
             } else if style == AtlasStyle::OrganicInk {
                 "1.35"
             } else {
-                "1.25"
+                "1.3"
             };
-            let opacity = if scene.show_left_rail && style == AtlasStyle::Atlas {
+            let opacity = if ed.de_emphasized {
+                "0.55"
+            } else if scene.show_left_rail && style == AtlasStyle::Atlas {
                 "0.86"
             } else {
-                "1"
+                "0.9"
             };
-            out.push(format!(
+            let _ = writeln!(
+                svg,
                 "<path d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"4\" stroke-linecap=\"round\" opacity=\"0.88\" />",
                 ed.path_d, tc.paper
-            ));
-            out.push(format!(
-                "<path class=\"edge-stroke\" d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{stroke_w}\" stroke-linecap=\"round\"{dash} opacity=\"{opacity}\"{m_end}{m_start} />",
+            );
+            let _ = write!(
+                svg,
+                "<path class=\"edge-stroke\" d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{stroke_w}\" stroke-linecap=\"round\"",
                 ed.path_d, ed.stroke_color
-            ));
+            );
+            if ed.dashed {
+                svg.push_str(" stroke-dasharray=\"4 3.5\"");
+            }
+            let _ = write!(svg, " opacity=\"{opacity}\"");
+            if needs_arrow {
+                let _ = write!(svg, " marker-end=\"url(#{root_id}-arr-end-{suf})\"");
+                if ed.bidirectional {
+                    let _ = write!(svg, " marker-start=\"url(#{root_id}-arr-start-{suf})\"");
+                }
+            }
+            svg.push_str(" />\n");
         }
-        out.push("</g>".to_string());
+        svg.push_str("</g>\n");
+    }
 
+    // 3b. Edge labels rendered above all edge paths
+    for ed in &scene.edges {
         if let (Some(lbl), Some(lp)) = (ed.label.as_deref(), ed.label_pos) {
             let pw = ceil4(text_width(lbl, 10.5, false, 0.0) + 18.0).max(46.0);
             let ph = 20.0;
-            let px = lp.x - pw * 0.5;
-            let py = lp.y - ph * 0.5;
-            out.push(format!(
-                "<g class=\"edge-label\" data-from=\"{}\" data-to=\"{}\">",
+            let _ = writeln!(
+                svg,
+                "<g class=\"edge-label\" data-from=\"{}\" data-to=\"{}\">\n\
+                 <rect class=\"pill-bg\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"10\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.5\" />\n\
+                 <text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"500\" fill=\"{}\">{}</text>\n\
+                 </g>",
                 esc_xml(&ed.from_id),
-                esc_xml(&ed.to_id)
-            ));
-            out.push(format!(
-                "<rect class=\"pill-bg\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"10\" fill=\"{}\" />",
-                fmt_num(px),
-                fmt_num(py),
+                esc_xml(&ed.to_id),
+                fmt_num(lp.x - pw * 0.5),
+                fmt_num(lp.y - ph * 0.5),
                 fmt_num(pw),
                 fmt_num(ph),
-                tc.pill_bg
-            ));
-            out.push(format!(
-                "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"500\" fill=\"{}\">{}</text>",
+                tc.pill_bg,
+                tc.paper,
                 fmt_num(lp.x),
                 fmt_num(lp.y + 3.5),
                 tc.pill_text,
                 esc_xml(lbl)
-            ));
-            out.push("</g>".to_string());
+            );
         }
     }
 
@@ -2243,168 +2540,174 @@ pub fn build_atlas_section_svg(
     for (ci, c) in scene.cards.iter().enumerate() {
         let x = c.cx - c.w * 0.5;
         let y = c.cy - c.h * 0.5;
-        out.push(format!(
-            "<g class=\"node\" data-id=\"{}\">",
-            esc_xml(&c.id)
-        ));
+        let _ = writeln!(svg, "<g class=\"node\" data-id=\"{}\">", esc_xml(&c.id));
 
         if style == AtlasStyle::Atlas {
+            let is_atlas_root = scene.is_mindmap && c.is_root;
             let cl = if c.isolated {
                 if tc.dark {
                     DARK_BOUNDARY
                 } else {
                     LIGHT_BOUNDARY
                 }
+            } else if is_atlas_root {
+                if tc.dark {
+                    DARK_MINDMAP_ROOT
+                } else {
+                    LIGHT_MINDMAP_ROOT
+                }
             } else {
                 cluster_for(tc.dark, c.cluster)
             };
+            let rx = if is_atlas_root { "9" } else { "7" };
             let dash = if c.isolated {
                 " stroke-dasharray=\"4 3\""
             } else {
                 ""
             };
-            out.push(format!(
-                "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"6\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.15\"{dash} />",
+            let shadow = if c.isolated {
+                String::new()
+            } else {
+                format!(" filter=\"url(#{root_id}-card-shadow)\"")
+            };
+            let _ = writeln!(
+                svg,
+                "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{rx}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.15\"{dash}{shadow} />",
                 fmt_num(x),
                 fmt_num(y),
                 fmt_num(c.w),
                 fmt_num(c.h),
                 cl.fill,
                 cl.stroke
-            ));
-            out.push(format!(
+            );
+            let _ = writeln!(
+                svg,
                 "<g clip-path=\"url(#{root_id}-clip-{ci})\"><rect x=\"{}\" y=\"{}\" width=\"4.5\" height=\"{}\" fill=\"{}\" /></g>",
                 fmt_num(x),
                 fmt_num(y),
                 fmt_num(c.h),
                 cl.bar
-            ));
+            );
 
-            let tx = x + 14.0;
+            let tx = x + 15.0;
+            let font_sz = if is_atlas_root { "13" } else { "12" };
+            let font_wt = if is_atlas_root { "700" } else { "600" };
             let content_h = c.title_lines.len() as f64 * 15.0
                 + if c.subtitle.is_some() { 15.0 } else { 0.0 };
             let first_y = c.cy - content_h * 0.5 + 11.5;
-            let tspans: String = c
-                .title_lines
-                .iter()
-                .enumerate()
-                .map(|(i, l)| {
-                    format!(
-                        "<tspan x=\"{}\" y=\"{}\">{}</tspan>",
-                        fmt_num(tx),
-                        fmt_num(first_y + i as f64 * 15.0),
-                        esc_xml(l)
-                    )
-                })
-                .collect();
-            out.push(format!(
-                "<text font-size=\"12\" font-weight=\"600\" fill=\"{}\">{tspans}</text>",
+            let _ = write!(
+                svg,
+                "<text font-size=\"{font_sz}\" font-weight=\"{font_wt}\" fill=\"{}\">",
                 cl.ink
-            ));
+            );
+            for (i, l) in c.title_lines.iter().enumerate() {
+                let _ = write!(
+                    svg,
+                    "<tspan x=\"{}\" y=\"{}\">{}</tspan>",
+                    fmt_num(tx),
+                    fmt_num(first_y + i as f64 * 15.0),
+                    esc_xml(l)
+                );
+            }
+            svg.push_str("</text>\n");
             if let Some(ref sub) = c.subtitle {
                 let sy = first_y + c.title_lines.len() as f64 * 15.0 + 1.0;
-                out.push(format!(
+                let _ = writeln!(
+                    svg,
                     "<text x=\"{}\" y=\"{}\" font-size=\"10.5\" font-weight=\"400\" fill=\"{}\">{}</text>",
                     fmt_num(tx),
                     fmt_num(sy),
                     cl.sub,
                     esc_xml(sub)
-                ));
+                );
             }
         } else if scene.is_mindmap {
             if c.is_root {
-                out.push(format!(
-                    "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"20\" fill=\"{}\" />",
+                let _ = writeln!(
+                    svg,
+                    "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"20\" fill=\"{}\" />\n\
+                     <text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" fill=\"{}\">{}</text>",
                     fmt_num(x),
                     fmt_num(y),
                     fmt_num(c.w),
                     fmt_num(c.h),
-                    tc.root_pill_fill
-                ));
-                out.push(format!(
-                    "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" fill=\"{}\">{}</text>",
+                    tc.root_pill_fill,
                     fmt_num(c.cx),
                     fmt_num(c.cy + 4.5),
                     tc.root_pill_text,
                     esc_xml(&c.title_lines.join(" "))
-                ));
+                );
             } else {
                 let is_branch = c.depth == 1;
-                let line_y = c.cy + 10.0;
-                out.push(format!(
-                    "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"24\" rx=\"3\" fill=\"{}\" fill-opacity=\"0.92\" />",
+                let line_y = fmt_num(c.cy + 10.0);
+                let _ = writeln!(
+                    svg,
+                    "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"24\" rx=\"3\" fill=\"{}\" fill-opacity=\"0.92\" />\n\
+                     <text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"{}\" font-weight=\"{}\" fill=\"{}\">{}</text>\n\
+                     <line x1=\"{}\" y1=\"{line_y}\" x2=\"{}\" y2=\"{line_y}\" stroke=\"{}\" stroke-width=\"{}\" stroke-linecap=\"round\" />",
                     fmt_num(x),
                     fmt_num(c.cy - 12.0),
                     fmt_num(c.w),
-                    tc.paper
-                ));
-                out.push(format!(
-                    "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"{}\" font-weight=\"{}\" fill=\"{}\">{}</text>",
+                    tc.paper,
                     fmt_num(c.cx),
                     fmt_num(c.cy + 4.0),
                     if is_branch { "12.5" } else { "11.5" },
                     if is_branch { "700" } else { "500" },
                     tc.ink,
-                    esc_xml(&c.title_lines.join(" "))
-                ));
-                out.push(format!(
-                    "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"{}\" stroke-linecap=\"round\" />",
+                    esc_xml(&c.title_lines.join(" ")),
                     fmt_num(x),
-                    fmt_num(line_y),
                     fmt_num(x + c.w),
-                    fmt_num(line_y),
                     if is_branch { tc.ink } else { tc.rule },
                     if is_branch { "2" } else { "1.2" }
-                ));
+                );
             }
         } else {
-            // OrganicInk frameless typography
-            out.push(format!(
+            let _ = writeln!(
+                svg,
                 "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"4\" fill=\"{}\" fill-opacity=\"0.92\" />",
                 fmt_num(x),
                 fmt_num(y),
                 fmt_num(c.w),
                 fmt_num(c.h),
                 tc.paper
-            ));
+            );
             let content_h = c.title_lines.len() as f64 * 14.5
                 + if c.subtitle.is_some() { 13.0 } else { 0.0 };
             let first_y = c.cy - content_h * 0.5 + 11.0;
-            let tspans: String = c
-                .title_lines
-                .iter()
-                .enumerate()
-                .map(|(i, l)| {
-                    format!(
-                        "<tspan x=\"{}\" y=\"{}\">{}</tspan>",
-                        fmt_num(c.cx),
-                        fmt_num(first_y + i as f64 * 14.5),
-                        esc_xml(l)
-                    )
-                })
-                .collect();
-            out.push(format!(
-                "<text text-anchor=\"middle\" font-size=\"12\" font-weight=\"600\" fill=\"{}\">{tspans}</text>",
+            let _ = write!(
+                svg,
+                "<text text-anchor=\"middle\" font-size=\"12\" font-weight=\"600\" fill=\"{}\">",
                 tc.ink
-            ));
+            );
+            for (i, l) in c.title_lines.iter().enumerate() {
+                let _ = write!(
+                    svg,
+                    "<tspan x=\"{}\" y=\"{}\">{}</tspan>",
+                    fmt_num(c.cx),
+                    fmt_num(first_y + i as f64 * 14.5),
+                    esc_xml(l)
+                );
+            }
+            svg.push_str("</text>\n");
             if let Some(ref sub) = c.subtitle {
                 let sy = first_y + c.title_lines.len() as f64 * 14.5 + 1.0;
-                out.push(format!(
+                let _ = writeln!(
+                    svg,
                     "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"400\" fill=\"{}\">{}</text>",
                     fmt_num(c.cx),
                     fmt_num(sy),
                     tc.muted,
                     esc_xml(sub)
-                ));
+                );
             }
         }
 
-        out.push("</g>".to_string());
+        svg.push_str("</g>\n");
     }
 
-    out.push("</svg>".to_string());
+    svg.push_str("</svg>");
     BuiltSvg {
-        svg: out.join("\n"),
+        svg,
         width: scene.width,
         height: scene.height,
     }
@@ -2440,7 +2743,7 @@ pub fn layout_atlas_section<'a>(
                     2 => EditorialPhaseColor::Purple,
                     3 => EditorialPhaseColor::Yellow,
                     4 => EditorialPhaseColor::Teal,
-                    _ => EditorialPhaseColor::Blue,
+                    _ => EditorialPhaseColor::Pink,
                 });
             }
             let sub_lines = c

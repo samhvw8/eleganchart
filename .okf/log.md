@@ -1,6 +1,7 @@
 # Update Log
 
 ## 2026-12-12
+* 12:37 **Update**: Speed up atlas_layout 5x-34x via spatial AABB curve pre-filtering and single-buffer SVG emission, plus elevate Concept Atlas visuals and tight auto-crop
 * 10:20 **Update**: Implement Concept Atlas (default for pattern/mindmap) and Organic Ink (pattern-ink) Rust layout engine with parser apostrophe and default-layout fixes
 
 ## 2026-12-11
