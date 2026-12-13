@@ -1,28 +1,59 @@
 {
   "name": "eleganchart",
   "version": "0.1.0",
-  "private": true,
+  "private": false,
   "type": "module",
+  "license": "MIT",
   "description": "Rust & WebAssembly editorial SVG, HTML, Excalidraw, and formal verification diagram engine",
-  "bin": {
-    "eleganchart": "./bin/eleganchart"
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/samhvw8/eleganchart.git"
   },
-  "main": "./pkg/eleganchart_wasm.js",
-  "types": "./pkg/eleganchart_wasm.d.ts",
+  "homepage": "https://samhvw8.github.io/eleganchart/",
+  "bugs": {
+    "url": "https://github.com/samhvw8/eleganchart/issues"
+  },
+  "keywords": [
+    "diagram",
+    "mermaid",
+    "svg",
+    "html",
+    "wasm",
+    "excalidraw",
+    "flowchart",
+    "architecture",
+    "c4",
+    "statechart"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "eleganchart": "./js/cli.mjs"
+  },
+  "main": "./js/index.mjs",
+  "types": "./js/index.d.ts",
   "exports": {
     ".": {
+      "types": "./js/index.d.ts",
+      "import": "./js/index.mjs"
+    },
+    "./wasm": {
       "types": "./pkg/eleganchart_wasm.d.ts",
       "import": "./pkg/eleganchart_wasm.js"
     }
   },
   "files": [
+    "js/",
     "pkg/",
-    "bin/"
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
-    "test": "cargo test --workspace",
+    "test": "cargo test --workspace && node --test js/test.mjs",
+    "test:js": "node --test js/test.mjs",
     "build": "cargo build --release --workspace",
-    "build:wasm": "wasm-pack build crates/eleganchart-wasm --target web --out-dir ../../pkg --release",
-    "check": "cargo test --workspace && okf validate .okf --strict"
+    "build:wasm": "wasm-pack build crates/eleganchart-wasm --target web --out-dir ../../pkg --profile wasm-release && printf '!*.js\\n!*.d.ts\\n!*.wasm\\n.gitignore\\npackage.json\\n' > pkg/.npmignore",
+    "check": "cargo test --workspace && node --test js/test.mjs && okf validate .okf --strict"
   }
 }
