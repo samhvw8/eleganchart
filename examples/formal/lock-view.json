@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "title": "Distributed Fencing-Token Lease Lock",
+  "state": "owner:{owner} ep:{epoch}\nc1:{c1} · c2:{c2}",
+  "group": [
+    { "when": "owner == \"c1\"", "group": "C1 Holds Lease" },
+    { "when": "owner == \"c2\"", "group": "C2 Holds Lease" },
+    { "when": "any([c1, c2], \"waiting\")", "unless": "owner in [\"c1\", \"c2\"]", "group": "Contending" },
+    { "default": "Idle" }
+  ],
+  "colors": {
+    "Idle": "tan",
+    "Contending": "yellow",
+    "C1 Holds Lease": "blue",
+    "C2 Holds Lease": "teal"
+  }
+}

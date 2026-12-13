@@ -1,0 +1,27 @@
+%% title: Eleganchart v0.2.0 Release & Hotfix Flow
+%% subtitle: Multi-branch release train with WASM API, pipe-drain hotfix, revert, and cherry-pick
+gitGraph LR:
+  commit id: "init" tag: "v0.1.0"
+  branch develop order: 1
+  commit id: "prep-ir"
+  branch feat/rust-core order: 2
+  commit id: "ir-schema"
+  commit id: "bezier-rails" type: HIGHLIGHT
+  checkout develop
+  branch feat/wasm-api order: 3
+  commit id: "wasm-api"
+  checkout main
+  branch hotfix/pipe-drain order: 4
+  commit id: "fix-drain" type: HIGHLIGHT tag: "hotfix"
+  checkout main
+  merge hotfix/pipe-drain id: "rel-0.1.1" tag: "v0.1.1"
+  checkout develop
+  merge feat/rust-core id: "merge-core"
+  commit id: "revert-css" type: REVERSE
+  cherry-pick id: "fix-drain"
+  checkout feat/wasm-api
+  commit id: "wasm-clean"
+  checkout develop
+  merge feat/wasm-api id: "rc-freeze" tag: "v0.2.0-rc1" type: HIGHLIGHT
+  checkout main
+  merge develop id: "rel-0.2.0" tag: "v0.2.0" type: HIGHLIGHT

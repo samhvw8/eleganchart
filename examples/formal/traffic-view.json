@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "title": "Traffic Light Controller",
+  "state": "{light}",
+  "group": {
+    "by": "light in [\"Green\", \"Yellow\", \"Red\"] ? light : \"Red\"",
+    "map": {
+      "Green": "Proceed",
+      "Yellow": "Caution",
+      "Red": "Stop"
+    },
+    "default": "Stop"
+  },
+  "colors": {
+    "Stop": "pink",
+    "Proceed": "teal",
+    "Caution": "yellow"
+  }
+}

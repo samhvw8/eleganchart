@@ -4,10 +4,10 @@ use crate::editorial::types::{
     Direction, EditorialDiagramKind, EditorialEdge, EditorialNodeShape, EditorialSection,
     EditorialTone,
 };
+use crate::parse_util::{split_top_level_delims, strip_quotes, strip_ws_inline_comment};
 
 use super::mermaid::{
-    is_valid_id, parse_flow_node_token, slugify_id, strip_inline_comment, strip_quotes,
-    GraphBuilder, MermaidParseOptions,
+    is_valid_id, parse_flow_node_token, slugify_id, GraphBuilder, MermaidParseOptions,
 };
 
 #[derive(Clone)]
@@ -133,47 +133,6 @@ fn find_first_op(s: &str) -> Option<(usize, EdgeSpec, usize)> {
         i += 1;
     }
     None
-}
-
-fn split_top_level_delims(raw: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut start = 0usize;
-    let mut quote: Option<char> = None;
-    let mut depth = 0i32;
-    let mut prev_ch: Option<char> = None;
-    for (idx, ch) in raw.char_indices() {
-        if let Some(q) = quote {
-            if ch == q {
-                quote = None;
-            }
-            prev_ch = Some(ch);
-            continue;
-        }
-        match ch {
-            '"' => quote = Some(ch),
-            '\'' if idx == 0
-                || prev_ch.is_some_and(|p| p.is_whitespace() || p == ',' || p == ';') =>
-            {
-                quote = Some(ch);
-            }
-            '[' | '(' | '{' => depth += 1,
-            ']' | ')' | '}' => depth = (depth - 1).max(0),
-            ',' | ';' if depth == 0 => {
-                let part = raw[start..idx].trim();
-                if !part.is_empty() {
-                    out.push(part);
-                }
-                start = idx + 1;
-            }
-            _ => {}
-        }
-        prev_ch = Some(ch);
-    }
-    let tail = raw[start..].trim();
-    if !tail.is_empty() {
-        out.push(tail);
-    }
-    out
 }
 
 fn extract_trailing_pattern_num(s: &str) -> Option<(&str, &str)> {
@@ -352,7 +311,7 @@ pub(super) fn parse_patternmap(
             b.apply_directive(rest.trim(), line_no)?;
             continue;
         }
-        let clean = strip_inline_comment(trimmed);
+        let clean = strip_ws_inline_comment(trimmed);
         if clean.is_empty() {
             continue;
         }
@@ -409,7 +368,7 @@ pub(super) fn parse_patternmap(
                 }
             }
 
-            for seg in split_top_level_delims(rhs_raw) {
+            for seg in split_top_level_delims(rhs_raw, &[',', ';'], false, true) {
                 let tok = if let Some((new_spec, len)) = match_op_at(seg, 0) {
                     cur_spec = new_spec;
                     seg[len..].trim()

@@ -1,0 +1,11 @@
+[package]
+name = "eleganchart-formal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "TLA+ (everystate) and Lean 4 formal verification runners and report generators for eleganchart"
+
+[dependencies]
+eleganchart-core = { path = "../eleganchart-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

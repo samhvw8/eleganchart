@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "title": "Two-Phase Commit (2 Resource Managers)",
+  "state": "TM:{tmState}\nRM1:{rm1} · RM2:{rm2}",
+  "group": [
+    { "when": "all([rm1, rm2], \"committed\")", "group": "Committed" },
+    { "when": "tmState == \"aborted\" || any([rm1, rm2], \"aborted\")", "group": "Aborted" },
+    { "when": "tmState == \"committed\"", "group": "Commit Phase" },
+    { "when": "any([rm1, rm2], \"prepared\")", "group": "Prepared" },
+    { "default": "Working" }
+  ],
+  "colors": {
+    "Working": "tan",
+    "Prepared": "blue",
+    "Commit Phase": "purple",
+    "Committed": "teal",
+    "Aborted": "orange"
+  }
+}

@@ -1,10 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
 
 use crate::profiles::{EdgeStyle, LayoutDensity};
 
 use super::types::{
-    Direction, EditorialEdge, EditorialNode, EditorialNodeShape, EditorialSection, EditorialTone,
-    LayoutNode, Point, Rect, SectionTopology, Seg,
+    Direction, EditorialEdge, EditorialNode, EditorialNodeShape, EditorialPhaseColor,
+    EditorialSection, EditorialTone, LayoutNode, Point, Rect, SectionTopology, Seg,
 };
 
 pub const FONT_SANS: &str =
@@ -19,24 +20,52 @@ pub fn round4(n: f64) -> f64 {
     ((n / 4.0) + 0.5).floor() * 4.0
 }
 
-pub fn fmt_num(n: f64) -> String {
+pub fn push_num(out: &mut String, n: f64) {
     if n.abs() < 1e-9 {
-        return "0".to_string();
+        out.push('0');
+        return;
     }
-    if (n - n.round()).abs() < 1e-9 {
-        return format!("{}", n.round() as i64);
+    let r = n.round();
+    if (n - r).abs() < 1e-9 {
+        let _ = write!(out, "{}", r as i64);
+        return;
     }
     let rounded = (n * 10000.0).round() / 10000.0;
-    let s = format!("{rounded:.4}");
-    s.trim_end_matches('0').trim_end_matches('.').to_string()
+    let start = out.len();
+    let _ = write!(out, "{rounded:.4}");
+    let trimmed_len = out[start..]
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .len();
+    out.truncate(start + trimmed_len);
+}
+
+pub fn fmt_num(n: f64) -> String {
+    let mut s = String::with_capacity(12);
+    push_num(&mut s, n);
+    s
 }
 
 pub fn esc_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
+    if !s
+        .as_bytes()
+        .iter()
+        .any(|&b| matches!(b, b'&' | b'<' | b'>' | b'"' | b'\''))
+    {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len() + 8);
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn char_advance(ch: char, mono: bool) -> f64 {
@@ -72,7 +101,7 @@ pub fn text_width(text: &str, font_size: f64, mono: bool, letter_spacing_em: f64
     em * font_size + (chars.saturating_sub(1) as f64) * letter_spacing_em * font_size
 }
 
-fn collapse_ws(text: &str) -> String {
+pub(crate) fn collapse_ws(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut in_ws = false;
     for ch in text.trim().chars() {
@@ -320,16 +349,18 @@ pub fn ortho_path(points: &[Point], radius: f64) -> String {
     if pts.len() < 2 {
         return String::new();
     }
+    let mut out = String::with_capacity(pts.len() * 24);
+    out.push_str("M ");
+    push_num(&mut out, pts[0].x);
+    out.push(' ');
+    push_num(&mut out, pts[0].y);
     if pts.len() == 2 {
-        return format!(
-            "M {} {} L {} {}",
-            fmt_num(pts[0].x),
-            fmt_num(pts[0].y),
-            fmt_num(pts[1].x),
-            fmt_num(pts[1].y)
-        );
+        out.push_str(" L ");
+        push_num(&mut out, pts[1].x);
+        out.push(' ');
+        push_num(&mut out, pts[1].y);
+        return out;
     }
-    let mut d = vec![format!("M {} {}", fmt_num(pts[0].x), fmt_num(pts[0].y))];
     for i in 1..(pts.len() - 1) {
         let prev = pts[i - 1];
         let cur = pts[i];
@@ -342,7 +373,10 @@ pub fn ortho_path(points: &[Point], radius: f64) -> String {
         let len2 = dx2.hypot(dy2);
         let r = radius.min((len1 / 2.0).floor()).min((len2 / 2.0).floor());
         if r < 2.0 {
-            d.push(format!("L {} {}", fmt_num(cur.x), fmt_num(cur.y)));
+            out.push_str(" L ");
+            push_num(&mut out, cur.x);
+            out.push(' ');
+            push_num(&mut out, cur.y);
             continue;
         }
         let sx1 = if dx1 == 0.0 { 0.0 } else { dx1.signum() };
@@ -353,19 +387,25 @@ pub fn ortho_path(points: &[Point], radius: f64) -> String {
         let p1y = cur.y - sy1 * r;
         let p2x = cur.x + sx2 * r;
         let p2y = cur.y + sy2 * r;
-        d.push(format!(
-            "L {} {} Q {} {} {} {}",
-            fmt_num(p1x),
-            fmt_num(p1y),
-            fmt_num(cur.x),
-            fmt_num(cur.y),
-            fmt_num(p2x),
-            fmt_num(p2y)
-        ));
+        out.push_str(" L ");
+        push_num(&mut out, p1x);
+        out.push(' ');
+        push_num(&mut out, p1y);
+        out.push_str(" Q ");
+        push_num(&mut out, cur.x);
+        out.push(' ');
+        push_num(&mut out, cur.y);
+        out.push(' ');
+        push_num(&mut out, p2x);
+        out.push(' ');
+        push_num(&mut out, p2y);
     }
     let last = pts[pts.len() - 1];
-    d.push(format!("L {} {}", fmt_num(last.x), fmt_num(last.y)));
-    d.join(" ")
+    out.push_str(" L ");
+    push_num(&mut out, last.x);
+    out.push(' ');
+    push_num(&mut out, last.y);
+    out
 }
 
 fn js_sign(v: f64) -> f64 {
@@ -389,25 +429,28 @@ pub fn format_edge_path(points: &[Point], style: EdgeStyle, radius: f64) -> Stri
     if pts.len() < 2 {
         return String::new();
     }
+    let mut out = String::with_capacity(64);
+    out.push_str("M ");
+    push_num(&mut out, pts[0].x);
+    out.push(' ');
+    push_num(&mut out, pts[0].y);
     if pts.len() == 2 {
-        return format!(
-            "M {} {} L {} {}",
-            fmt_num(pts[0].x),
-            fmt_num(pts[0].y),
-            fmt_num(pts[1].x),
-            fmt_num(pts[1].y)
-        );
+        out.push_str(" L ");
+        push_num(&mut out, pts[1].x);
+        out.push(' ');
+        push_num(&mut out, pts[1].y);
+        return out;
     }
     if pts.len() == 3 {
-        return format!(
-            "M {} {} Q {} {} {} {}",
-            fmt_num(pts[0].x),
-            fmt_num(pts[0].y),
-            fmt_num(pts[1].x),
-            fmt_num(pts[1].y),
-            fmt_num(pts[2].x),
-            fmt_num(pts[2].y)
-        );
+        out.push_str(" Q ");
+        push_num(&mut out, pts[1].x);
+        out.push(' ');
+        push_num(&mut out, pts[1].y);
+        out.push(' ');
+        push_num(&mut out, pts[2].x);
+        out.push(' ');
+        push_num(&mut out, pts[2].y);
+        return out;
     }
     if pts.len() == 4 {
         let [p0, p1, p2, p3] = [pts[0], pts[1], pts[2], pts[3]];
@@ -415,31 +458,35 @@ pub fn format_edge_path(points: &[Point], style: EdgeStyle, radius: f64) -> Stri
         let is_vert_z = p0.x == p1.x && p1.y == p2.y && p2.x == p3.x;
         if is_horiz_z && js_sign(p1.x - p0.x) * js_sign(p3.x - p2.x) >= 0.0 {
             let mid_x = round4((p1.x + p2.x) / 2.0);
-            return format!(
-                "M {} {} C {} {} {} {} {} {}",
-                fmt_num(p0.x),
-                fmt_num(p0.y),
-                fmt_num(mid_x),
-                fmt_num(p0.y),
-                fmt_num(mid_x),
-                fmt_num(p3.y),
-                fmt_num(p3.x),
-                fmt_num(p3.y)
-            );
+            out.push_str(" C ");
+            push_num(&mut out, mid_x);
+            out.push(' ');
+            push_num(&mut out, p0.y);
+            out.push(' ');
+            push_num(&mut out, mid_x);
+            out.push(' ');
+            push_num(&mut out, p3.y);
+            out.push(' ');
+            push_num(&mut out, p3.x);
+            out.push(' ');
+            push_num(&mut out, p3.y);
+            return out;
         }
         if is_vert_z && js_sign(p1.y - p0.y) * js_sign(p3.y - p2.y) >= 0.0 {
             let mid_y = round4((p1.y + p2.y) / 2.0);
-            return format!(
-                "M {} {} C {} {} {} {} {} {}",
-                fmt_num(p0.x),
-                fmt_num(p0.y),
-                fmt_num(p0.x),
-                fmt_num(mid_y),
-                fmt_num(p3.x),
-                fmt_num(mid_y),
-                fmt_num(p3.x),
-                fmt_num(p3.y)
-            );
+            out.push_str(" C ");
+            push_num(&mut out, p0.x);
+            out.push(' ');
+            push_num(&mut out, mid_y);
+            out.push(' ');
+            push_num(&mut out, p3.x);
+            out.push(' ');
+            push_num(&mut out, mid_y);
+            out.push(' ');
+            push_num(&mut out, p3.x);
+            out.push(' ');
+            push_num(&mut out, p3.y);
+            return out;
         }
     }
     ortho_path(&pts, 16.0_f64.max(radius + 8.0))
@@ -463,20 +510,19 @@ pub fn segments_of(points: &[Point]) -> Vec<Seg> {
 }
 
 pub fn merge_parallel_edges(edges: &[EditorialEdge]) -> Vec<EditorialEdge> {
-    let mut groups: BTreeMap<String, usize> = BTreeMap::new();
+    let mut groups: BTreeMap<(&str, &str, &'static str, bool, bool, bool), usize> = BTreeMap::new();
     let mut out: Vec<EditorialEdge> = Vec::new();
     let mut labels: Vec<Vec<String>> = Vec::new();
 
     for e in edges {
         let tone_str = e.tone.unwrap_or(EditorialTone::Muted).as_str();
-        let key = format!(
-            "{}\0{}\0{}\0{}\0{}\0{}",
-            e.from,
-            e.to,
+        let key = (
+            e.from.as_str(),
+            e.to.as_str(),
             tone_str,
-            if e.dotted == Some(true) { "1" } else { "0" },
-            if e.dashed == Some(true) { "1" } else { "0" },
-            if e.thick == Some(true) { "1" } else { "0" },
+            e.dotted == Some(true),
+            e.dashed == Some(true),
+            e.thick == Some(true),
         );
         let lbl = collapse_ws(e.label.as_deref().unwrap_or(""));
         if let Some(&idx) = groups.get(&key) {
@@ -539,7 +585,7 @@ pub fn assign_ranks(
 
     if nodes.iter().any(|n| n.rank_hint.is_some()) {
         let mut strata: BTreeSet<usize> = BTreeSet::new();
-        let mut stratum_of: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut stratum_of: HashMap<&str, usize> = HashMap::with_capacity(nodes.len());
         for n in nodes {
             let s = n.rank_hint.unwrap_or(0);
             strata.insert(s);
@@ -574,85 +620,84 @@ pub fn assign_ranks(
         return rank;
     }
 
-    let mut node_idx: BTreeMap<String, usize> = BTreeMap::new();
-    let mut adj: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut indeg: BTreeMap<String, usize> = BTreeMap::new();
-    let mut outdeg: BTreeMap<String, usize> = BTreeMap::new();
+    let n_nodes = nodes.len();
+    let mut node_idx: HashMap<&str, usize> = HashMap::with_capacity(n_nodes);
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n_nodes];
+    let mut indeg: Vec<usize> = vec![0; n_nodes];
+    let mut outdeg: Vec<usize> = vec![0; n_nodes];
 
     for (i, n) in nodes.iter().enumerate() {
-        node_idx.insert(n.id.clone(), i);
-        adj.insert(n.id.clone(), Vec::new());
-        indeg.insert(n.id.clone(), 0);
-        outdeg.insert(n.id.clone(), 0);
+        node_idx.insert(n.id.as_str(), i);
     }
 
     for e in edges {
-        if e.from == e.to || !adj.contains_key(&e.from) || !adj.contains_key(&e.to) {
+        let Some(&u) = node_idx.get(e.from.as_str()) else {
+            continue;
+        };
+        let Some(&v) = node_idx.get(e.to.as_str()) else {
+            continue;
+        };
+        if u == v {
             continue;
         }
-        adj.get_mut(&e.from).unwrap().push(e.to.clone());
-        *indeg.get_mut(&e.to).unwrap() += 1;
-        *outdeg.get_mut(&e.from).unwrap() += 1;
+        adj[u].push(v);
+        indeg[v] += 1;
+        outdeg[u] += 1;
     }
 
-    let is_sink = |id: &str| *outdeg.get(id).unwrap_or(&0) == 0;
-    let mut feeds_sink: BTreeSet<String> = BTreeSet::new();
-    for (u, vs) in &adj {
-        if vs.iter().any(|v| is_sink(v)) {
-            feeds_sink.insert(u.clone());
+    let mut feeds_sink: Vec<bool> = vec![false; n_nodes];
+    for (u, vs) in adj.iter().enumerate() {
+        if vs.iter().any(|&v| outdeg[v] == 0) {
+            feeds_sink[u] = true;
         }
     }
 
-    let mut root_vec: Vec<String> = nodes
+    let mut root_vec: Vec<usize> = nodes
         .iter()
-        .filter(|n| n.start == Some(true))
-        .map(|n| n.id.clone())
+        .enumerate()
+        .filter(|(_, n)| n.start == Some(true))
+        .map(|(i, _)| i)
         .collect();
     if root_vec.is_empty() {
-        root_vec = nodes
-            .iter()
-            .filter(|n| *indeg.get(&n.id).unwrap_or(&0) == 0)
-            .map(|n| n.id.clone())
-            .collect();
+        root_vec = (0..n_nodes).filter(|&i| indeg[i] == 0).collect();
     }
     if root_vec.is_empty() {
-        root_vec.push(nodes[0].id.clone());
+        root_vec.push(0);
     }
-    let root_set: BTreeSet<String> = root_vec.iter().cloned().collect();
+    let mut is_root: Vec<bool> = vec![false; n_nodes];
+    for &r in &root_vec {
+        is_root[r] = true;
+    }
 
-    let mut state: BTreeMap<String, u8> = BTreeMap::new();
-    for n in nodes {
-        state.insert(n.id.clone(), 0);
-    }
-    let mut back_edges: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut state: Vec<u8> = vec![0; n_nodes];
+    let mut back_edges: HashMap<(usize, usize), ()> = HashMap::new();
 
     #[allow(clippy::too_many_arguments)]
     fn dfs(
-        u: &str,
-        adj: &BTreeMap<String, Vec<String>>,
-        outdeg: &BTreeMap<String, usize>,
-        node_idx: &BTreeMap<String, usize>,
-        root_set: &BTreeSet<String>,
-        feeds_sink: &BTreeSet<String>,
-        state: &mut BTreeMap<String, u8>,
-        back_edges: &mut BTreeSet<(String, String)>,
+        u: usize,
+        adj: &[Vec<usize>],
+        outdeg: &[usize],
+        is_root: &[bool],
+        feeds_sink: &[bool],
+        state: &mut [u8],
+        back_edges: &mut HashMap<(usize, usize), ()>,
     ) {
-        state.insert(u.to_string(), 1);
-        let from_root = root_set.contains(u);
-        let mut neighbors = adj.get(u).cloned().unwrap_or_default();
-        neighbors.sort_by(|a, b| {
-            let sink_a = *outdeg.get(a).unwrap_or(&0) == 0;
-            let sink_b = *outdeg.get(b).unwrap_or(&0) == 0;
+        state[u] = 1;
+        let from_root = is_root[u];
+        let mut neighbors = adj[u].clone();
+        neighbors.sort_by(|&a, &b| {
+            let sink_a = outdeg[a] == 0;
+            let sink_b = outdeg[b] == 0;
             let sa = if sink_a {
                 2
-            } else if from_root && feeds_sink.contains(a) {
+            } else if from_root && feeds_sink[a] {
                 1
             } else {
                 0
             };
             let sb = if sink_b {
                 2
-            } else if from_root && feeds_sink.contains(b) {
+            } else if from_root && feeds_sink[b] {
                 1
             } else {
                 0
@@ -661,60 +706,46 @@ pub fn assign_ranks(
                 return sa.cmp(&sb);
             }
             if !from_root {
-                let oa = *outdeg.get(a).unwrap_or(&0);
-                let ob = *outdeg.get(b).unwrap_or(&0);
+                let oa = outdeg[a];
+                let ob = outdeg[b];
                 if oa != ob {
                     return ob.cmp(&oa);
                 }
             }
-            node_idx
-                .get(a)
-                .unwrap_or(&0)
-                .cmp(node_idx.get(b).unwrap_or(&0))
+            a.cmp(&b)
         });
 
         for v in neighbors {
-            let st = *state.get(&v).unwrap_or(&0);
+            let st = state[v];
             if st == 1 {
-                back_edges.insert((u.to_string(), v));
+                back_edges.insert((u, v), ());
             } else if st == 0 {
-                dfs(
-                    &v,
-                    adj,
-                    outdeg,
-                    node_idx,
-                    root_set,
-                    feeds_sink,
-                    state,
-                    back_edges,
-                );
+                dfs(v, adj, outdeg, is_root, feeds_sink, state, back_edges);
             }
         }
-        state.insert(u.to_string(), 2);
+        state[u] = 2;
     }
 
-    for r in &root_vec {
-        if *state.get(r).unwrap_or(&0) == 0 {
+    for &r in &root_vec {
+        if state[r] == 0 {
             dfs(
                 r,
                 &adj,
                 &outdeg,
-                &node_idx,
-                &root_set,
+                &is_root,
                 &feeds_sink,
                 &mut state,
                 &mut back_edges,
             );
         }
     }
-    for n in nodes {
-        if *state.get(&n.id).unwrap_or(&0) == 0 {
+    for i in 0..n_nodes {
+        if state[i] == 0 {
             dfs(
-                &n.id,
+                i,
                 &adj,
                 &outdeg,
-                &node_idx,
-                &root_set,
+                &is_root,
                 &feeds_sink,
                 &mut state,
                 &mut back_edges,
@@ -722,53 +753,49 @@ pub fn assign_ranks(
         }
     }
 
-    let mut dag_adj: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut dag_indeg: BTreeMap<String, usize> = BTreeMap::new();
-    for n in nodes {
-        dag_adj.insert(n.id.clone(), Vec::new());
-        dag_indeg.insert(n.id.clone(), 0);
-    }
-    let mut seen_fwd: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut dag_adj: Vec<Vec<usize>> = vec![Vec::new(); n_nodes];
+    let mut dag_indeg: Vec<usize> = vec![0; n_nodes];
+    let mut seen_fwd: HashMap<(usize, usize), ()> = HashMap::with_capacity(edges.len());
     for e in edges {
-        if e.from == e.to || !dag_adj.contains_key(&e.from) || !dag_adj.contains_key(&e.to) {
+        let Some(&u) = node_idx.get(e.from.as_str()) else {
+            continue;
+        };
+        let Some(&v) = node_idx.get(e.to.as_str()) else {
+            continue;
+        };
+        if u == v || back_edges.contains_key(&(u, v)) || seen_fwd.contains_key(&(u, v)) {
             continue;
         }
-        let key = (e.from.clone(), e.to.clone());
-        if back_edges.contains(&key) || seen_fwd.contains(&key) {
-            continue;
-        }
-        seen_fwd.insert(key);
-        dag_adj.get_mut(&e.from).unwrap().push(e.to.clone());
-        *dag_indeg.get_mut(&e.to).unwrap() += 1;
+        seen_fwd.insert((u, v), ());
+        dag_adj[u].push(v);
+        dag_indeg[v] += 1;
     }
 
-    let mut queue: Vec<String> = Vec::new();
-    for n in nodes {
-        if *dag_indeg.get(&n.id).unwrap_or(&0) == 0 {
-            rank.insert(n.id.clone(), 0);
-            queue.push(n.id.clone());
+    let mut ranks_vec: Vec<usize> = vec![0; n_nodes];
+    let mut queue: Vec<usize> = Vec::with_capacity(n_nodes);
+    for (i, &ind) in dag_indeg.iter().enumerate() {
+        if ind == 0 {
+            queue.push(i);
         }
     }
     let mut qi = 0;
     while qi < queue.len() {
-        let u = queue[qi].clone();
+        let u = queue[qi];
         qi += 1;
-        let ru = *rank.get(&u).unwrap_or(&0);
-        if let Some(vs) = dag_adj.get(&u) {
-            for v in vs {
-                let prev = *rank.get(v).unwrap_or(&0);
-                rank.insert(v.clone(), prev.max(ru + 1));
-                let next_in = dag_indeg.get(v).copied().unwrap_or(1).saturating_sub(1);
-                dag_indeg.insert(v.clone(), next_in);
-                if next_in == 0 {
-                    queue.push(v.clone());
-                }
+        let ru = ranks_vec[u];
+        for &v in &dag_adj[u] {
+            if ru + 1 > ranks_vec[v] {
+                ranks_vec[v] = ru + 1;
+            }
+            dag_indeg[v] = dag_indeg[v].saturating_sub(1);
+            if dag_indeg[v] == 0 {
+                queue.push(v);
             }
         }
     }
 
-    for n in nodes {
-        rank.entry(n.id.clone()).or_insert(0);
+    for (i, n) in nodes.iter().enumerate() {
+        rank.insert(n.id.clone(), ranks_vec[i]);
     }
     rank
 }
@@ -778,199 +805,228 @@ pub fn order_ranks(
     edges: &[EditorialEdge],
     zone_order: &BTreeMap<String, usize>,
 ) {
+    if by_rank.is_empty() {
+        return;
+    }
     let max_rank = by_rank.len().saturating_sub(1);
-    let mut node_rank: BTreeMap<String, usize> = BTreeMap::new();
-    let mut incident: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut out_deg: BTreeMap<String, usize> = BTreeMap::new();
-
-    for list in by_rank.iter() {
-        for n in list {
-            node_rank.insert(n.raw.id.clone(), n.rank);
-            incident.insert(n.raw.id.clone(), Vec::new());
-            out_deg.insert(n.raw.id.clone(), 0);
-        }
-    }
-    for e in edges {
-        if e.from == e.to || !node_rank.contains_key(&e.from) || !node_rank.contains_key(&e.to) {
-            continue;
-        }
-        incident.get_mut(&e.from).unwrap().push(e.to.clone());
-        incident.get_mut(&e.to).unwrap().push(e.from.clone());
-        *out_deg.get_mut(&e.from).unwrap() += 1;
-    }
-
-    let sync_order = |by_rank: &mut [Vec<LayoutNode>]| {
+    let total_nodes: usize = by_rank.iter().map(|list| list.len()).sum();
+    if total_nodes <= 1 {
         for list in by_rank.iter_mut() {
             for (i, n) in list.iter_mut().enumerate() {
                 n.order = i;
             }
         }
+        return;
+    }
+
+    let mut id_to_idx: HashMap<&str, usize> = HashMap::with_capacity(total_nodes);
+    let mut pos_rank: Vec<usize> = Vec::with_capacity(total_nodes);
+    let mut node_zone: Vec<usize> = Vec::with_capacity(total_nodes);
+    let mut phase_rank: Vec<Option<EditorialPhaseColor>> = Vec::with_capacity(total_nodes);
+
+    // Assign stable integer indices across by_rank (borrow raw.id transiently).
+    for (r_idx, list) in by_rank.iter().enumerate() {
+        for n in list {
+            let idx = pos_rank.len();
+            pos_rank.push(r_idx);
+            let z = *zone_order.get(n.raw.zone.as_deref().unwrap_or("")).unwrap_or(&0);
+            node_zone.push(z);
+            phase_rank.push(n.raw.phase_color);
+            id_to_idx.insert(n.raw.id.as_str(), idx);
+        }
+    }
+
+    let mut incident: Vec<Vec<usize>> = vec![Vec::new(); total_nodes];
+    let mut out_deg: Vec<usize> = vec![0; total_nodes];
+    for e in edges {
+        let Some(&u) = id_to_idx.get(e.from.as_str()) else {
+            continue;
+        };
+        let Some(&v) = id_to_idx.get(e.to.as_str()) else {
+            continue;
+        };
+        if u == v {
+            continue;
+        }
+        incident[u].push(v);
+        incident[v].push(u);
+        out_deg[u] += 1;
+    }
+
+    // Store integer index inside a parallel mirror of by_rank so we never hash/clone strings again.
+    let mut rank_ids: Vec<Vec<usize>> = Vec::with_capacity(by_rank.len());
+    let mut next_id = 0usize;
+    for list in by_rank.iter() {
+        let mut ids = Vec::with_capacity(list.len());
+        for _ in list {
+            ids.push(next_id);
+            next_id += 1;
+        }
+        rank_ids.push(ids);
+    }
+
+    let mut pos_order: Vec<usize> = vec![0; total_nodes];
+
+    // Initial sort matching exact tie-breakers: (zone, start, sink, phase_color lowercase string)
+    let phase_key = |c: Option<EditorialPhaseColor>| -> &'static str {
+        c.map_or("", EditorialPhaseColor::as_str)
     };
 
-    for list in by_rank.iter_mut() {
-        list.sort_by(|a, b| {
-            let za = *zone_order.get(a.raw.zone.as_deref().unwrap_or("")).unwrap_or(&0);
-            let zb = *zone_order.get(b.raw.zone.as_deref().unwrap_or("")).unwrap_or(&0);
+    for (r_idx, list) in by_rank.iter_mut().enumerate() {
+        let ids = &mut rank_ids[r_idx];
+        let mut order_perm: Vec<usize> = (0..list.len()).collect();
+        order_perm.sort_by(|&ia, &ib| {
+            let ida = ids[ia];
+            let idb = ids[ib];
+            let za = node_zone[ida];
+            let zb = node_zone[idb];
             if za != zb {
                 return za.cmp(&zb);
             }
-            let sa = if a.raw.start == Some(true) { 0 } else { 1 };
-            let sb = if b.raw.start == Some(true) { 0 } else { 1 };
+            let sa = if list[ia].raw.start == Some(true) { 0 } else { 1 };
+            let sb = if list[ib].raw.start == Some(true) { 0 } else { 1 };
             if sa != sb {
                 return sa.cmp(&sb);
             }
-            let sink_a = if *out_deg.get(&a.raw.id).unwrap_or(&0) == 0 {
-                0
-            } else {
-                1
-            };
-            let sink_b = if *out_deg.get(&b.raw.id).unwrap_or(&0) == 0 {
-                0
-            } else {
-                1
-            };
+            let sink_a = if out_deg[ida] == 0 { 0 } else { 1 };
+            let sink_b = if out_deg[idb] == 0 { 0 } else { 1 };
             if sink_a != sink_b {
                 return sink_a.cmp(&sink_b);
             }
-            let pa = a
-                .raw
-                .phase_color
-                .map(|c| format!("{c:?}").to_lowercase())
-                .unwrap_or_default();
-            let pb = b
-                .raw
-                .phase_color
-                .map(|c| format!("{c:?}").to_lowercase())
-                .unwrap_or_default();
-            pa.cmp(&pb)
+            phase_key(phase_rank[ida]).cmp(phase_key(phase_rank[idb]))
         });
+        let mut new_nodes: Vec<LayoutNode> = Vec::with_capacity(list.len());
+        let mut new_ids: Vec<usize> = Vec::with_capacity(list.len());
+        // Safety/no-clone move: use Option slot extraction
+        let mut slots: Vec<Option<LayoutNode>> = list.drain(..).map(Some).collect();
+        for (pos, &perm_i) in order_perm.iter().enumerate() {
+            let mut node = slots[perm_i].take().unwrap();
+            node.order = pos;
+            let gid = ids[perm_i];
+            pos_order[gid] = pos;
+            new_nodes.push(node);
+            new_ids.push(gid);
+        }
+        *list = new_nodes;
+        *ids = new_ids;
     }
-    sync_order(by_rank);
 
-    let build_pos_map = |by_rank: &[Vec<LayoutNode>]| -> BTreeMap<String, (usize, usize)> {
-        let mut m = BTreeMap::new();
-        for list in by_rank {
-            for n in list {
-                m.insert(n.raw.id.clone(), (n.rank, n.order));
+    let barycenter_idx = |gid: usize,
+                          cur_order: usize,
+                          target_rank: usize,
+                          pos_rank: &[usize],
+                          pos_order: &[usize]|
+     -> f64 {
+        let mut sum = 0usize;
+        let mut cnt = 0usize;
+        for &pid in &incident[gid] {
+            if pos_rank[pid] == target_rank {
+                sum += pos_order[pid];
+                cnt += 1;
             }
         }
-        m
-    };
-
-    let barycenter = |n: &LayoutNode,
-                      target_rank: usize,
-                      pos: &BTreeMap<String, (usize, usize)>|
-     -> f64 {
-        let peers: Vec<usize> = incident
-            .get(&n.raw.id)
-            .map(|v| {
-                v.iter()
-                    .filter_map(|pid| {
-                        let &(pr, po) = pos.get(pid)?;
-                        if pr == target_rank {
-                            Some(po)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        if peers.is_empty() {
-            return n.order as f64;
+        if cnt == 0 {
+            cur_order as f64
+        } else {
+            sum as f64 / cnt as f64
         }
-        peers.iter().sum::<usize>() as f64 / peers.len() as f64
     };
 
+    let mut sort_buf: Vec<(usize, f64, usize, usize)> = Vec::new();
     for pass in 0..6 {
         if pass % 2 == 0 {
             for r in 1..=max_rank {
-                let pos = build_pos_map(by_rank);
-                by_rank[r].sort_by(|a, b| {
-                    let za = *zone_order.get(a.raw.zone.as_deref().unwrap_or("")).unwrap_or(&0);
-                    let zb = *zone_order.get(b.raw.zone.as_deref().unwrap_or("")).unwrap_or(&0);
-                    if za != zb {
-                        return za.cmp(&zb);
-                    }
-                    let ba = barycenter(a, r - 1, &pos);
-                    let bb = barycenter(b, r - 1, &pos);
-                    ba.total_cmp(&bb).then_with(|| a.order.cmp(&b.order))
-                });
-                for (i, n) in by_rank[r].iter_mut().enumerate() {
-                    n.order = i;
+                if rank_ids[r].len() < 2 {
+                    continue;
+                }
+                sort_buf.clear();
+                for (pos, &gid) in rank_ids[r].iter().enumerate() {
+                    let b = barycenter_idx(gid, pos, r - 1, &pos_rank, &pos_order);
+                    sort_buf.push((node_zone[gid], b, pos, gid));
+                }
+                sort_buf.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+                let mut slots: Vec<Option<LayoutNode>> = by_rank[r].drain(..).map(Some).collect();
+                for (new_pos, &(_, _, old_pos, gid)) in sort_buf.iter().enumerate() {
+                    let mut node = slots[old_pos].take().unwrap();
+                    node.order = new_pos;
+                    by_rank[r].push(node);
+                    rank_ids[r][new_pos] = gid;
+                    pos_order[gid] = new_pos;
                 }
             }
         } else {
             for r in (0..max_rank).rev() {
-                let pos = build_pos_map(by_rank);
-                by_rank[r].sort_by(|a, b| {
-                    let za = *zone_order.get(a.raw.zone.as_deref().unwrap_or("")).unwrap_or(&0);
-                    let zb = *zone_order.get(b.raw.zone.as_deref().unwrap_or("")).unwrap_or(&0);
-                    if za != zb {
-                        return za.cmp(&zb);
-                    }
-                    let ba = barycenter(a, r + 1, &pos);
-                    let bb = barycenter(b, r + 1, &pos);
-                    ba.total_cmp(&bb).then_with(|| a.order.cmp(&b.order))
-                });
-                for (i, n) in by_rank[r].iter_mut().enumerate() {
-                    n.order = i;
+                if rank_ids[r].len() < 2 {
+                    continue;
+                }
+                sort_buf.clear();
+                for (pos, &gid) in rank_ids[r].iter().enumerate() {
+                    let b = barycenter_idx(gid, pos, r + 1, &pos_rank, &pos_order);
+                    sort_buf.push((node_zone[gid], b, pos, gid));
+                }
+                sort_buf.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+                let mut slots: Vec<Option<LayoutNode>> = by_rank[r].drain(..).map(Some).collect();
+                for (new_pos, &(_, _, old_pos, gid)) in sort_buf.iter().enumerate() {
+                    let mut node = slots[old_pos].take().unwrap();
+                    node.order = new_pos;
+                    by_rank[r].push(node);
+                    rank_ids[r][new_pos] = gid;
+                    pos_order[gid] = new_pos;
                 }
             }
         }
     }
 
-    let pair_crossings =
-        |a: &LayoutNode, b: &LayoutNode, pos: &BTreeMap<String, (usize, usize)>| -> usize {
-            let mut cross = 0usize;
-            let a_peers: Vec<(usize, usize)> = incident
-                .get(&a.raw.id)
-                .map(|v| {
-                    v.iter()
-                        .filter_map(|id| pos.get(id).copied().filter(|&(pr, _)| pr != a.rank))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let b_peers: Vec<(usize, usize)> = incident
-                .get(&b.raw.id)
-                .map(|v| {
-                    v.iter()
-                        .filter_map(|id| pos.get(id).copied().filter(|&(pr, _)| pr != b.rank))
-                        .collect()
-                })
-                .unwrap_or_default();
-            for &(par, pao) in &a_peers {
-                for &(pbr, pbo) in &b_peers {
-                    let same_side =
-                        (par < a.rank && pbr < b.rank) || (par > a.rank && pbr > b.rank);
-                    if same_side && pao > pbo {
-                        cross += 1;
-                    }
+    let pair_crossings_idx = |a_id: usize,
+                              b_id: usize,
+                              ar: usize,
+                              br: usize,
+                              pos_rank: &[usize],
+                              pos_order: &[usize]|
+     -> usize {
+        let mut cross = 0usize;
+        for &pa in &incident[a_id] {
+            let par = pos_rank[pa];
+            if par == ar {
+                continue;
+            }
+            let pao = pos_order[pa];
+            for &pb in &incident[b_id] {
+                let pbr = pos_rank[pb];
+                if pbr == br {
+                    continue;
+                }
+                let same_side = (par < ar && pbr < br) || (par > ar && pbr > br);
+                if same_side && pao > pos_order[pb] {
+                    cross += 1;
                 }
             }
-            cross
-        };
+        }
+        cross
+    };
 
     for _pass in 0..4 {
         let mut improved = false;
         for r in 0..by_rank.len() {
-            let pos = build_pos_map(by_rank);
-            let len = by_rank[r].len();
+            let len = rank_ids[r].len();
             if len < 2 {
                 continue;
             }
             for i in 0..(len - 1) {
-                let za = by_rank[r][i].raw.zone.as_deref().unwrap_or("");
-                let zb = by_rank[r][i + 1].raw.zone.as_deref().unwrap_or("");
-                if za != zb {
+                let a_id = rank_ids[r][i];
+                let b_id = rank_ids[r][i + 1];
+                if node_zone[a_id] != node_zone[b_id] {
                     continue;
                 }
-                let c_swap = pair_crossings(&by_rank[r][i + 1], &by_rank[r][i], &pos);
-                let c_cur = pair_crossings(&by_rank[r][i], &by_rank[r][i + 1], &pos);
+                let c_swap = pair_crossings_idx(b_id, a_id, r, r, &pos_rank, &pos_order);
+                let c_cur = pair_crossings_idx(a_id, b_id, r, r, &pos_rank, &pos_order);
                 if c_swap < c_cur {
                     by_rank[r].swap(i, i + 1);
+                    rank_ids[r].swap(i, i + 1);
                     by_rank[r][i].order = i;
                     by_rank[r][i + 1].order = i + 1;
+                    pos_order[b_id] = i;
+                    pos_order[a_id] = i + 1;
                     improved = true;
                 }
             }
@@ -979,7 +1035,12 @@ pub fn order_ranks(
             break;
         }
     }
-    sync_order(by_rank);
+
+    for list in by_rank.iter_mut() {
+        for (i, n) in list.iter_mut().enumerate() {
+            n.order = i;
+        }
+    }
 }
 
 pub struct NodeDimensions {
@@ -1444,13 +1505,23 @@ pub fn partition_two_page_intervals(intervals: &[(f64, f64, f64)]) -> Vec<u8> {
     let eps = 0.01;
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut default_conflicts = 0usize;
-    for i in 0..n {
+    let mut by_lo: Vec<usize> = (0..n).collect();
+    by_lo.sort_unstable_by(|&a, &b| {
+        norm[a]
+            .0
+            .total_cmp(&norm[b].0)
+            .then_with(|| norm[a].1.total_cmp(&norm[b].1))
+            .then_with(|| a.cmp(&b))
+    });
+    for a_pos in 0..n {
+        let i = by_lo[a_pos];
         let (li, hi, _) = norm[i];
-        for j in (i + 1)..n {
+        for &j in &by_lo[(a_pos + 1)..] {
             let (lj, hj, _) = norm[j];
-            let interleave = (li + eps < lj && lj + eps < hi && hi + eps < hj)
-                || (lj + eps < li && li + eps < hj && hj + eps < hi);
-            if interleave {
+            if lj + eps >= hi {
+                break;
+            }
+            if li + eps < lj && hi + eps < hj {
                 adj[i].push(j);
                 adj[j].push(i);
                 if default_sides[i] == default_sides[j] {
@@ -1460,12 +1531,30 @@ pub fn partition_two_page_intervals(intervals: &[(f64, f64, f64)]) -> Vec<u8> {
         }
     }
 
+    for list in &mut adj {
+        list.sort_unstable();
+    }
+
     if default_conflicts == 0 {
         return default_sides;
     }
 
-    let eval = |sides: &[u8]| -> f64 {
-        let mut conf = 0usize;
+    let apply_flip = |i: usize, sides: &mut [u8], same_cnt: &mut [usize]| {
+        sides[i] = 1 - sides[i];
+        same_cnt[i] = adj[i].len() - same_cnt[i];
+        let s_new = sides[i];
+        for &nb in &adj[i] {
+            if sides[nb] == s_new {
+                same_cnt[nb] += 1;
+            } else {
+                same_cnt[nb] -= 1;
+            }
+        }
+    };
+
+    let local_search = |mut sides: Vec<u8>| -> (f64, Vec<u8>) {
+        let mut same_cnt: Vec<usize> = vec![0; n];
+        let mut same_twice = 0usize;
         let mut pen = 0.0_f64;
         for i in 0..n {
             let s = sides[i];
@@ -1475,43 +1564,62 @@ pub fn partition_two_page_intervals(intervals: &[(f64, f64, f64)]) -> Vec<u8> {
             } else if s == 1 && bias > 0.0 {
                 pen += bias;
             }
-            for &j in &adj[i] {
-                if j > i && sides[j] == s {
-                    conf += 1;
+            let mut sc = 0usize;
+            for &nb in &adj[i] {
+                if sides[nb] == s {
+                    sc += 1;
                 }
             }
+            same_cnt[i] = sc;
+            same_twice += sc;
         }
-        (conf as f64) * 100.0 + pen
-    };
+        let mut conf = (same_twice / 2) as isize;
+        let mut best_cost = (conf as f64) * 100.0 + pen;
 
-    let local_search = |mut sides: Vec<u8>| -> (f64, Vec<u8>) {
-        let mut best_cost = eval(&sides);
         for _pass in 0..8 {
             let mut improved = false;
-            for i in 0..n {
-                sides[i] = 1 - sides[i];
-                let c = eval(&sides);
-                if c + 1e-6 < best_cost {
-                    best_cost = c;
-                    improved = true;
-                } else {
-                    sides[i] = 1 - sides[i];
+            for _ in 0..4 {
+                let mut one_improved = false;
+                for i in 0..n {
+                    let d_conf = (adj[i].len() as isize) - 2 * (same_cnt[i] as isize);
+                    let bias = norm[i].2;
+                    let d_bias = if sides[i] == 0 { bias } else { -bias };
+                    let delta = (d_conf as f64) * 100.0 + d_bias;
+                    if delta < -1e-6 {
+                        apply_flip(i, &mut sides, &mut same_cnt);
+                        conf += d_conf;
+                        pen += d_bias;
+                        best_cost = (conf as f64) * 100.0 + pen;
+                        improved = true;
+                        one_improved = true;
+                    }
+                }
+                if !one_improved {
+                    break;
                 }
             }
             for i in 0..n {
-                for j in (i + 1)..n {
-                    if sides[i] == sides[j] {
+                let mut adj_idx = 0usize;
+                while adj_idx < adj[i].len() {
+                    let j = adj[i][adj_idx];
+                    adj_idx += 1;
+                    if j <= i || sides[i] == sides[j] {
                         continue;
                     }
-                    sides[i] = 1 - sides[i];
-                    sides[j] = 1 - sides[j];
-                    let c = eval(&sides);
-                    if c + 1e-6 < best_cost {
-                        best_cost = c;
+                    let dc_i = (adj[i].len() as isize) - 2 * (same_cnt[i] as isize);
+                    let db_i = if sides[i] == 0 { norm[i].2 } else { -norm[i].2 };
+                    let dc_j = (adj[j].len() as isize) - 2 * (same_cnt[j] as isize);
+                    let db_j = if sides[j] == 0 { norm[j].2 } else { -norm[j].2 };
+                    let d_conf = dc_i + dc_j - 2;
+                    let d_bias = db_i + db_j;
+                    let delta = (d_conf as f64) * 100.0 + d_bias;
+                    if delta < -1e-6 {
+                        apply_flip(i, &mut sides, &mut same_cnt);
+                        apply_flip(j, &mut sides, &mut same_cnt);
+                        conf += d_conf;
+                        pen += d_bias;
+                        best_cost = (conf as f64) * 100.0 + pen;
                         improved = true;
-                    } else {
-                        sides[i] = 1 - sides[i];
-                        sides[j] = 1 - sides[j];
                     }
                 }
             }
@@ -1598,5 +1706,243 @@ pub fn analyze_section_topology(section: &EditorialSection) -> SectionTopology {
         zone_count: zone_order.len().saturating_sub(1),
         max_zone_depth,
         back_edge_count,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::partition_two_page_intervals;
+
+    fn brute_partition_two_page_intervals(intervals: &[(f64, f64, f64)]) -> (f64, Vec<u8>) {
+        let n = intervals.len();
+        let default_sides: Vec<u8> = intervals
+            .iter()
+            .map(|&(_, _, bias)| if bias >= 0.0 { 0 } else { 1 })
+            .collect();
+        let norm: Vec<(f64, f64, f64)> = intervals
+            .iter()
+            .map(|&(a, b, bias)| (a.min(b), a.max(b), bias))
+            .collect();
+        let eps = 0.01;
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for i in 0..n {
+            let (li, hi, _) = norm[i];
+            for j in (i + 1)..n {
+                let (lj, hj, _) = norm[j];
+                let interleave = (li + eps < lj && lj + eps < hi && hi + eps < hj)
+                    || (lj + eps < li && li + eps < hj && hj + eps < hi);
+                if interleave {
+                    adj[i].push(j);
+                    adj[j].push(i);
+                }
+            }
+        }
+        let eval = |sides: &[u8]| -> f64 {
+            let mut conf = 0usize;
+            let mut pen = 0.0_f64;
+            for i in 0..n {
+                let s = sides[i];
+                let bias = norm[i].2;
+                if s == 0 && bias < 0.0 {
+                    pen += -bias;
+                } else if s == 1 && bias > 0.0 {
+                    pen += bias;
+                }
+                for &j in &adj[i] {
+                    if j > i && sides[j] == s {
+                        conf += 1;
+                    }
+                }
+            }
+            (conf as f64) * 100.0 + pen
+        };
+        let local_search = |mut sides: Vec<u8>| -> (f64, Vec<u8>) {
+            let mut best_cost = eval(&sides);
+            for _pass in 0..8 {
+                let mut improved = false;
+                for i in 0..n {
+                    sides[i] = 1 - sides[i];
+                    let c = eval(&sides);
+                    if c + 1e-6 < best_cost {
+                        best_cost = c;
+                        improved = true;
+                    } else {
+                        sides[i] = 1 - sides[i];
+                    }
+                }
+                for i in 0..n {
+                    for j in (i + 1)..n {
+                        if sides[i] == sides[j] {
+                            continue;
+                        }
+                        sides[i] = 1 - sides[i];
+                        sides[j] = 1 - sides[j];
+                        let c = eval(&sides);
+                        if c + 1e-6 < best_cost {
+                            best_cost = c;
+                            improved = true;
+                        } else {
+                            sides[i] = 1 - sides[i];
+                            sides[j] = 1 - sides[j];
+                        }
+                    }
+                }
+                if !improved {
+                    break;
+                }
+            }
+            (best_cost, sides)
+        };
+        let (mut best_score, mut best_sides) = local_search(default_sides.clone());
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by(|&a, &b| {
+            adj[b]
+                .len()
+                .cmp(&adj[a].len())
+                .then_with(|| norm[b].2.abs().total_cmp(&norm[a].2.abs()))
+                .then_with(|| a.cmp(&b))
+        });
+        let mut greedy: Vec<Option<u8>> = vec![None; n];
+        for idx in order {
+            let mut c0 = 0usize;
+            let mut c1 = 0usize;
+            for &nb in &adj[idx] {
+                if let Some(s) = greedy[nb] {
+                    if s == 0 {
+                        c0 += 1;
+                    } else {
+                        c1 += 1;
+                    }
+                }
+            }
+            let s = if c0 != c1 {
+                if c0 < c1 { 0 } else { 1 }
+            } else if norm[idx].2 >= 0.0 {
+                0
+            } else {
+                1
+            };
+            greedy[idx] = Some(s);
+        }
+        let greedy_vec: Vec<u8> = greedy.into_iter().map(|v| v.unwrap_or(0)).collect();
+        let (g_score, g_sides) = local_search(greedy_vec);
+        if g_score + 1e-6 < best_score {
+            best_score = g_score;
+            best_sides = g_sides;
+        }
+        let flipped: Vec<u8> = default_sides.iter().map(|&s| 1 - s).collect();
+        let (f_score, f_sides) = local_search(flipped);
+        if f_score + 1e-6 < best_score {
+            best_score = f_score;
+            best_sides = f_sides;
+        }
+        (best_score, best_sides)
+    }
+
+    fn eval_intervals(intervals: &[(f64, f64, f64)], sides: &[u8]) -> (f64, usize) {
+        let eps = 0.01;
+        let norm: Vec<(f64, f64, f64)> = intervals
+            .iter()
+            .map(|&(a, b, bias)| (a.min(b), a.max(b), bias))
+            .collect();
+        let mut conf = 0usize;
+        let mut pen = 0.0_f64;
+        for i in 0..norm.len() {
+            let (li, hi, bias) = norm[i];
+            if sides[i] == 0 && bias < 0.0 {
+                pen += -bias;
+            } else if sides[i] == 1 && bias > 0.0 {
+                pen += bias;
+            }
+            for j in (i + 1)..norm.len() {
+                let (lj, hj, _) = norm[j];
+                let interleave = (li + eps < lj && lj + eps < hi && hi + eps < hj)
+                    || (lj + eps < li && li + eps < hj && hj + eps < hi);
+                if interleave && sides[i] == sides[j] {
+                    conf += 1;
+                }
+            }
+        }
+        ((conf as f64) * 100.0 + pen, conf)
+    }
+
+    #[test]
+    fn incremental_partition_matches_brute_force_oracle() {
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next_u32 = || -> u32 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 32) as u32
+        };
+
+        let mut total_brute_cost = 0.0_f64;
+        let mut total_fast_cost = 0.0_f64;
+        let mut total_brute_conf = 0usize;
+        let mut total_fast_conf = 0usize;
+
+        for case in 0..200 {
+            let n = 4 + (next_u32() as usize % 25);
+            let mut intervals = Vec::with_capacity(n);
+            for _ in 0..n {
+                let a = (next_u32() % 200) as f64;
+                let b = a + 5.0 + (next_u32() % 120) as f64;
+                let bias = ((next_u32() % 401) as f64 - 200.0) * 0.05;
+                intervals.push((a, b, bias));
+            }
+            let (brute_cost, brute_sides) = brute_partition_two_page_intervals(&intervals);
+            let (_, brute_conf) = eval_intervals(&intervals, &brute_sides);
+            let fast_sides = partition_two_page_intervals(&intervals);
+            assert_eq!(fast_sides.len(), n);
+            let (fast_cost, fast_conf) = eval_intervals(&intervals, &fast_sides);
+
+            total_brute_cost += brute_cost;
+            total_fast_cost += fast_cost;
+            total_brute_conf += brute_conf;
+            total_fast_conf += fast_conf;
+
+            // Strict local optimality invariant under all 1-opt and all N*(N-1)/2 2-opt moves
+            let mut probe = fast_sides.clone();
+            for i in 0..n {
+                probe[i] = 1 - probe[i];
+                let (c, _) = eval_intervals(&intervals, &probe);
+                assert!(
+                    c + 1e-6 >= fast_cost,
+                    "case {case}: non-1opt-local at {i}: {c} < {fast_cost}"
+                );
+                probe[i] = 1 - probe[i];
+            }
+            for i in 0..n {
+                for j in (i + 1)..n {
+                    if probe[i] == probe[j] {
+                        continue;
+                    }
+                    probe[i] = 1 - probe[i];
+                    probe[j] = 1 - probe[j];
+                    let (c, _) = eval_intervals(&intervals, &probe);
+                    assert!(
+                        c + 1e-6 >= fast_cost,
+                        "case {case}: non-2opt-local at ({i},{j}): {c} < {fast_cost}"
+                    );
+                    probe[i] = 1 - probe[i];
+                    probe[j] = 1 - probe[j];
+                }
+            }
+        }
+
+        assert!(
+            total_fast_cost <= total_brute_cost * 1.005,
+            "aggregate fast cost {total_fast_cost} > brute {total_brute_cost}"
+        );
+        assert!(
+            total_fast_conf <= total_brute_conf + 10,
+            "aggregate fast conflicts {total_fast_conf} > brute {total_brute_conf}"
+        );
+
+        // Exact 0-conflict optimal partition on a 20-interval bipartite path graph (all +bias)
+        let bipartite: Vec<(f64, f64, f64)> = (0..20)
+            .map(|i| ((i as f64) * 10.0, (i as f64) * 10.0 + 15.0, 1.0))
+            .collect();
+        let bip_sides = partition_two_page_intervals(&bipartite);
+        let (_, bip_conf) = eval_intervals(&bipartite, &bip_sides);
+        assert_eq!(bip_conf, 0, "bipartite chain should achieve 0 conflicts");
     }
 }

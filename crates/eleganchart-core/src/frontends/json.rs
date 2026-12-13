@@ -1,17 +1,58 @@
 use std::collections::BTreeSet;
 
-use serde_json::{Map, Value};
+use serde::Deserialize;
+use serde_json::Value;
 
+use crate::delta::{parse_json_delta_value};
+use crate::document::DiagramDocument;
 use crate::editorial::types::{
     Direction, EditorialCard, EditorialEdge, EditorialLedgerEntry, EditorialLegendItem,
     EditorialMetric, EditorialNode, EditorialPage, EditorialPhaseColor, EditorialSection,
     EditorialTone, LegendKind,
 };
+use crate::er::parse_json_er;
+use crate::frontends::excalidraw_in::parse_excalidraw_value;
+use crate::gantt::parse_json_gantt;
+use crate::gitgraph::parse_json_gitgraph;
+use crate::packet::parse_json_packet_value;
+use crate::quadrant::parse_json_quadrant;
+use crate::sankey::parse_json_sankey;
+use crate::sequence::parse_json_sequence;
+use crate::swimlane::parse_json_swimlane_value;
+use crate::timeline::{parse_json_layers, parse_json_timeline};
+use crate::xychart::{parse_json_pie_value, parse_json_xychart_value};
 
-#[derive(Debug, Clone)]
-pub enum ParsedJsonInput {
-    Section(EditorialSection),
-    Page(EditorialPage),
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSection {
+    id: Option<String>,
+    title: Option<String>,
+    subtitle: Option<String>,
+    direction: Option<String>,
+    nodes: Vec<Value>,
+    edges: Vec<EditorialEdge>,
+    legend: Option<Vec<EditorialLegendItem>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPage {
+    title: Option<String>,
+    eyebrow: Option<String>,
+    subtitle: Option<String>,
+    metrics: Option<Vec<EditorialMetric>>,
+    sections: Vec<RawSection>,
+    cards_heading: Option<String>,
+    cards_meta: Option<String>,
+    cards: Option<Vec<EditorialCard>>,
+    ledger_heading: Option<String>,
+    ledger_meta: Option<String>,
+    ledger: Option<Vec<EditorialLedgerEntry>>,
+    notes_heading: Option<String>,
+    notes: Option<Vec<String>>,
+    transitions_heading: Option<String>,
+    footer_left: Option<String>,
+    footer_right: Option<String>,
 }
 
 fn phase_label_fallback(c: EditorialPhaseColor) -> &'static str {
@@ -26,62 +67,32 @@ fn phase_label_fallback(c: EditorialPhaseColor) -> &'static str {
     }
 }
 
+fn legend_item(
+    label: impl Into<String>, tone: EditorialTone, kind: Option<LegendKind>,
+    phase_color: Option<EditorialPhaseColor>, thick: Option<bool>,
+) -> EditorialLegendItem {
+    EditorialLegendItem { label: label.into(), tone, kind, phase_color, dashed: None, dotted: None, thick }
+}
+
 pub fn infer_section_legend(section: &EditorialSection) -> Vec<EditorialLegendItem> {
     let mut legend = Vec::new();
     if section.nodes.iter().any(|n| n.start == Some(true)) {
-        legend.push(EditorialLegendItem {
-            label: "Initial state".to_string(),
-            tone: EditorialTone::Default,
-            kind: Some(LegendKind::Start),
-            phase_color: None,
-            dashed: None,
-            dotted: None,
-            thick: None,
-        });
+        legend.push(legend_item("Initial state", EditorialTone::Default, Some(LegendKind::Start), None, None));
     }
     if section.nodes.iter().any(|n| n.end == Some(true)) {
-        legend.push(EditorialLegendItem {
-            label: "Terminal state".to_string(),
-            tone: EditorialTone::Default,
-            kind: Some(LegendKind::End),
-            phase_color: None,
-            dashed: None,
-            dotted: None,
-            thick: None,
-        });
+        legend.push(legend_item("Terminal state", EditorialTone::Default, Some(LegendKind::End), None, None));
     }
 
     let mut seen_phases: Vec<EditorialPhaseColor> = Vec::new();
     let mut has_uncolored_default = false;
     for n in &section.nodes {
-        let is_healthy = matches!(
-            n.tone,
-            None | Some(EditorialTone::Default) | Some(EditorialTone::Muted)
-        );
+        let is_healthy = matches!(n.tone, None | Some(EditorialTone::Default) | Some(EditorialTone::Muted));
         if let Some(pc) = n.phase_color.filter(|_| is_healthy) {
             if !seen_phases.contains(&pc) {
                 seen_phases.push(pc);
-                let sub_label = n
-                    .sublabel
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| {
-                        n.sublabel_lines
-                            .as_ref()
-                            .and_then(|v| v.first())
-                            .map(String::as_str)
-                    });
-                legend.push(EditorialLegendItem {
-                    label: sub_label
-                        .map(str::to_string)
-                        .unwrap_or_else(|| phase_label_fallback(pc).to_string()),
-                    tone: EditorialTone::Default,
-                    kind: None,
-                    phase_color: Some(pc),
-                    dashed: None,
-                    dotted: None,
-                    thick: None,
-                });
+                let sub_label = n.sublabel.as_deref().filter(|s| !s.is_empty())
+                    .or_else(|| n.sublabel_lines.as_ref().and_then(|v| v.first()).map(String::as_str));
+                legend.push(legend_item(sub_label.unwrap_or_else(|| phase_label_fallback(pc)), EditorialTone::Default, None, Some(pc), None));
             }
         } else if is_healthy {
             has_uncolored_default = true;
@@ -89,303 +100,126 @@ pub fn infer_section_legend(section: &EditorialSection) -> Vec<EditorialLegendIt
     }
 
     if has_uncolored_default
-        || (seen_phases.is_empty()
-            && section
-                .nodes
-                .iter()
-                .any(|n| matches!(n.tone, None | Some(EditorialTone::Default))))
+        || (seen_phases.is_empty() && section.nodes.iter().any(|n| matches!(n.tone, None | Some(EditorialTone::Default))))
     {
-        legend.push(EditorialLegendItem {
-            label: "State".to_string(),
-            tone: EditorialTone::Default,
-            kind: None,
-            phase_color: None,
-            dashed: None,
-            dotted: None,
-            thick: None,
-        });
+        legend.push(legend_item("State", EditorialTone::Default, None, None, None));
     }
-    if section
-        .edges
-        .iter()
-        .any(|e| e.tone == Some(EditorialTone::Link))
-    {
-        legend.push(EditorialLegendItem {
-            label: "Highlighted path".to_string(),
-            tone: EditorialTone::Link,
-            kind: Some(LegendKind::Edge),
-            phase_color: None,
-            dashed: None,
-            dotted: None,
-            thick: Some(true),
-        });
+    if section.edges.iter().any(|e| e.tone == Some(EditorialTone::Link)) {
+        legend.push(legend_item("Highlighted path", EditorialTone::Link, Some(LegendKind::Edge), None, Some(true)));
     }
-    if section
-        .nodes
-        .iter()
-        .any(|n| n.tone == Some(EditorialTone::Warn))
-    {
-        legend.push(EditorialLegendItem {
-            label: "Warning".to_string(),
-            tone: EditorialTone::Warn,
-            kind: None,
-            phase_color: None,
-            dashed: None,
-            dotted: None,
-            thick: None,
-        });
-    }
-    if section
-        .nodes
-        .iter()
-        .any(|n| n.tone == Some(EditorialTone::Focal))
-    {
-        legend.push(EditorialLegendItem {
-            label: "Focal / error".to_string(),
-            tone: EditorialTone::Focal,
-            kind: None,
-            phase_color: None,
-            dashed: None,
-            dotted: None,
-            thick: None,
-        });
-    }
-    if section
-        .nodes
-        .iter()
-        .any(|n| n.tone == Some(EditorialTone::Closed))
-    {
-        legend.push(EditorialLegendItem {
-            label: "Closed / verified".to_string(),
-            tone: EditorialTone::Closed,
-            kind: None,
-            phase_color: None,
-            dashed: None,
-            dotted: None,
-            thick: None,
-        });
+    for (tone, label) in [
+        (EditorialTone::Warn, "Warning"),
+        (EditorialTone::Focal, "Focal / error"),
+        (EditorialTone::Closed, "Closed / verified"),
+    ] {
+        if section.nodes.iter().any(|n| n.tone == Some(tone)) {
+            legend.push(legend_item(label, tone, None, None, None));
+        }
     }
     legend
 }
 
-fn normalize_section(raw: &Map<String, Value>, label: &str) -> Result<EditorialSection, String> {
-    let raw_nodes = raw
-        .get("nodes")
-        .and_then(Value::as_array)
-        .ok_or_else(|| format!("{label}: expected a \"nodes\" array."))?;
-    let raw_edges = raw
-        .get("edges")
-        .and_then(Value::as_array)
-        .ok_or_else(|| format!("{label}: expected an \"edges\" array."))?;
+fn normalize_section(raw: RawSection, label: &str) -> Result<EditorialSection, String> {
+    let mut nodes = Vec::with_capacity(raw.nodes.len());
+    let mut node_ids = BTreeSet::new();
 
-    let mut nodes: Vec<EditorialNode> = Vec::with_capacity(raw_nodes.len());
-    let mut node_ids: BTreeSet<String> = BTreeSet::new();
-
-    for (idx, item) in raw_nodes.iter().enumerate() {
-        let obj = item
-            .as_object()
-            .ok_or_else(|| format!("{label}: nodes[{idx}] must be an object."))?;
-        let id = obj
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| format!("{label}: nodes[{idx}].id must be a non-empty string."))?;
-        let mut normalized_obj = obj.clone();
-        let effective_label = obj
-            .get("label")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(id)
+    for (idx, item) in raw.nodes.into_iter().enumerate() {
+        let mut obj = match item {
+            Value::Object(map) => map,
+            _ => return Err(format!("{label}: nodes[{idx}] must be an object.")),
+        };
+        let id = obj.get("id").and_then(Value::as_str).filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| format!("{label}: nodes[{idx}].id must be a non-empty string."))?
             .to_string();
-        normalized_obj.insert("label".to_string(), Value::String(effective_label));
-        let node: EditorialNode = serde_json::from_value(Value::Object(normalized_obj))
+        if !obj.get("label").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
+            obj.insert("label".into(), Value::String(id));
+        }
+        let node: EditorialNode = serde_json::from_value(Value::Object(obj))
             .map_err(|e| format!("{label}: invalid nodes[{idx}]: {e}"))?;
         node_ids.insert(node.id.clone());
         nodes.push(node);
     }
 
-    let mut edges: Vec<EditorialEdge> = Vec::with_capacity(raw_edges.len());
-    for (idx, item) in raw_edges.iter().enumerate() {
-        let obj = item
-            .as_object()
-            .ok_or_else(|| format!("{label}: edges[{idx}] must be an object."))?;
-        let from = obj.get("from").and_then(Value::as_str).ok_or_else(|| {
-            format!("{label}: edges[{idx}] must have string \"from\" and \"to\".")
-        })?;
-        let to = obj.get("to").and_then(Value::as_str).ok_or_else(|| {
-            format!("{label}: edges[{idx}] must have string \"from\" and \"to\".")
-        })?;
-        if !node_ids.contains(from) || !node_ids.contains(to) {
-            return Err(format!(
-                "{label}: edges[{idx}] ({from} -> {to}) references an undeclared node id."
-            ));
+    for (idx, edge) in raw.edges.iter().enumerate() {
+        if !node_ids.contains(&edge.from) || !node_ids.contains(&edge.to) {
+            return Err(format!("{label}: edges[{idx}] ({} -> {}) references an undeclared node id.", edge.from, edge.to));
         }
-        let edge: EditorialEdge = serde_json::from_value(Value::Object(obj.clone()))
-            .map_err(|e| format!("{label}: invalid edges[{idx}]: {e}"))?;
-        edges.push(edge);
     }
 
-    let dir = match raw.get("direction").and_then(Value::as_str) {
-        Some("TD") => Direction::TD,
-        _ => Direction::LR,
-    };
-    let id = raw
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("diagram")
-        .to_string();
-    let title = raw
-        .get("title")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let subtitle = raw
-        .get("subtitle")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-
-    let explicit_legend = raw.get("legend").and_then(Value::as_array);
-    let legend = match explicit_legend {
-        Some(arr) => serde_json::from_value::<Vec<EditorialLegendItem>>(Value::Array(arr.clone()))
-            .map_err(|e| format!("{label}: invalid legend: {e}"))?,
-        None => Vec::new(),
-    };
-
+    let has_explicit_legend = raw.legend.is_some();
     let mut sec = EditorialSection {
-        id,
-        title,
-        subtitle,
-        direction: dir,
+        id: raw.id.filter(|s| !s.is_empty()).unwrap_or_else(|| "diagram".into()),
+        title: raw.title,
+        subtitle: raw.subtitle,
+        direction: if raw.direction.as_deref() == Some("TD") { Direction::TD } else { Direction::LR },
         diagram_kind: None,
         nodes,
-        edges,
-        legend,
+        edges: raw.edges,
+        legend: raw.legend.unwrap_or_default(),
     };
-    if explicit_legend.is_none() {
+    if !has_explicit_legend {
         sec.legend = infer_section_legend(&sec);
     }
     Ok(sec)
 }
 
-pub fn parse_json_input(raw: &str) -> Result<ParsedJsonInput, String> {
-    let parsed: Value =
-        serde_json::from_str(raw).map_err(|e| format!("Invalid JSON input: {e}"))?;
+pub fn parse_json_input(raw: &str) -> Result<DiagramDocument, String> {
+    let parsed: Value = serde_json::from_str(raw).map_err(|e| format!("Invalid JSON input: {e}"))?;
     let obj = parsed.as_object().ok_or_else(|| {
         "JSON input must be an object describing either a section ({ nodes, edges }) or a page ({ sections, metrics, ... }).".to_string()
     })?;
 
+    if obj.get("type").and_then(Value::as_str) == Some("excalidraw") && obj.get("elements").is_some() {
+        return parse_excalidraw_value(&parsed);
+    }
+
     if let Some(kind) = obj.get("kind").and_then(Value::as_str) {
-        if matches!(
-            kind,
-            "sequence" | "er" | "class" | "timeline" | "layers"
-        ) {
-            return Err(format!(
-                "Diagram kind \"{kind}\" is scheduled for Milestone 2 in Rust."
-            ));
+        match kind {
+            "sequence" => return Ok(DiagramDocument::Sequence(parse_json_sequence(&parsed)?)),
+            "er" | "class" => return Ok(DiagramDocument::Er(parse_json_er(&parsed)?)),
+            "timeline" => return Ok(DiagramDocument::Timeline(parse_json_timeline(&parsed)?)),
+            "layers" => return Ok(DiagramDocument::Layers(parse_json_layers(&parsed)?)),
+            "gantt" => return Ok(DiagramDocument::Gantt(parse_json_gantt(&parsed)?)),
+            "sankey" => return Ok(DiagramDocument::Sankey(parse_json_sankey(&parsed)?)),
+            "quadrant" => return Ok(DiagramDocument::Quadrant(parse_json_quadrant(&parsed)?)),
+            "gitgraph" | "gitGraph" => return Ok(DiagramDocument::GitGraph(parse_json_gitgraph(&parsed)?)),
+            "delta" => return Ok(DiagramDocument::Delta(parse_json_delta_value(&parsed)?)),
+            "swimlane" => return Ok(DiagramDocument::Swimlane(parse_json_swimlane_value(&parsed)?)),
+            "packet" => return Ok(DiagramDocument::Packet(parse_json_packet_value(&parsed)?)),
+            "xychart" => return Ok(DiagramDocument::XyChart(parse_json_xychart_value(&parsed)?)),
+            "pie" => return Ok(DiagramDocument::Pie(parse_json_pie_value(&parsed)?)),
+            _ => {}
         }
     }
 
-    if let Some(Value::Array(raw_sections)) = obj.get("sections") {
-        if raw_sections.is_empty() {
+    if obj.get("sections").is_some_and(Value::is_array) {
+        let p: RawPage = serde_json::from_value(parsed).map_err(|e| format!("JSON page input: {e}"))?;
+        if p.sections.is_empty() {
             return Err("JSON page input: \"sections\" array must not be empty.".to_string());
         }
-        let mut sections = Vec::with_capacity(raw_sections.len());
-        for (i, s) in raw_sections.iter().enumerate() {
-            let s_obj = s
-                .as_object()
-                .ok_or_else(|| format!("JSON page input: sections[{i}] must be an object."))?;
-            sections.push(normalize_section(s_obj, &format!("sections[{i}]"))?);
-        }
-
-        let metrics: Vec<EditorialMetric> = match obj.get("metrics") {
-            Some(Value::Array(arr)) => serde_json::from_value(Value::Array(arr.clone()))
-                .map_err(|e| format!("JSON page input: invalid metrics: {e}"))?,
-            _ => Vec::new(),
-        };
-        let cards: Option<Vec<EditorialCard>> = match obj.get("cards") {
-            Some(Value::Array(arr)) => Some(
-                serde_json::from_value(Value::Array(arr.clone()))
-                    .map_err(|e| format!("JSON page input: invalid cards: {e}"))?,
-            ),
-            _ => None,
-        };
-        let ledger: Option<Vec<EditorialLedgerEntry>> = match obj.get("ledger") {
-            Some(Value::Array(arr)) => Some(
-                serde_json::from_value(Value::Array(arr.clone()))
-                    .map_err(|e| format!("JSON page input: invalid ledger: {e}"))?,
-            ),
-            _ => None,
-        };
-        let notes: Option<Vec<String>> = match obj.get("notes") {
-            Some(Value::Array(arr)) => Some(
-                serde_json::from_value(Value::Array(arr.clone()))
-                    .map_err(|e| format!("JSON page input: invalid notes: {e}"))?,
-            ),
-            _ => None,
-        };
-
-        let page = EditorialPage {
-            title: obj
-                .get("title")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Diagram")
-                .to_string(),
-            eyebrow: obj
-                .get("eyebrow")
-                .and_then(Value::as_str)
-                .unwrap_or("ELEGANCHART")
-                .to_string(),
-            subtitle: obj
-                .get("subtitle")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            metrics,
+        let sections = p.sections.into_iter().enumerate()
+            .map(|(i, s)| normalize_section(s, &format!("sections[{i}]")))
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(DiagramDocument::Page(EditorialPage {
+            title: p.title.filter(|s| !s.is_empty()).unwrap_or_else(|| "Diagram".into()),
+            eyebrow: p.eyebrow.unwrap_or_else(|| "ELEGANCHART".into()),
+            subtitle: p.subtitle.unwrap_or_default(),
+            metrics: p.metrics.unwrap_or_default(),
             sections,
-            cards_heading: obj
-                .get("cardsHeading")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            cards_meta: obj
-                .get("cardsMeta")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            cards,
-            ledger_heading: obj
-                .get("ledgerHeading")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            ledger_meta: obj
-                .get("ledgerMeta")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            ledger,
-            notes_heading: obj
-                .get("notesHeading")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            notes,
-            transitions_heading: obj
-                .get("transitionsHeading")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            footer_left: obj
-                .get("footerLeft")
-                .and_then(Value::as_str)
-                .unwrap_or("Generated by eleganchart")
-                .to_string(),
-            footer_right: obj
-                .get("footerRight")
-                .and_then(Value::as_str)
-                .unwrap_or("Offline self-contained")
-                .to_string(),
-        };
-        return Ok(ParsedJsonInput::Page(page));
+            cards_heading: p.cards_heading,
+            cards_meta: p.cards_meta,
+            cards: p.cards,
+            ledger_heading: p.ledger_heading,
+            ledger_meta: p.ledger_meta,
+            ledger: p.ledger,
+            notes_heading: p.notes_heading,
+            notes: p.notes,
+            transitions_heading: p.transitions_heading,
+            footer_left: p.footer_left.unwrap_or_else(|| "Generated by eleganchart".into()),
+            footer_right: p.footer_right.unwrap_or_else(|| "Offline self-contained".into()),
+        }));
     }
 
-    Ok(ParsedJsonInput::Section(normalize_section(
-        obj,
-        "JSON diagram",
-    )?))
+    let raw_section: RawSection = serde_json::from_value(parsed).map_err(|e| format!("JSON diagram: {e}"))?;
+    Ok(DiagramDocument::Section(normalize_section(raw_section, "JSON diagram")?))
 }

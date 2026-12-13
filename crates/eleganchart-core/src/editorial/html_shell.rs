@@ -1,7 +1,74 @@
-use crate::profiles::{resolve_render_options, theme_profile_html_css, RenderOptions, ThemeMode};
+use crate::profiles::{resolve_render_options, theme_profile_html_css, RenderOptions};
 
 use super::geometry::{esc_xml, FONT_MONO, FONT_SANS};
-use super::types::{EditorialTone, HtmlShellPage};
+use super::types::{EditorialMetric, EditorialTone, HtmlDiagramBlock, HtmlShellPage};
+
+pub struct SingleDiagramHtml<'a> {
+    pub title: &'a str,
+    pub eyebrow: &'a str,
+    pub subtitle: &'a str,
+    pub block_title: Option<&'a str>,
+    pub block_meta: &'a str,
+    pub svg: &'a str,
+    pub metrics: Vec<EditorialMetric>,
+    pub table_heading: &'a str,
+    pub table_headers: &'a [&'a str],
+    pub table_rows: Option<Vec<Vec<String>>>,
+    pub footer_left: &'a str,
+    pub footer_right: &'a str,
+}
+
+pub fn html_metric(
+    label: impl Into<String>,
+    value: impl ToString,
+    note: Option<String>,
+    focal: bool,
+) -> EditorialMetric {
+    EditorialMetric {
+        label: label.into(),
+        value: value.to_string(),
+        note,
+        focal: focal.then_some(true),
+    }
+}
+
+pub fn render_single_diagram_html(
+    spec: SingleDiagramHtml<'_>,
+    options: Option<&RenderOptions>,
+) -> Result<String, String> {
+    let inline_svg = spec
+        .svg
+        .strip_prefix("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+        .unwrap_or(spec.svg)
+        .to_string();
+    render_html_shell(
+        &HtmlShellPage {
+            title: spec.title.to_string(),
+            eyebrow: spec.eyebrow.to_string(),
+            subtitle: spec.subtitle.to_string(),
+            metrics: spec.metrics,
+            blocks: vec![HtmlDiagramBlock {
+                title: spec.block_title.unwrap_or(spec.title).to_string(),
+                meta: spec.block_meta.to_string(),
+                svg: inline_svg,
+            }],
+            cards_heading: None,
+            cards_meta: None,
+            cards: None,
+            ledger_heading: None,
+            ledger_meta: None,
+            ledger: None,
+            notes_heading: None,
+            notes: None,
+            table_heading: Some(spec.table_heading.to_string()),
+            table_headers: Some(spec.table_headers.iter().map(|s| (*s).to_string()).collect()),
+            table_rows: spec.table_rows,
+            footer_left: spec.footer_left.to_string(),
+            footer_right: spec.footer_right.to_string(),
+        },
+        options,
+    )
+}
 
 fn match_rule_badge(title: &str) -> Option<&str> {
     let bytes = title.as_bytes();
@@ -26,11 +93,7 @@ pub fn render_html_shell(
     let resolved = resolve_render_options(options)?;
     let theme_mode = resolved.theme;
     let resolved_profile = resolved.profile.as_ref();
-    let html_theme_attr = match theme_mode {
-        ThemeMode::Light => " data-theme=\"light\"",
-        ThemeMode::Dark => " data-theme=\"dark\"",
-        ThemeMode::Auto => "",
-    };
+    let html_theme_attr = theme_mode.data_theme_attr();
     let theme_str = theme_mode.as_str();
     let mut chars = theme_str.chars();
     let theme_label = match chars.next() {
@@ -98,14 +161,15 @@ pub fn render_html_shell(
         .collect::<Vec<_>>()
         .join("\n\n    ");
 
+    let meta_span = |m: Option<&str>| {
+        m.filter(|s| !s.is_empty())
+            .map(|m| format!("<span class=\"section-meta\">{}</span>", esc_xml(m)))
+            .unwrap_or_default()
+    };
+
     let cards_html = if let Some(cards) = page.cards.as_ref().filter(|c| !c.is_empty()) {
         let heading = page.cards_heading.as_deref().unwrap_or("Findings");
-        let meta_html = page
-            .cards_meta
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .map(|m| format!("<span class=\"section-meta\">{}</span>", esc_xml(m)))
-            .unwrap_or_default();
+        let meta_html = meta_span(page.cards_meta.as_deref());
         let items = cards
             .iter()
             .map(|c| {
@@ -160,77 +224,27 @@ pub fn render_html_shell(
     };
 
     let ledger_html = if let Some(ledger) = page.ledger.as_ref().filter(|l| !l.is_empty()) {
-        let heading = page
-            .ledger_heading
-            .as_deref()
-            .unwrap_or("Verification Ledger");
-        let meta_html = page
-            .ledger_meta
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .map(|m| format!("<span class=\"section-meta\">{}</span>", esc_xml(m)))
-            .unwrap_or_default();
+        let heading = page.ledger_heading.as_deref().unwrap_or("Verification Ledger");
+        let meta_html = meta_span(page.ledger_meta.as_deref());
+        let ledger_codes = |label: &str, vals: Option<&Vec<String>>| {
+            vals.filter(|v| !v.is_empty()).map(|vs| {
+                let codes = vs.iter().map(|v| format!("<code>{}</code>", esc_xml(v))).collect::<Vec<_>>().join(" ");
+                format!("<div class=\"ledger-row\"><span class=\"ledger-key\">{label}</span>{codes}</div>")
+            }).unwrap_or_default()
+        };
         let items = ledger
             .iter()
             .map(|item| {
                 let tone = item.tone.unwrap_or(EditorialTone::Default).as_str();
-                let kind_html = item
-                    .kind
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .map(|k| format!("<span class=\"ledger-kind\">{}</span>", esc_xml(k)))
-                    .unwrap_or_default();
-                let stmt_html = item
-                    .statement
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .map(|st| format!("<pre class=\"ledger-code\">{}</pre>", esc_xml(st)))
-                    .unwrap_or_default();
-                let given_html = item
-                    .given
-                    .as_ref()
-                    .filter(|g| !g.is_empty())
-                    .map(|gs| {
-                        let codes = gs
-                            .iter()
-                            .map(|g| format!("<code>{}</code>", esc_xml(g)))
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        format!("<div class=\"ledger-row\"><span class=\"ledger-key\">Given</span>{codes}</div>")
-                    })
-                    .unwrap_or_default();
-                let uses_html = item
-                    .uses
-                    .as_ref()
-                    .filter(|u| !u.is_empty())
-                    .map(|us| {
-                        let codes = us
-                            .iter()
-                            .map(|u| format!("<code>{}</code>", esc_xml(u)))
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        format!("<div class=\"ledger-row\"><span class=\"ledger-key\">Uses</span>{codes}</div>")
-                    })
-                    .unwrap_or_default();
-                let note_html = item
-                    .note
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .map(|n| format!("<p>{}</p>", esc_xml(n)))
-                    .unwrap_or_default();
-                let tactics_html = item
-                    .tactics
-                    .as_ref()
-                    .filter(|t| !t.is_empty())
-                    .map(|ts| {
-                        let plural = if ts.len() == 1 { "" } else { "s" };
-                        format!(
-                            "<details class=\"ledger-details\"><summary>Tactics ({} step{plural})</summary><pre class=\"ledger-code\">{}</pre></details>",
-                            ts.len(),
-                            esc_xml(&ts.join("\n"))
-                        )
-                    })
-                    .unwrap_or_default();
+                let kind_html = item.kind.as_deref().filter(|s| !s.is_empty()).map(|k| format!("<span class=\"ledger-kind\">{}</span>", esc_xml(k))).unwrap_or_default();
+                let stmt_html = item.statement.as_deref().filter(|s| !s.is_empty()).map(|st| format!("<pre class=\"ledger-code\">{}</pre>", esc_xml(st))).unwrap_or_default();
+                let given_html = ledger_codes("Given", item.given.as_ref());
+                let uses_html = ledger_codes("Uses", item.uses.as_ref());
+                let note_html = item.note.as_deref().filter(|s| !s.is_empty()).map(|n| format!("<p>{}</p>", esc_xml(n))).unwrap_or_default();
+                let tactics_html = item.tactics.as_ref().filter(|t| !t.is_empty()).map(|ts| {
+                    let plural = if ts.len() == 1 { "" } else { "s" };
+                    format!("<details class=\"ledger-details\"><summary>Tactics ({} step{plural})</summary><pre class=\"ledger-code\">{}</pre></details>", ts.len(), esc_xml(&ts.join("\n")))
+                }).unwrap_or_default();
                 format!(
                     "<article class=\"ledger-entry tone-{tone}\">\n          <div class=\"ledger-head\">\n            <span class=\"ledger-index\">{}</span>\n            <span class=\"ledger-title\">{}</span>\n            {kind_html}\n          </div>\n          {stmt_html}\n          {given_html}\n          {uses_html}\n          {note_html}\n          {tactics_html}\n        </article>",
                     esc_xml(&item.index),
@@ -316,447 +330,81 @@ pub fn render_html_shell(
   <title>{title}</title>
   <style>
     *, *::before, *::after {{ box-sizing: border-box; margin: 0; padding: 0; }}
-    :root {{
-      color-scheme: light dark;
-      --color-paper:       #f8fafc;
-      --color-paper-2:     #f1f5f9;
-      --color-card:        #ffffff;
-      --color-ink:         #0f172a;
-      --color-muted:       #475569;
-      --color-soft:        #64748b;
-      --color-rule:        #e2e8f0;
-      --color-accent:      #dc2626;
-      --color-accent-tint: #fef2f2;
-      --color-link:        #2563eb;
-      --font-sans:         {FONT_SANS};
-      --font-serif:        'Instrument Serif', 'Georgia', serif;
-      --font-mono:         {FONT_MONO};
-    }}
-    :root[data-theme="light"] {{
-      color-scheme: light;
-    }}
-    @media (prefers-color-scheme: dark) {{
-      :root:not([data-theme="light"]) {{
-        --color-paper:       #0b1120;
-        --color-paper-2:     #1e293b;
-        --color-card:        #0f172a;
-        --color-ink:         #f1f5f9;
-        --color-muted:       #94a3b8;
-        --color-soft:        #94a3b8;
-        --color-rule:        #1e293b;
-        --color-accent:      #f87171;
-        --color-accent-tint: #351419;
-        --color-link:        #60a5fa;
-      }}
-    }}
-    :root[data-theme="dark"] {{
-      color-scheme: dark;
-      --color-paper:       #0b1120;
-      --color-paper-2:     #1e293b;
-      --color-card:        #0f172a;
-      --color-ink:         #f1f5f9;
-      --color-muted:       #94a3b8;
-      --color-soft:        #94a3b8;
-      --color-rule:        #1e293b;
-      --color-accent:      #f87171;
-      --color-accent-tint: #351419;
-      --color-link:        #60a5fa;
-    }}{profile_css_block}
-
-    body {{
-      font-family: var(--font-sans);
-      background: var(--color-paper);
-      color: var(--color-ink);
-      line-height: 1.55;
-      padding: 2rem 1.5rem 3rem;
-    }}
-
-    .container {{
-      max-width: 1120px;
-      margin: 0 auto;
-      display: flex;
-      flex-direction: column;
-      gap: 1.5rem;
-    }}
-    .container > * {{
-      min-width: 0;
-      max-width: 100%;
-    }}
-
-    .header {{
-      border-bottom: 1px solid var(--color-rule);
-      padding-bottom: 1.25rem;
-    }}
-    .eyebrow {{
-      font-family: var(--font-mono);
-      font-size: 0.7rem;
-      font-weight: 600;
-      letter-spacing: 0.16em;
-      text-transform: uppercase;
-      color: var(--color-soft);
-      margin-bottom: 0.45rem;
-    }}
-    h1 {{
-      font-family: var(--font-serif);
-      font-size: clamp(1.75rem, 2.8vw + 0.75rem, 2.4rem);
-      font-weight: 400;
-      letter-spacing: -0.02em;
-      line-height: 1.1;
-      color: var(--color-ink);
-      margin-bottom: 0.45rem;
-    }}
-    .subtitle {{
-      font-size: 0.95rem;
-      color: var(--color-muted);
-      max-width: 72ch;
-      margin-bottom: 1rem;
-    }}
-
-    .metrics {{
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-      gap: 0.75rem;
-    }}
-    .metric {{
-      background: var(--color-card);
-      border: 1px solid var(--color-rule);
-      border-radius: 8px;
-      padding: 0.75rem 0.95rem;
-    }}
-    .metric.focal {{
-      background: var(--color-accent-tint);
-      border-color: rgba(220,38,38,0.45);
-    }}
-    .metric-label {{
-      font-family: var(--font-mono);
-      font-size: 0.68rem;
-      letter-spacing: 0.12em;
-      text-transform: uppercase;
-      color: var(--color-soft);
-      margin-bottom: 0.2rem;
-    }}
+    :root {{ color-scheme: light dark; --color-paper: #f8fafc; --color-paper-2: #f1f5f9; --color-card: #ffffff; --color-ink: #0f172a; --color-muted: #475569; --color-soft: #64748b; --color-rule: #e2e8f0; --color-accent: #dc2626; --color-accent-tint: #fef2f2; --color-link: #2563eb; --font-sans: {FONT_SANS}; --font-serif: 'Instrument Serif', 'Georgia', serif; --font-mono: {FONT_MONO}; }}
+    :root[data-theme="light"] {{ color-scheme: light; }}
+    @media (prefers-color-scheme: dark) {{ :root:not([data-theme="light"]) {{ --color-paper: #0b1120; --color-paper-2: #1e293b; --color-card: #0f172a; --color-ink: #f1f5f9; --color-muted: #94a3b8; --color-soft: #94a3b8; --color-rule: #1e293b; --color-accent: #f87171; --color-accent-tint: #351419; --color-link: #60a5fa; }} }}
+    :root[data-theme="dark"] {{ color-scheme: dark; --color-paper: #0b1120; --color-paper-2: #1e293b; --color-card: #0f172a; --color-ink: #f1f5f9; --color-muted: #94a3b8; --color-soft: #94a3b8; --color-rule: #1e293b; --color-accent: #f87171; --color-accent-tint: #351419; --color-link: #60a5fa; }}{profile_css_block}
+    body {{ font-family: var(--font-sans); background: var(--color-paper); color: var(--color-ink); line-height: 1.55; padding: 2rem 1.5rem 3rem; }}
+    .container {{ max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 1.5rem; }}
+    .container > * {{ min-width: 0; max-width: 100%; }}
+    .header {{ border-bottom: 1px solid var(--color-rule); padding-bottom: 1.25rem; }}
+    .eyebrow {{ font-family: var(--font-mono); font-size: 0.7rem; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase; color: var(--color-soft); margin-bottom: 0.45rem; }}
+    h1 {{ font-family: var(--font-serif); font-size: clamp(1.75rem, 2.8vw + 0.75rem, 2.4rem); font-weight: 400; letter-spacing: -0.02em; line-height: 1.1; color: var(--color-ink); margin-bottom: 0.45rem; }}
+    .subtitle {{ font-size: 0.95rem; color: var(--color-muted); max-width: 72ch; margin-bottom: 1rem; }}
+    .metrics {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.75rem; }}
+    .metric {{ background: var(--color-card); border: 1px solid var(--color-rule); border-radius: 8px; padding: 0.75rem 0.95rem; }}
+    .metric.focal {{ background: var(--color-accent-tint); border-color: rgba(220,38,38,0.45); }}
+    .metric-label {{ font-family: var(--font-mono); font-size: 0.68rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-soft); margin-bottom: 0.2rem; }}
     .metric.focal .metric-label {{ color: var(--color-accent); }}
-    .metric-value {{
-      font-family: var(--font-serif);
-      font-size: 1.5rem;
-      line-height: 1.1;
-      color: var(--color-ink);
-    }}
-    .metric-note {{
-      font-size: 0.76rem;
-      color: var(--color-muted);
-      margin-top: 0.15rem;
-    }}
-
-    .section-head {{
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: baseline;
-      gap: 0.75rem;
-      margin-bottom: 0.75rem;
-    }}
-    h2 {{
-      font-family: var(--font-serif);
-      font-size: 1.4rem;
-      font-weight: 400;
-      letter-spacing: -0.015em;
-      color: var(--color-ink);
-    }}
-    .section-meta {{
-      font-family: var(--font-mono);
-      font-size: 0.72rem;
-      color: var(--color-soft);
-    }}
-    .toolbar {{
-      display: inline-flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 0.45rem;
-      margin-left: auto;
-    }}
-    .tool-btn {{
-      font-family: var(--font-mono);
-      font-size: 0.7rem;
-      font-weight: 500;
-      color: var(--color-muted);
-      background: var(--color-card);
-      border: 1px solid var(--color-rule);
-      border-radius: 6px;
-      padding: 0.28rem 0.58rem;
-      cursor: pointer;
-      transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
-    }}
-    .tool-btn:hover {{
-      color: var(--color-ink);
-      border-color: var(--color-soft);
-      background: var(--color-paper-2);
-    }}
+    .metric-value {{ font-family: var(--font-serif); font-size: 1.5rem; line-height: 1.1; color: var(--color-ink); }}
+    .metric-note {{ font-size: 0.76rem; color: var(--color-muted); margin-top: 0.15rem; }}
+    .section-head {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0.75rem; margin-bottom: 0.75rem; }}
+    h2 {{ font-family: var(--font-serif); font-size: 1.4rem; font-weight: 400; letter-spacing: -0.015em; color: var(--color-ink); }}
+    .section-meta {{ font-family: var(--font-mono); font-size: 0.72rem; color: var(--color-soft); }}
+    .toolbar {{ display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; margin-left: auto; }}
+    .tool-btn {{ font-family: var(--font-mono); font-size: 0.7rem; font-weight: 500; color: var(--color-muted); background: var(--color-card); border: 1px solid var(--color-rule); border-radius: 6px; padding: 0.28rem 0.58rem; cursor: pointer; transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease; }}
+    .tool-btn:hover {{ color: var(--color-ink); border-color: var(--color-soft); background: var(--color-paper-2); }}
     .tool-btn[hidden] {{ display: none; }}
     .card.is-filterable {{ cursor: pointer; transition: box-shadow 0.15s ease, transform 0.12s ease; }}
     .card.is-filterable:hover {{ transform: translateY(-1px); }}
     .card.is-active {{ box-shadow: 0 0 0 2px var(--color-accent); }}
-    @media print {{ .toolbar {{ display: none; }} }}
-
-    .diagram-frame {{
-      background: var(--color-card);
-      border: 1px solid var(--color-rule);
-      border-radius: 10px;
-      padding: 0.75rem;
-    }}
-    .diagram-container {{
-      width: 100%;
-      overflow-x: auto;
-    }}
-    .diagram-container svg {{
-      width: 100%;
-      height: auto;
-      display: block;
-    }}
-    .diagram-container svg .node {{
-      cursor: pointer;
-      transition: opacity 0.15s ease;
-    }}
-    .diagram-container svg .edge,
-    .diagram-container svg .edge-label {{
-      cursor: pointer;
-      transition: opacity 0.15s ease;
-    }}
-    .diagram-container svg.is-hovering .edge:not(.is-dim) path.edge-stroke {{
-      stroke-width: 2.5px;
-    }}
-    .diagram-container svg.is-hovering .node.is-dim,
-    .diagram-container svg.is-hovering .edge.is-dim,
-    .diagram-container svg.is-hovering .edge-label.is-dim {{
-      opacity: 0.22;
-    }}
-    @media print {{
-      .diagram-container {{ overflow-x: visible; }}
-      .diagram-container svg {{ min-width: 0 !important; }}
-    }}
-
-    .cards-asymmetric {{
-      display: grid;
-      grid-template-columns: 1.15fr 1fr 0.95fr;
-      gap: 1rem;
-    }}
-    .cards-two {{
-      display: grid;
-      grid-template-columns: 1.15fr 0.85fr;
-      gap: 1rem;
-    }}
-    .cards-one {{
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 1rem;
-    }}
-    @media (max-width: 900px) {{
-      .cards-asymmetric, .cards-two {{ grid-template-columns: 1fr; }}
-    }}
-
-    .card {{
-      background: var(--color-card);
-      border: 1px solid var(--color-rule);
-      border-radius: 8px;
-      padding: 1.1rem;
-      display: flex;
-      flex-direction: column;
-      gap: 0.65rem;
-    }}
-    .card.tone-focal {{ border-left: 3px solid var(--color-accent); }}
-    .card.tone-warn {{ border-left: 3px solid #d97706; }}
-    .card.tone-closed {{ border-left: 3px solid #059669; }}
-    .card-header {{
-      display: flex;
-      align-items: center;
-      gap: 0.55rem;
-      padding-bottom: 0.6rem;
-      border-bottom: 1px solid var(--color-rule);
-    }}
-    .card-dot {{
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      flex-shrink: 0;
-      background: var(--color-muted);
-    }}
+    @media print {{ .toolbar {{ display: none; }} .diagram-container {{ overflow-x: visible; }} .diagram-container svg {{ min-width: 0 !important; }} }}
+    .diagram-frame {{ background: var(--color-card); border: 1px solid var(--color-rule); border-radius: 10px; padding: 0.75rem; }}
+    .diagram-container {{ width: 100%; overflow-x: auto; }}
+    .diagram-container svg {{ width: 100%; height: auto; display: block; }}
+    .diagram-container svg .node, .diagram-container svg .edge, .diagram-container svg .edge-label {{ cursor: pointer; transition: opacity 0.15s ease; }}
+    .diagram-container svg.is-hovering .edge:not(.is-dim) path.edge-stroke {{ stroke-width: 2.5px; }}
+    .diagram-container svg.is-hovering .node.is-dim, .diagram-container svg.is-hovering .edge.is-dim, .diagram-container svg.is-hovering .edge-label.is-dim {{ opacity: 0.22; }}
+    .cards-asymmetric {{ display: grid; grid-template-columns: 1.15fr 1fr 0.95fr; gap: 1rem; }}
+    .cards-two {{ display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 1rem; }}
+    .cards-one {{ display: grid; grid-template-columns: 1fr; gap: 1rem; }}
+    @media (max-width: 900px) {{ .cards-asymmetric, .cards-two {{ grid-template-columns: 1fr; }} }}
+    .card {{ background: var(--color-card); border: 1px solid var(--color-rule); border-radius: 8px; padding: 1.1rem; display: flex; flex-direction: column; gap: 0.65rem; }}
+    .card.tone-focal, .ledger-entry.tone-focal {{ border-left: 3px solid var(--color-accent); }}
+    .card.tone-warn, .ledger-entry.tone-warn {{ border-left: 3px solid #d97706; }}
+    .card.tone-closed, .ledger-entry.tone-closed {{ border-left: 3px solid #059669; }}
+    .ledger-entry.tone-link {{ border-left: 3px solid var(--color-link); }}
+    .card-header {{ display: flex; align-items: center; gap: 0.55rem; padding-bottom: 0.6rem; border-bottom: 1px solid var(--color-rule); }}
+    .card-dot {{ width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--color-muted); }}
     .card-dot.focal {{ background: var(--color-accent); }}
     .card-dot.warn {{ background: #d97706; }}
     .card-dot.link {{ background: var(--color-link); }}
     .card-dot.closed {{ background: #059669; }}
-    .card h3 {{
-      font-family: var(--font-mono);
-      font-size: 0.84rem;
-      font-weight: 600;
-      color: var(--color-ink);
-    }}
-    .card p, .card li {{
-      font-size: 0.84rem;
-      color: var(--color-muted);
-    }}
-    .card ol {{
-      padding-left: 1.25rem;
-      display: grid;
-      gap: 0.2rem;
-    }}
-    .card ul {{
-      list-style: none;
-      display: grid;
-      gap: 0.3rem;
-    }}
-    .card ul li {{
-      padding-left: 0.85rem;
-      position: relative;
-    }}
-    .card ul li::before {{
-      content: '—';
-      position: absolute;
-      left: 0;
-      color: #cbd5e1;
-    }}
-    code {{
-      font-family: var(--font-mono);
-      font-size: 0.82em;
-      background: var(--color-paper-2);
-      padding: 1px 5px;
-      border-radius: 3px;
-    }}
-
-    .ledger-list {{
-      display: flex;
-      flex-direction: column;
-      gap: 0.75rem;
-    }}
-    .ledger-entry {{
-      background: var(--color-card);
-      border: 1px solid var(--color-rule);
-      border-radius: 8px;
-      padding: 0.9rem 1.05rem;
-      display: flex;
-      flex-direction: column;
-      gap: 0.5rem;
-    }}
-    .ledger-entry.tone-focal {{ border-left: 3px solid var(--color-accent); }}
-    .ledger-entry.tone-warn {{ border-left: 3px solid #d97706; }}
-    .ledger-entry.tone-link {{ border-left: 3px solid var(--color-link); }}
-    .ledger-entry.tone-closed {{ border-left: 3px solid #059669; }}
-    .ledger-head {{
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 0.5rem;
-    }}
-    .ledger-index {{
-      font-family: var(--font-mono);
-      font-size: 0.72rem;
-      font-weight: 600;
-      padding: 1px 6px;
-      border-radius: 4px;
-      background: var(--color-paper-2);
-      color: var(--color-ink);
-    }}
-    .ledger-title {{
-      font-family: var(--font-mono);
-      font-size: 0.84rem;
-      font-weight: 600;
-      color: var(--color-ink);
-    }}
-    .ledger-kind {{
-      margin-left: auto;
-      font-family: var(--font-mono);
-      font-size: 0.68rem;
-      letter-spacing: 0.1em;
-      text-transform: uppercase;
-      color: var(--color-soft);
-      border: 1px solid var(--color-rule);
-      padding: 1px 6px;
-      border-radius: 4px;
-    }}
-    .ledger-code {{
-      font-family: var(--font-mono);
-      font-size: 0.76rem;
-      line-height: 1.45;
-      background: var(--color-paper);
-      border: 1px solid var(--color-rule);
-      border-radius: 6px;
-      padding: 0.55rem 0.7rem;
-      overflow-x: auto;
-      white-space: pre-wrap;
-      word-break: break-word;
-      color: var(--color-ink);
-    }}
-    .ledger-row {{
-      font-size: 0.8rem;
-      color: var(--color-muted);
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.35rem 0.6rem;
-      align-items: baseline;
-    }}
-    .ledger-key {{
-      font-family: var(--font-mono);
-      font-size: 0.7rem;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--color-soft);
-    }}
-    .ledger-details {{
-      background: var(--color-paper);
-      padding: 0.45rem 0.65rem;
-    }}
-    .ledger-details summary {{
-      font-size: 0.74rem;
-      color: var(--color-muted);
-    }}
-    .ledger-details pre {{
-      margin-top: 0.45rem;
-    }}
-
-    details {{
-      background: var(--color-card);
-      border: 1px solid var(--color-rule);
-      border-radius: 8px;
-      padding: 0.9rem 1.1rem;
-    }}
-    summary {{
-      cursor: pointer;
-      font-family: var(--font-mono);
-      font-size: 0.8rem;
-      font-weight: 600;
-      color: var(--color-ink);
-    }}
-    table {{
-      width: 100%;
-      border-collapse: collapse;
-      margin-top: 0.75rem;
-      font-size: 0.8rem;
-    }}
-    th, td {{
-      text-align: left;
-      padding: 0.5rem 0.65rem;
-      border-bottom: 1px solid var(--color-rule);
-      vertical-align: top;
-    }}
-    th {{
-      font-family: var(--font-mono);
-      font-size: 0.68rem;
-      text-transform: uppercase;
-      letter-spacing: 0.1em;
-      color: var(--color-soft);
-      background: var(--color-paper-2);
-    }}
-
-    .footer {{
-      border-top: 1px solid var(--color-rule);
-      padding-top: 1rem;
-      font-family: var(--font-mono);
-      font-size: 0.72rem;
-      color: var(--color-soft);
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      gap: 0.75rem;
-    }}
+    .card h3 {{ font-family: var(--font-mono); font-size: 0.84rem; font-weight: 600; color: var(--color-ink); }}
+    .card p, .card li {{ font-size: 0.84rem; color: var(--color-muted); }}
+    .card ol {{ padding-left: 1.25rem; display: grid; gap: 0.2rem; }}
+    .card ul {{ list-style: none; display: grid; gap: 0.3rem; }}
+    .card ul li {{ padding-left: 0.85rem; position: relative; }}
+    .card ul li::before {{ content: '—'; position: absolute; left: 0; color: #cbd5e1; }}
+    code {{ font-family: var(--font-mono); font-size: 0.82em; background: var(--color-paper-2); padding: 1px 5px; border-radius: 3px; }}
+    .ledger-list {{ display: flex; flex-direction: column; gap: 0.75rem; }}
+    .ledger-entry {{ background: var(--color-card); border: 1px solid var(--color-rule); border-radius: 8px; padding: 0.9rem 1.05rem; display: flex; flex-direction: column; gap: 0.5rem; }}
+    .ledger-head {{ display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }}
+    .ledger-index {{ font-family: var(--font-mono); font-size: 0.72rem; font-weight: 600; padding: 1px 6px; border-radius: 4px; background: var(--color-paper-2); color: var(--color-ink); }}
+    .ledger-title {{ font-family: var(--font-mono); font-size: 0.84rem; font-weight: 600; color: var(--color-ink); }}
+    .ledger-kind {{ margin-left: auto; font-family: var(--font-mono); font-size: 0.68rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--color-soft); border: 1px solid var(--color-rule); padding: 1px 6px; border-radius: 4px; }}
+    .ledger-code {{ font-family: var(--font-mono); font-size: 0.76rem; line-height: 1.45; background: var(--color-paper); border: 1px solid var(--color-rule); border-radius: 6px; padding: 0.55rem 0.7rem; overflow-x: auto; white-space: pre-wrap; word-break: break-word; color: var(--color-ink); }}
+    .ledger-row {{ font-size: 0.8rem; color: var(--color-muted); display: flex; flex-wrap: wrap; gap: 0.35rem 0.6rem; align-items: baseline; }}
+    .ledger-key {{ font-family: var(--font-mono); font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--color-soft); }}
+    .ledger-details {{ background: var(--color-paper); padding: 0.45rem 0.65rem; }}
+    .ledger-details summary {{ font-size: 0.74rem; color: var(--color-muted); }}
+    .ledger-details pre {{ margin-top: 0.45rem; }}
+    details {{ background: var(--color-card); border: 1px solid var(--color-rule); border-radius: 8px; padding: 0.9rem 1.1rem; }}
+    summary {{ cursor: pointer; font-family: var(--font-mono); font-size: 0.8rem; font-weight: 600; color: var(--color-ink); }}
+    table {{ width: 100%; border-collapse: collapse; margin-top: 0.75rem; font-size: 0.8rem; }}
+    th, td {{ text-align: left; padding: 0.5rem 0.65rem; border-bottom: 1px solid var(--color-rule); vertical-align: top; }}
+    th {{ font-family: var(--font-mono); font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--color-soft); background: var(--color-paper-2); }}
+    .footer {{ border-top: 1px solid var(--color-rule); padding-top: 1rem; font-family: var(--font-mono); font-size: 0.72rem; color: var(--color-soft); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.75rem; }}
   </style>
 </head>
 <body>
@@ -838,68 +486,33 @@ pub fn render_html_shell(
         }}
         syncClear();
       }};
-      const focusNode = (svg, id) => {{
-        const nodes = [...svg.querySelectorAll('.node')];
-        const edges = [...svg.querySelectorAll('.edge')];
-        const labels = [...svg.querySelectorAll('.edge-label')];
-        const related = new Set([id]);
-        for (const e of edges) {{
-          const f = e.getAttribute('data-from');
-          const t = e.getAttribute('data-to');
-          if (f === id || t === id) {{
-            if (f) related.add(f);
-            if (t) related.add(t);
-          }}
-        }}
+      const setDim = (svg, activeNodes, matchEdge) => {{
         svg.classList.add('is-hovering');
-        for (const other of nodes) other.classList.toggle('is-dim', !related.has(other.getAttribute('data-id')));
-        for (const el of [...edges, ...labels]) {{
-          const f = el.getAttribute('data-from');
-          const t = el.getAttribute('data-to');
-          el.classList.toggle('is-dim', f !== id && t !== id);
+        for (const n of svg.querySelectorAll('.node')) n.classList.toggle('is-dim', !activeNodes.has(n.getAttribute('data-id')));
+        for (const el of svg.querySelectorAll('.edge, .edge-label')) el.classList.toggle('is-dim', !matchEdge(el));
+      }};
+      const focusNode = (svg, id) => {{
+        const related = new Set([id]);
+        for (const e of svg.querySelectorAll('.edge')) {{
+          const [f, t] = [e.getAttribute('data-from'), e.getAttribute('data-to')];
+          if (f === id || t === id) {{ if (f) related.add(f); if (t) related.add(t); }}
         }}
+        setDim(svg, related, (el) => el.getAttribute('data-from') === id || el.getAttribute('data-to') === id);
       }};
       const focusRule = (rule, badge) => {{
         const hasToken = (attr, token) => Boolean(token && attr && attr.split(',').includes(token));
+        const match = (el) => hasToken(el.getAttribute('data-rules'), rule) || hasToken(el.getAttribute('data-badges'), badge);
         for (const svg of svgs) {{
-          const nodes = [...svg.querySelectorAll('.node')];
-          const edges = [...svg.querySelectorAll('.edge')];
-          const labels = [...svg.querySelectorAll('.edge-label')];
-          const activeEdges = edges.filter((e) => hasToken(e.getAttribute('data-rules'), rule) || hasToken(e.getAttribute('data-badges'), badge));
           const activeNodes = new Set();
-          for (const n of nodes) {{
-            if (hasToken(n.getAttribute('data-rules'), rule) || hasToken(n.getAttribute('data-badges'), badge)) {{
-              const nid = n.getAttribute('data-id');
-              if (nid) activeNodes.add(nid);
-            }}
+          for (const n of svg.querySelectorAll('.node')) if (match(n)) {{ const nid = n.getAttribute('data-id'); if (nid) activeNodes.add(nid); }}
+          for (const e of svg.querySelectorAll('.edge')) if (match(e)) {{
+            const [f, t] = [e.getAttribute('data-from'), e.getAttribute('data-to')];
+            if (f) activeNodes.add(f); if (t) activeNodes.add(t);
           }}
-          for (const e of activeEdges) {{
-            const f = e.getAttribute('data-from');
-            const t = e.getAttribute('data-to');
-            if (f) activeNodes.add(f);
-            if (t) activeNodes.add(t);
-          }}
-          svg.classList.add('is-hovering');
-          for (const n of nodes) n.classList.toggle('is-dim', !activeNodes.has(n.getAttribute('data-id')));
-          for (const el of [...edges, ...labels]) {{
-            const match = hasToken(el.getAttribute('data-rules'), rule) || hasToken(el.getAttribute('data-badges'), badge);
-            el.classList.toggle('is-dim', !match);
-          }}
+          setDim(svg, activeNodes, match);
         }}
       }};
-
-      const focusEdge = (svg, from, to) => {{
-        const nodes = [...svg.querySelectorAll('.node')];
-        const edges = [...svg.querySelectorAll('.edge')];
-        const labels = [...svg.querySelectorAll('.edge-label')];
-        const activeNodes = new Set([from, to]);
-        svg.classList.add('is-hovering');
-        for (const other of nodes) other.classList.toggle('is-dim', !activeNodes.has(other.getAttribute('data-id')));
-        for (const el of [...edges, ...labels]) {{
-          const match = el.getAttribute('data-from') === from && el.getAttribute('data-to') === to;
-          el.classList.toggle('is-dim', !match);
-        }}
-      }};
+      const focusEdge = (svg, from, to) => setDim(svg, new Set([from, to]), (el) => el.getAttribute('data-from') === from && el.getAttribute('data-to') === to);
 
       for (const b of clearBtns) b.addEventListener('click', clearAll);
       document.addEventListener('keydown', (e) => {{ if (e.key === 'Escape' && pinned) clearAll(); }});

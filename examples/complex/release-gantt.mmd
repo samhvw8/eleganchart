@@ -1,0 +1,30 @@
+%% title: Rust Engine v2.0 & Formal Verification Release
+%% subtitle: 7-week release schedule across core layout, formal specs, parity testing, and GA rollout
+%% phase: Core Engine=blue, Formal Verification=purple, Parity & Performance=teal, Release & Rollout=orange
+gantt
+  title Rust Engine v2.0 & Formal Verification Release
+  dateFormat YYYY-MM-DD
+  axisFormat %b %d
+
+  section Core Engine
+    IR & Profile Normalization      :done, ir_norm, 2026-03-02, 7d
+    Sugiyama Layered Router         :done, router, after ir_norm, 8d
+    Gantt & Timeline Renderers      :active, gantt_core, after router, 2w
+    WASM32 Target Hardening         :crit, wasm_hard, after gantt_core, 7d
+
+  section Formal Verification
+    TLA+ State Invariants           :done, tla_spec, 2026-03-05, 8d
+    Apalache Model Checking         :active, apalache, after tla_spec, 9d
+    Lean 4 Proof Obligations        :crit, lean_proof, after apalache, 10d
+    Verification Sign-off           :milestone, crit, m_formal, after lean_proof, 0d
+
+  section Parity & Performance
+    Excalidraw Hex Color Parity     :active, excal_par, after router, 7d
+    SVG Collision Fuzzing           :fuzz_svg, after gantt_core excal_par, 6d
+    Criterion Latency Benchmarks    :crit, bench_perf, after wasm_hard fuzz_svg, 6d
+
+  section Release & Rollout
+    Release Candidate Cut           :milestone, m_rc, after m_formal bench_perf, 0d
+    Canary & CLI Regression Suite   :crit, canary, after m_rc, 1w
+    Migration Docs & OKF Bundle     :docs_okf, after m_rc, 5d
+    General Availability v2.0       :milestone, crit, m_ga, after canary docs_okf, 0d

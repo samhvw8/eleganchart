@@ -1,56 +1,30 @@
 use std::collections::BTreeMap;
 
+use crate::delta::parse_mermaid_delta;
+use crate::document::DiagramDocument;
 use crate::editorial::types::{
     Direction, EditorialEdge, EditorialLegendItem, EditorialNode, EditorialNodeShape,
     EditorialPhaseColor, EditorialSection, EditorialTone, LegendKind,
 };
-
-#[derive(Debug, Clone)]
-pub enum ParsedMermaidDiagram {
-    Graph(EditorialSection),
-}
+use crate::er::{parse_mermaid_class, parse_mermaid_er};
+use crate::gantt::parse_mermaid_gantt;
+use crate::gitgraph::parse_mermaid_gitgraph;
+use crate::packet::parse_mermaid_packet;
+use crate::quadrant::parse_mermaid_quadrant;
+use crate::sankey::parse_mermaid_sankey;
+use crate::sequence::parse_mermaid_sequence;
+use crate::swimlane::parse_mermaid_swimlane;
+use crate::timeline::parse_mermaid_timeline;
+use crate::parse_util::{
+    parse_direction_stmt, slugify_ident, split_quoted_delims, split_top_level_delims, strip_quotes,
+    strip_ws_inline_comment,
+};
+use crate::xychart::{parse_mermaid_pie, parse_mermaid_xychart};
 
 #[derive(Debug, Clone, Default)]
 pub struct MermaidParseOptions {
     pub direction: Option<Direction>,
     pub title: Option<String>,
-}
-
-fn parse_phase_color(s: &str) -> Option<EditorialPhaseColor> {
-    match s {
-        "blue" => Some(EditorialPhaseColor::Blue),
-        "teal" => Some(EditorialPhaseColor::Teal),
-        "tan" => Some(EditorialPhaseColor::Tan),
-        "purple" => Some(EditorialPhaseColor::Purple),
-        "yellow" => Some(EditorialPhaseColor::Yellow),
-        "orange" => Some(EditorialPhaseColor::Orange),
-        "pink" => Some(EditorialPhaseColor::Pink),
-        _ => None,
-    }
-}
-
-fn phase_name(c: EditorialPhaseColor) -> &'static str {
-    match c {
-        EditorialPhaseColor::Blue => "Blue",
-        EditorialPhaseColor::Teal => "Teal",
-        EditorialPhaseColor::Tan => "Tan",
-        EditorialPhaseColor::Purple => "Purple",
-        EditorialPhaseColor::Yellow => "Yellow",
-        EditorialPhaseColor::Orange => "Orange",
-        EditorialPhaseColor::Pink => "Pink",
-    }
-}
-
-fn parse_tone(s: &str) -> Option<EditorialTone> {
-    match s {
-        "default" => Some(EditorialTone::Default),
-        "muted" => Some(EditorialTone::Muted),
-        "focal" => Some(EditorialTone::Focal),
-        "warn" => Some(EditorialTone::Warn),
-        "link" => Some(EditorialTone::Link),
-        "closed" => Some(EditorialTone::Closed),
-        _ => None,
-    }
 }
 
 fn parse_shape(s: &str) -> Option<EditorialNodeShape> {
@@ -83,90 +57,7 @@ pub(super) fn is_valid_id(s: &str) -> bool {
 }
 
 pub(super) fn slugify_id(raw: &str) -> String {
-    let mut out = String::new();
-    let mut prev_us = false;
-    for ch in raw.trim().to_ascii_lowercase().chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch);
-            prev_us = false;
-        } else if !out.is_empty() && !prev_us {
-            out.push('_');
-            prev_us = true;
-        }
-    }
-    while out.ends_with('_') {
-        out.pop();
-    }
-    if out.is_empty() {
-        "node".to_string()
-    } else if !is_id_start(out.as_bytes()[0]) {
-        format!("n_{out}")
-    } else {
-        out
-    }
-}
-
-pub(super) fn strip_quotes(s: &str) -> String {
-    let t = s.trim();
-    if t.len() >= 2
-        && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
-    {
-        return t[1..t.len() - 1].trim().to_string();
-    }
-    t.to_string()
-}
-
-fn split_comma_items(spec: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut quote: Option<char> = None;
-    for ch in spec.chars() {
-        if let Some(q) = quote {
-            cur.push(ch);
-            if ch == q {
-                quote = None;
-            }
-            continue;
-        }
-        if ch == '"' || ch == '\'' {
-            quote = Some(ch);
-            cur.push(ch);
-            continue;
-        }
-        if ch == ',' {
-            let trimmed = cur.trim();
-            if !trimmed.is_empty() {
-                out.push(trimmed.to_string());
-            }
-            cur.clear();
-            continue;
-        }
-        cur.push(ch);
-    }
-    let trimmed = cur.trim();
-    if !trimmed.is_empty() {
-        out.push(trimmed.to_string());
-    }
-    out
-}
-
-pub(super) fn strip_inline_comment(raw: &str) -> &str {
-    let bytes = raw.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i].is_ascii_whitespace() {
-            let ws_start = i;
-            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            if i + 1 < bytes.len() && bytes[i] == b'%' && bytes[i + 1] == b'%' {
-                return raw[..ws_start].trim();
-            }
-        } else {
-            i += 1;
-        }
-    }
-    raw.trim()
+    slugify_ident(raw, "node", "n_")
 }
 
 pub(super) struct GraphBuilder {
@@ -230,21 +121,21 @@ impl GraphBuilder {
             return Ok(());
         }
         if key == "start" {
-            for id in split_comma_items(val) {
+            for id in split_quoted_delims(val, &[',']) {
                 let idx = self.ensure_node(&id, None);
                 self.nodes[idx].start = Some(true);
             }
             return Ok(());
         }
         if key == "end" || key == "terminal" {
-            for id in split_comma_items(val) {
+            for id in split_quoted_delims(val, &[',']) {
                 let idx = self.ensure_node(&id, None);
                 self.nodes[idx].end = Some(true);
             }
             return Ok(());
         }
         if key == "phase" {
-            for item in split_comma_items(val) {
+            for item in split_quoted_delims(val, &[',']) {
                 let Some(eq) = item.find('=') else {
                     return Err(format!(
                         "Line {line_no}: invalid %% phase directive \"{item}\" (expected id=color[:Label])."
@@ -264,7 +155,7 @@ impl GraphBuilder {
                     ),
                     None => (rhs.to_ascii_lowercase(), None),
                 };
-                let color = parse_phase_color(&color_raw).ok_or_else(|| {
+                let color = EditorialPhaseColor::parse(&color_raw).ok_or_else(|| {
                     format!(
                         "Line {line_no}: unknown phase color \"{color_raw}\". Expected one of [blue, teal, tan, purple, yellow, orange, pink]."
                     )
@@ -293,7 +184,7 @@ impl GraphBuilder {
             return Ok(());
         }
         if key == "tone" {
-            for item in split_comma_items(val) {
+            for item in split_quoted_delims(val, &[',']) {
                 let Some(eq) = item.find('=') else {
                     return Err(format!(
                         "Line {line_no}: invalid %% tone directive \"{item}\" (expected id=tone)."
@@ -306,7 +197,7 @@ impl GraphBuilder {
                 }
                 let id = item[..eq].trim();
                 let tone_raw = item[eq + 1..].trim().to_ascii_lowercase();
-                let tone = parse_tone(&tone_raw).ok_or_else(|| {
+                let tone = EditorialTone::parse(&tone_raw).ok_or_else(|| {
                     format!(
                         "Line {line_no}: unknown tone \"{tone_raw}\". Expected one of [default, muted, focal, warn, link, closed]."
                     )
@@ -317,7 +208,7 @@ impl GraphBuilder {
             return Ok(());
         }
         if key == "tag" {
-            for item in split_comma_items(val) {
+            for item in split_quoted_delims(val, &[',']) {
                 let Some(eq) = item.find('=') else {
                     return Err(format!(
                         "Line {line_no}: invalid %% tag directive \"{item}\" (expected id=TAG)."
@@ -336,7 +227,7 @@ impl GraphBuilder {
             return Ok(());
         }
         if key == "badge" || key == "badges" {
-            for item in split_comma_items(val) {
+            for item in split_quoted_delims(val, &[',']) {
                 let Some(eq) = item.find('=') else {
                     return Err(format!(
                         "Line {line_no}: invalid %% badge directive \"{item}\" (expected id=R1|R2)."
@@ -359,7 +250,7 @@ impl GraphBuilder {
             return Ok(());
         }
         if key == "shape" {
-            for item in split_comma_items(val) {
+            for item in split_quoted_delims(val, &[',']) {
                 let Some(eq) = item.find('=') else {
                     return Err(format!(
                         "Line {line_no}: invalid %% shape directive \"{item}\" (expected id=shape)."
@@ -434,7 +325,7 @@ impl GraphBuilder {
                         .find(|(c, _)| *c == pc)
                         .map(|(_, l)| l.clone())
                         .or_else(|| n.sublabel.clone())
-                        .unwrap_or_else(|| format!("{} phase", phase_name(pc)));
+                        .unwrap_or_else(|| format!("{} phase", pc.title_str()));
                     legend.push(EditorialLegendItem {
                         label: lbl,
                         tone: EditorialTone::Default,
@@ -722,23 +613,6 @@ fn split_flow_edge_chain(
     Ok((parts, Some(tail)))
 }
 
-fn parse_direction_stmt(s: &str) -> Option<Direction> {
-    let mut parts = s.split_whitespace();
-    let kw = parts.next()?;
-    if !kw.eq_ignore_ascii_case("direction") {
-        return None;
-    }
-    let d = parts.next()?.to_ascii_uppercase();
-    if parts.next().is_some() {
-        return None;
-    }
-    match d.as_str() {
-        "TD" | "TB" => Some(Direction::TD),
-        "LR" | "RL" => Some(Direction::LR),
-        _ => None,
-    }
-}
-
 fn parse_state_diagram(
     lines: &[&str],
     start_line_idx: usize,
@@ -757,7 +631,7 @@ fn parse_state_diagram(
             b.apply_directive(rest.trim(), line_no)?;
             continue;
         }
-        let comment_cut = strip_inline_comment(raw);
+        let comment_cut = strip_ws_inline_comment(raw);
         if comment_cut.is_empty() {
             continue;
         }
@@ -971,46 +845,13 @@ fn parse_state_edge(s: &str) -> Option<(&str, &str, &str, Option<&str>)> {
     Some((from_tok, op, to_tok, Some(lbl)))
 }
 
-fn split_top_level_amps(raw: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut start = 0usize;
-    let mut quote: Option<char> = None;
-    let mut depth = 0i32;
-    for (idx, ch) in raw.char_indices() {
-        if let Some(q) = quote {
-            if ch == q {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '"' | '\'' => quote = Some(ch),
-            '[' | '(' | '{' => depth += 1,
-            ']' | ')' | '}' => depth = (depth - 1).max(0),
-            '&' if depth == 0 => {
-                let seg = raw[start..idx].trim();
-                if !seg.is_empty() {
-                    parts.push(seg);
-                }
-                start = idx + 1;
-            }
-            _ => {}
-        }
-    }
-    let tail = raw[start..].trim();
-    if !tail.is_empty() {
-        parts.push(tail);
-    }
-    parts
-}
-
 fn parse_flow_node_group(
     raw_group: &str,
     builder: &mut GraphBuilder,
     zone: Option<&str>,
     line_no: usize,
 ) -> Result<Vec<String>, String> {
-    let items = split_top_level_amps(raw_group);
+    let items = split_top_level_delims(raw_group, &['&'], false, false);
     if items.is_empty() {
         return Err(format!("Line {line_no}: empty node reference."));
     }
@@ -1040,7 +881,7 @@ fn parse_flowchart(
             b.apply_directive(rest.trim(), line_no)?;
             continue;
         }
-        let clean = strip_inline_comment(raw);
+        let clean = strip_ws_inline_comment(raw);
         if clean.is_empty() {
             continue;
         }
@@ -1154,7 +995,7 @@ fn parse_flowchart(
 pub fn parse_mermaid_any(
     input: &str,
     opts: Option<&MermaidParseOptions>,
-) -> Result<ParsedMermaidDiagram, String> {
+) -> Result<DiagramDocument, String> {
     let normalized = input.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
     let mut header_idx: Option<usize> = None;
@@ -1201,23 +1042,107 @@ pub fn parse_mermaid_any(
     let header = lines[h_idx].trim();
     let header_lower = header.to_ascii_lowercase();
 
-    for &(family, kw) in &[
-        ("sequenceDiagram", "sequencediagram"),
-        ("erDiagram", "erdiagram"),
-        ("classDiagram", "classdiagram"),
-        ("timeline", "timeline"),
-    ] {
-        if header_lower == kw {
-            return Err(format!(
-                "Mermaid family \"{family}\" is scheduled for Milestone 2 in Rust."
-            ));
+    if header_lower == "sequencediagram" {
+        let mut diag = parse_mermaid_sequence(input)?;
+        if let Some(t) = opts.and_then(|o| o.title.as_ref()) {
+            diag.title = Some(t.clone());
         }
+        return Ok(DiagramDocument::Sequence(diag));
+    }
+    if header_lower == "erdiagram" {
+        let mut diag = parse_mermaid_er(input)?;
+        if let Some(d) = opts.and_then(|o| o.direction) {
+            diag.direction = Some(d);
+        }
+        if let Some(t) = opts.and_then(|o| o.title.as_ref()) {
+            diag.title = Some(t.clone());
+        }
+        return Ok(DiagramDocument::Er(diag));
+    }
+    if header_lower == "classdiagram" {
+        let mut diag = parse_mermaid_class(input)?;
+        if let Some(d) = opts.and_then(|o| o.direction) {
+            diag.direction = Some(d);
+        }
+        if let Some(t) = opts.and_then(|o| o.title.as_ref()) {
+            diag.title = Some(t.clone());
+        }
+        return Ok(DiagramDocument::Er(diag));
+    }
+    if header_lower == "timeline" {
+        let mut diag = parse_mermaid_timeline(input)?;
+        if let Some(t) = opts.and_then(|o| o.title.as_ref()) {
+            diag.title = Some(t.clone());
+        }
+        return Ok(DiagramDocument::Timeline(diag));
     }
 
-    for future in ["gantt", "gitGraph", "journey", "pie", "quadrantChart", "sankey-beta"] {
+    if header_lower == "gantt" {
+        let mut diag = parse_mermaid_gantt(input)?;
+        if let Some(t) = opts.and_then(|o| o.title.as_ref()) {
+            diag.title = Some(t.clone());
+        }
+        return Ok(DiagramDocument::Gantt(diag));
+    }
+    if header_lower == "sankey-beta" || header_lower == "sankey" {
+        let mut diag = parse_mermaid_sankey(input)?;
+        if let Some(t) = opts.and_then(|o| o.title.as_ref()) {
+            diag.title = Some(t.clone());
+        }
+        return Ok(DiagramDocument::Sankey(diag));
+    }
+    if header_lower == "quadrantchart" {
+        let mut diag = parse_mermaid_quadrant(input)?;
+        if let Some(t) = opts.and_then(|o| o.title.as_ref()) {
+            diag.title = Some(t.clone());
+        }
+        return Ok(DiagramDocument::Quadrant(diag));
+    }
+    if header_lower == "gitgraph" || header_lower.starts_with("gitgraph ") || header_lower.starts_with("gitgraph:") {
+        let mut diag = parse_mermaid_gitgraph(input)?;
+        if let Some(d) = opts.and_then(|o| o.direction) {
+            diag.direction = d;
+        }
+        if let Some(t) = opts.and_then(|o| o.title.as_ref()) {
+            diag.title = Some(t.clone());
+        }
+        return Ok(DiagramDocument::GitGraph(diag));
+    }
+
+    if header_lower == "deltadiagram"
+        || header_lower.starts_with("deltadiagram ")
+        || ((header_lower.starts_with("flowchart") || header_lower.starts_with("graph"))
+            && lines
+                .iter()
+                .any(|l| l.trim_start().to_ascii_lowercase().starts_with("%% diff:")))
+    {
+        return Ok(DiagramDocument::Delta(parse_mermaid_delta(input, opts)?));
+    }
+    if header_lower == "swimlane" || header_lower.starts_with("swimlane ") {
+        return Ok(DiagramDocument::Swimlane(parse_mermaid_swimlane(input, opts)?));
+    }
+    if header_lower == "packet-beta"
+        || header_lower == "packet"
+        || header_lower.starts_with("packet-beta ")
+        || header_lower.starts_with("packet ")
+    {
+        return Ok(DiagramDocument::Packet(parse_mermaid_packet(input, opts)?));
+    }
+    if header_lower == "xychart-beta"
+        || header_lower == "xychart"
+        || header_lower.starts_with("xychart-beta ")
+        || header_lower.starts_with("xychart ")
+    {
+        return Ok(DiagramDocument::XyChart(parse_mermaid_xychart(input, opts)?));
+    }
+    if header_lower == "pie" || header_lower.starts_with("pie ") || header_lower.starts_with("pie:") {
+        return Ok(DiagramDocument::Pie(parse_mermaid_pie(input, opts)?));
+    }
+
+    for future in ["journey"] {
         if header_lower.starts_with(&future.to_ascii_lowercase()) {
             return Err(format!(
-                "Line {}: \"{future}\" is not yet supported. Supported headers: stateDiagram-v2, flowchart LR|TD, mindmap, patternmap, sequenceDiagram, erDiagram, classDiagram, timeline.",
+                "Line {}: \"{future}\" is not yet supported. Supported headers: stateDiagram-v2, flowchart LR|TD, mindmap, patternmap, sequenceDiagram, erDiagram, classDiagram, timeline, gantt, sankey-beta, quadrantChart, gitGraph, deltaDiagram, swimlane, packet-beta, xychart-beta, pie.",
                 h_idx + 1
             ));
         }
@@ -1280,10 +1205,10 @@ pub fn parse_mermaid_any(
         }
         let mut built = replay.build(opts)?;
         built.diagram_kind = saved_kind;
-        return Ok(ParsedMermaidDiagram::Graph(built));
+        return Ok(DiagramDocument::Section(built));
     }
 
-    Ok(ParsedMermaidDiagram::Graph(section))
+    Ok(DiagramDocument::Section(section))
 }
 
 pub fn parse_mermaid(
@@ -1291,6 +1216,10 @@ pub fn parse_mermaid(
     opts: Option<&MermaidParseOptions>,
 ) -> Result<EditorialSection, String> {
     match parse_mermaid_any(input, opts)? {
-        ParsedMermaidDiagram::Graph(sec) => Ok(sec),
+        DiagramDocument::Section(sec) => Ok(sec),
+        other => Err(format!(
+            "Expected graph/flowchart/stateDiagram-v2, got {} (use parse_mermaid_any).",
+            other.family_name()
+        )),
     }
 }

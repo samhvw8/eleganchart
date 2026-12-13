@@ -33,6 +33,30 @@ impl EditorialTone {
             EditorialTone::Closed => "closed",
         }
     }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "default" => Some(Self::Default),
+            "muted" => Some(Self::Muted),
+            "focal" => Some(Self::Focal),
+            "warn" => Some(Self::Warn),
+            "link" => Some(Self::Link),
+            "closed" => Some(Self::Closed),
+            _ => None,
+        }
+    }
+
+    pub fn parse_alias(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "default" => Some(Self::Default),
+            "muted" => Some(Self::Muted),
+            "focal" | "critical" | "danger" => Some(Self::Focal),
+            "warn" | "warning" => Some(Self::Warn),
+            "link" | "info" => Some(Self::Link),
+            "closed" | "success" | "ok" => Some(Self::Closed),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -45,6 +69,58 @@ pub enum EditorialPhaseColor {
     Yellow,
     Orange,
     Pink,
+}
+
+impl EditorialPhaseColor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Blue => "blue",
+            Self::Teal => "teal",
+            Self::Tan => "tan",
+            Self::Purple => "purple",
+            Self::Yellow => "yellow",
+            Self::Orange => "orange",
+            Self::Pink => "pink",
+        }
+    }
+
+    pub fn title_str(self) -> &'static str {
+        match self {
+            Self::Blue => "Blue",
+            Self::Teal => "Teal",
+            Self::Tan => "Tan",
+            Self::Purple => "Purple",
+            Self::Yellow => "Yellow",
+            Self::Orange => "Orange",
+            Self::Pink => "Pink",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "blue" => Some(Self::Blue),
+            "teal" => Some(Self::Teal),
+            "tan" => Some(Self::Tan),
+            "purple" => Some(Self::Purple),
+            "yellow" => Some(Self::Yellow),
+            "orange" => Some(Self::Orange),
+            "pink" => Some(Self::Pink),
+            _ => None,
+        }
+    }
+
+    pub fn parse_alias(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "blue" => Some(Self::Blue),
+            "teal" | "cyan" => Some(Self::Teal),
+            "tan" | "brown" => Some(Self::Tan),
+            "purple" | "violet" => Some(Self::Purple),
+            "yellow" | "gold" => Some(Self::Yellow),
+            "orange" => Some(Self::Orange),
+            "pink" | "magenta" => Some(Self::Pink),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -399,11 +475,6 @@ pub struct LabelBox {
 #[derive(Debug, Clone)]
 pub struct EdgeRoute {
     pub ce: ClassEdge,
-    pub edge: EditorialEdge,
-    pub short_label: Option<String>,
-    pub label_text: Option<String>,
-    pub pill_lines: Option<Vec<String>>,
-    pub badge_list: Vec<String>,
     pub pts: Vec<Point>,
     pub path_d: String,
     pub segments: Vec<Seg>,

@@ -1,0 +1,22 @@
+packet-beta
+  title TCP Segment Header (RFC 9293)
+  subtitle 32-bit word-aligned wire layout with control flags and options
+  bits: 32
+  0-15: "Source Port"
+  +16: "Destination Port"
+  32-63: "Sequence Number"
+  64-95: "Acknowledgment Number"
+  04: "Offset"
+  04: "Rsrvd"
+  1: "CWR"
+  1: "ECE"
+  1: "URG"
+  1: "ACK"
+  1: "PSH"
+  1: "RST"
+  1: "SYN"
+  1: "FIN"
+  16: "Window Size"
+  +16: "Checksum"
+  +16: "Urgent Pointer"
+  160-191: "Options & Padding"

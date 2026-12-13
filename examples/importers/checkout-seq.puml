@@ -1,0 +1,35 @@
+@startuml
+title Idempotent Checkout & Payment Sequence
+autonumber
+
+actor "Shopper" as buyer
+participant "Checkout UI" as ui
+participant "Orders API" as api
+database "Orders DB" as db
+participant "Stripe PSP" as psp
+queue "Fulfillment Bus" as bus
+
+buyer ->> ui : Submit payment
+ui -> api : POST /v1/checkout (Idempotency-Key)
+activate api
+api -> db : SELECT order_state
+db --> api : pending
+
+alt first attempt
+  api -> psp : Charge card
+  alt authorized
+    psp --> api : 200 charge_succeeded
+    api -> db : UPDATE status = PAID
+    api ->> bus : Publish OrderPaid
+    api --> ui : 200 Confirmed
+  else insufficient funds
+    psp --> api : 402 card_declined
+    api --> ui : 402 Retry payment
+  end
+else duplicate key
+  api --> ui : 200 Cached receipt
+end
+
+deactivate api
+note over buyer, ui : Receipt screen locks duplicate clicks
+@enduml

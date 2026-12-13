@@ -1,0 +1,42 @@
+%% title: Multi-Channel Acquisition & Revenue Funnel
+%% unit: leads
+%% phase: Organic Search=teal, Paid Campaigns=blue, Developer Docs=purple, Partner Referrals=tan, Retained & Expanded=teal, Churned at Renewal=orange, Bounced / Exited=orange, Trial Expired=orange
+%% tone: Retained & Expanded=closed, Bounced / Exited=warn, Trial Expired=warn, Churned at Renewal=focal
+sankey-beta
+
+%% Stage 0 -> Stage 1 (Traffic Sources to Landing Surfaces)
+Organic Search,Product Landing,2900
+Organic Search,Interactive Sandbox,900
+Organic Search,Pricing & Enterprise,400
+Paid Campaigns,Product Landing,2200
+Paid Campaigns,Pricing & Enterprise,600
+Developer Docs,Interactive Sandbox,1500
+Developer Docs,Pricing & Enterprise,300
+Partner Referrals,Product Landing,600
+Partner Referrals,Interactive Sandbox,400
+Partner Referrals,Pricing & Enterprise,200
+
+%% Stage 1 -> Stage 2 (Landing Surfaces to Qualification & Drop-off)
+Product Landing,Self-Serve Trial,2800
+Product Landing,Sales Qualified Demo,500
+Product Landing,Bounced / Exited,2400
+Interactive Sandbox,Self-Serve Trial,1950
+Interactive Sandbox,Sales Qualified Demo,350
+Interactive Sandbox,Bounced / Exited,500
+Pricing & Enterprise,Self-Serve Trial,350
+Pricing & Enterprise,Sales Qualified Demo,850
+Pricing & Enterprise,Bounced / Exited,300
+
+%% Stage 2 -> Stage 3 (Qualification to Checkout & Expiry)
+Self-Serve Trial,Team Plan Checkout,1850
+Self-Serve Trial,Enterprise Contract,250
+Self-Serve Trial,Trial Expired,3000
+Sales Qualified Demo,Team Plan Checkout,250
+Sales Qualified Demo,Enterprise Contract,950
+Sales Qualified Demo,Trial Expired,500
+
+%% Stage 3 -> Stage 4 (Conversion to Retention Outcomes)
+Team Plan Checkout,Retained & Expanded,1620
+Team Plan Checkout,Churned at Renewal,480
+Enterprise Contract,Retained & Expanded,1080
+Enterprise Contract,Churned at Renewal,120

@@ -1,24 +1,25 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::profiles::{LayoutDensity, LayoutMode};
 
 use super::atlas_layout::{build_atlas_section_svg, layout_atlas_section, AtlasStyle};
 use super::banded_layout::{layout_banded_section, SectionLayoutOptions};
-use super::deconflict::deconflict_routes;
-use super::route_polish::{polish_routes, simplify_route_bends};
+use super::route_polish::polish_deconflict_and_simplify_routes;
 use super::emit_svg::{
     emit_section_svg, empty_finalized_section, finalize_section, BuiltSvg, BusAxis, EmitParams,
     FinalizedSection,
 };
 use super::geometry::{
     assign_ranks, ceil4, compute_zone_order_with_edges, format_edge_parts, merge_parallel_edges,
-    node_size, order_ranks, partition_two_page_intervals, rects_overlap, round4,
-    seg_intersects_rect, segments_of, zone_parts_of,
+    node_size, order_ranks, partition_two_page_intervals, rects_overlap, round4, segments_of,
+    zone_parts_of,
 };
+use super::layout_util::{is_healthy_phase, node_rect, pts_bbox, GridIndex};
 use super::types::{
-    ClassEdge, Direction, EdgeKind, EdgeRoute, EditorialDiagramKind, EditorialNode,
-    EditorialNodeShape, EditorialPhaseColor, EditorialSection, EditorialTone, LEdgeMode, LayoutNode,
-    Point, Rect, Seg, Side, ZoneFrame,
+    ClassEdge, Direction, EdgeKind, EdgeRoute, EditorialDiagramKind, EditorialNodeShape,
+    EditorialPhaseColor, EditorialSection, EditorialTone, LEdgeMode, LayoutNode, Point, Rect, Seg,
+    Side, ZoneFrame,
 };
 
 struct RankSpan {
@@ -72,23 +73,6 @@ struct PortGroupEntry {
     span: f64,
     start: f64,
     is_vert: bool,
-}
-
-fn is_healthy_phase(n: &EditorialNode) -> bool {
-    n.phase_color.is_some()
-        && matches!(
-            n.tone,
-            None | Some(EditorialTone::Default) | Some(EditorialTone::Muted)
-        )
-}
-
-fn node_rect(n: &LayoutNode) -> Rect {
-    Rect {
-        x: n.x,
-        y: n.y,
-        w: n.w,
-        h: n.h,
-    }
 }
 
 fn side_idx(s: Side) -> usize {
@@ -397,11 +381,14 @@ pub fn layout_section<'a>(
         }
     }
 
+    let mut same_adj_pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for fe in &flow_edges {
+        if fe.ce.kind == EdgeKind::SameRankAdjacent {
+            same_adj_pairs.insert((fe.u_idx.min(fe.v_idx), fe.u_idx.max(fe.v_idx)));
+        }
+    }
     let has_direct_same_adj = |ai: usize, bi: usize| -> bool {
-        flow_edges.iter().any(|fe| {
-            fe.ce.kind == EdgeKind::SameRankAdjacent
-                && ((fe.u_idx == ai && fe.v_idx == bi) || (fe.u_idx == bi && fe.v_idx == ai))
-        })
+        same_adj_pairs.contains(&(ai.min(bi), ai.max(bi)))
     };
 
     let self_loop_nodes: BTreeSet<usize> = flow_edges
@@ -945,6 +932,18 @@ pub fn layout_section<'a>(
         }
 
         if !has_zones {
+            let mut adj_peers: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+            for e in &merged_edges {
+                if e.from == e.to {
+                    continue;
+                }
+                if let (Some(&ui), Some(&vi)) =
+                    (node_idx_by_id.get(&e.from), node_idx_by_id.get(&e.to))
+                {
+                    adj_peers[ui].push(vi);
+                    adj_peers[vi].push(ui);
+                }
+            }
             for _v_pass in 0..2 {
                 for r in 0..=max_rank {
                     if by_rank[r].len() != 1 {
@@ -953,30 +952,23 @@ pub fn layout_section<'a>(
                     let ni = by_rank[r][0];
                     let n_rank = nodes[ni].rank;
                     let n_h = nodes[ni].h;
-                    let n_id = nodes[ni].raw.id.clone();
-                    let peers: Vec<(usize, f64)> = merged_edges
-                        .iter()
-                        .filter(|e| (e.from == n_id || e.to == n_id) && e.from != e.to)
-                        .filter_map(|e| {
-                            let peer_id = if e.from == n_id { &e.to } else { &e.from };
-                            node_idx_by_id.get(peer_id).copied()
-                        })
-                        .filter(|&pi| nodes[pi].rank != n_rank)
-                        .map(|pi| (nodes[pi].rank, nodes[pi].cy))
-                        .collect();
-                    if peers.is_empty() {
-                        continue;
-                    }
                     let mut w_sum = 0.0;
                     let mut cy_sum = 0.0;
-                    for (p_rank, p_cy) in peers {
+                    for &pi in &adj_peers[ni] {
+                        let p_rank = nodes[pi].rank;
+                        if p_rank == n_rank {
+                            continue;
+                        }
                         let w = if p_rank.abs_diff(n_rank) == 1 {
                             2.0
                         } else {
                             1.0
                         };
                         w_sum += w;
-                        cy_sum += p_cy * w;
+                        cy_sum += nodes[pi].cy * w;
+                    }
+                    if w_sum == 0.0 {
+                        continue;
                     }
                     let target_cy = round4(cy_sum / w_sum);
                     let half_h = round4(n_h / 2.0);
@@ -1208,50 +1200,51 @@ pub fn layout_section<'a>(
     let mut bus_max_tracks = [0usize; 4];
 
     let mut self_loop_both_sides_top: BTreeSet<usize> = BTreeSet::new();
-    if dir == Direction::LR {
-        for &ni in &self_loop_nodes {
-            let mut has_left = false;
-            let mut has_right = false;
-            for &bi in &bus_edge_indices {
-                let fe = &flow_edges[bi];
-                if fe.ce.bus_side.unwrap_or(Side::Top) != Side::Top {
-                    continue;
-                }
-                if fe.u_idx == ni {
-                    if nodes[fe.v_idx].rank < nodes[fe.u_idx].rank {
-                        has_left = true;
-                    } else if nodes[fe.v_idx].rank > nodes[fe.u_idx].rank {
-                        has_right = true;
-                    }
-                } else if fe.v_idx == ni {
-                    if nodes[fe.u_idx].rank < nodes[fe.v_idx].rank {
-                        has_left = true;
-                    } else if nodes[fe.u_idx].rank > nodes[fe.v_idx].rank {
-                        has_right = true;
-                    }
-                }
+    if dir == Direction::LR && !self_loop_nodes.is_empty() {
+        let mut top_bus_lr: Vec<(bool, bool)> = vec![(false, false); nodes.len()];
+        for &bi in &bus_edge_indices {
+            let fe = &flow_edges[bi];
+            if fe.ce.bus_side.unwrap_or(Side::Top) != Side::Top {
+                continue;
             }
-            if has_left && has_right {
+            let ru = nodes[fe.u_idx].rank;
+            let rv = nodes[fe.v_idx].rank;
+            if rv < ru {
+                top_bus_lr[fe.u_idx].0 = true;
+                top_bus_lr[fe.v_idx].1 = true;
+            } else if rv > ru {
+                top_bus_lr[fe.u_idx].1 = true;
+                top_bus_lr[fe.v_idx].0 = true;
+            }
+        }
+        for &ni in &self_loop_nodes {
+            if top_bus_lr[ni].0 && top_bus_lr[ni].1 {
                 self_loop_both_sides_top.insert(ni);
             }
         }
     }
 
-    let has_zone_opening_at = |ni: usize| -> bool {
-        let n = &nodes[ni];
-        if n.raw.zone.is_none() || prefix_rank_span_list.is_empty() {
-            return false;
-        }
-        let parts = zone_parts_of(n.raw.zone.as_deref());
-        for d in 1..=parts.len() {
-            let pk = parts[..d].join(" / ");
-            if let Some(&pi) = prefix_rank_span_idx.get(&pk) {
-                if prefix_rank_span_list[pi].1.min_r == n.rank {
-                    return true;
+    let node_has_zone_opening: Vec<bool> = if prefix_rank_span_list.is_empty() {
+        vec![false; nodes.len()]
+    } else {
+        nodes
+            .iter()
+            .map(|n| {
+                if n.raw.zone.is_none() {
+                    return false;
                 }
-            }
-        }
-        false
+                let parts = zone_parts_of(n.raw.zone.as_deref());
+                for d in 1..=parts.len() {
+                    let pk = parts[..d].join(" / ");
+                    if let Some(&pi) = prefix_rank_span_idx.get(&pk) {
+                        if prefix_rank_span_list[pi].1.min_r == n.rank {
+                            return true;
+                        }
+                    }
+                }
+                false
+            })
+            .collect()
     };
 
     let can_direct_bus = |ni: usize, side: Side| -> bool {
@@ -1261,7 +1254,7 @@ pub fn layout_section<'a>(
             if side == Side::Top {
                 return !col.iter().any(|&oi| oi != ni && nodes[oi].y < node.y)
                     && !self_loop_both_sides_top.contains(&ni)
-                    && !has_zone_opening_at(ni);
+                    && !node_has_zone_opening[ni];
             }
             if side == Side::Bottom {
                 return !col
@@ -1314,13 +1307,15 @@ pub fn layout_section<'a>(
             });
         let si = side_idx(side);
         let mut max_overlap_track: isize = -1;
-        let mut used_colors: BTreeSet<usize> = BTreeSet::new();
+        let mut used_colors_mask: u8 = 0;
         for &prev_i in &assigned_by_side[si] {
             if bus_spans_overlap(&flow_edges[bi].ce, &flow_edges[prev_i].ce) {
                 max_overlap_track =
                     max_overlap_track.max(flow_edges[prev_i].ce.bus_track.unwrap_or(0) as isize);
                 if let Some(c) = flow_edges[prev_i].ce.bus_color_idx {
-                    used_colors.insert(c);
+                    if c < 8 {
+                        used_colors_mask |= 1u8 << c;
+                    }
                 }
             }
         }
@@ -1329,12 +1324,12 @@ pub fn layout_section<'a>(
             && flow_edges[bi].ce.edge.tone.unwrap_or(EditorialTone::Muted) == EditorialTone::Muted
         {
             let pref = preferred_bus_color(&flow_edges[bi]);
-            if !used_colors.contains(&pref) {
+            if pref < 8 && (used_colors_mask & (1u8 << pref)) == 0 {
                 Some(pref)
             } else {
                 Some(
                     (0..6)
-                        .find(|c| !used_colors.contains(c))
+                        .find(|&c| (used_colors_mask & (1u8 << c)) == 0)
                         .unwrap_or_else(|| assigned_by_side[si].len() % 6),
                 )
             }
@@ -1392,7 +1387,7 @@ pub fn layout_section<'a>(
         if same_rank_used_sides.contains(&(ni, side)) {
             return false;
         }
-        if side == Side::Top && has_zone_opening_at(ni) {
+        if side == Side::Top && node_has_zone_opening[ni] {
             return false;
         }
         claims.get(&(ni, side)).copied().unwrap_or(0) < 2
@@ -1862,21 +1857,25 @@ pub fn layout_section<'a>(
         min_gutter_td.max(ceil4(td_wall_need))
     };
 
-    if dir == Direction::LR {
+    if dir == Direction::LR && self_loop_count > 0 {
+        let mut direct_top_counts: Vec<usize> = vec![0; nodes.len()];
+        for &bi in &bus_edge_indices {
+            let b = &flow_edges[bi];
+            if b.ce.bus_side.unwrap_or(Side::Top) == Side::Top {
+                if b.ce.bus_direct_from {
+                    direct_top_counts[b.u_idx] += 1;
+                }
+                if b.ce.bus_direct_to {
+                    direct_top_counts[b.v_idx] += 1;
+                }
+            }
+        }
         for fe in &flow_edges {
             if fe.ce.kind != EdgeKind::SelfLoop {
                 continue;
             }
             let ui = fe.u_idx;
-            let direct_top_count = bus_edge_indices
-                .iter()
-                .filter(|&&bi| {
-                    let b = &flow_edges[bi];
-                    b.ce.bus_side.unwrap_or(Side::Top) == Side::Top
-                        && ((b.u_idx == ui && b.ce.bus_direct_from)
-                            || (b.v_idx == ui && b.ce.bus_direct_to))
-                })
-                .count();
+            let direct_top_count = direct_top_counts[ui];
             let top_bus_span = if direct_top_count > 0 {
                 44.0_f64.max(24.0 + ((direct_top_count - 1) as f64) * 18.0)
             } else {
@@ -2016,6 +2015,8 @@ pub fn layout_section<'a>(
         }
     }
 
+    let node_rects: Vec<Rect> = nodes.iter().map(node_rect).collect();
+
     // Compute safe hierarchical zone frames bottom-up
     let mut zone_frames: Vec<ZoneFrame> = Vec::new();
     if has_zones {
@@ -2033,38 +2034,35 @@ pub fn layout_section<'a>(
         }
         prefix_list.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
 
+        let mut is_member = vec![false; nodes.len()];
         for (pk, parts) in prefix_list {
-            let member_indices: Vec<usize> = nodes
-                .iter()
-                .enumerate()
-                .filter(|(_, n)| is_under_prefix(n.raw.zone.as_deref(), &pk))
-                .map(|(i, _)| i)
-                .collect();
-            if member_indices.is_empty() {
-                continue;
-            }
-            let member_set: BTreeSet<usize> = member_indices.iter().copied().collect();
-            let child_frames: Vec<&ZoneFrame> = zone_frames
-                .iter()
-                .filter(|zf| zf.depth == parts.len() && is_under_prefix(Some(&zf.full_path), &pk))
-                .collect();
-
+            is_member.fill(false);
+            let mut member_count = 0usize;
             let mut min_x = f64::INFINITY;
             let mut min_y = f64::INFINITY;
             let mut max_x = f64::NEG_INFINITY;
             let mut max_y = f64::NEG_INFINITY;
-            for &mi in &member_indices {
-                let m = &nodes[mi];
-                min_x = min_x.min(m.x);
-                min_y = min_y.min(m.y);
-                max_x = max_x.max(m.x + m.w);
-                max_y = max_y.max(m.y + m.h);
+            for (i, n) in nodes.iter().enumerate() {
+                if is_under_prefix(n.raw.zone.as_deref(), &pk) {
+                    is_member[i] = true;
+                    member_count += 1;
+                    let r = node_rects[i];
+                    min_x = min_x.min(r.x);
+                    min_y = min_y.min(r.y);
+                    max_x = max_x.max(r.x + r.w);
+                    max_y = max_y.max(r.y + r.h);
+                }
             }
-            for cf in child_frames {
-                min_x = min_x.min(cf.rect.x);
-                min_y = min_y.min(cf.rect.y);
-                max_x = max_x.max(cf.rect.x + cf.rect.w);
-                max_y = max_y.max(cf.rect.y + cf.rect.h);
+            if member_count == 0 {
+                continue;
+            }
+            for zf in &zone_frames {
+                if zf.depth == parts.len() && is_under_prefix(Some(&zf.full_path), &pk) {
+                    min_x = min_x.min(zf.rect.x);
+                    min_y = min_y.min(zf.rect.y);
+                    max_x = max_x.max(zf.rect.x + zf.rect.w);
+                    max_y = max_y.max(zf.rect.y + zf.rect.h);
+                }
             }
             let rect = Rect {
                 x: min_x - zone_pad_x,
@@ -2072,10 +2070,10 @@ pub fn layout_section<'a>(
                 w: (max_x + zone_pad_x) - (min_x - zone_pad_x),
                 h: (max_y + zone_pad_bottom) - (min_y - zone_pad_top),
             };
-            let encloses_foreign = nodes
+            let encloses_foreign = node_rects
                 .iter()
                 .enumerate()
-                .any(|(oi, other)| !member_set.contains(&oi) && rects_overlap(rect, node_rect(other), 2.0));
+                .any(|(oi, &nr)| !is_member[oi] && rects_overlap(rect, nr, 2.0));
             let overlaps_non_family = zone_frames.iter().any(|zf| {
                 !is_under_prefix(Some(&zf.full_path), &pk)
                     && !is_under_prefix(Some(&pk), &zf.full_path)
@@ -2550,16 +2548,32 @@ pub fn layout_section<'a>(
         .map(|(fi, fe)| (fe.ce.idx, fi))
         .collect();
 
-    let port_key = |req: &PortReq| -> String {
+    let mut edge_pc: Vec<[Option<Point>; 2]> = vec![[None, None]; merged_edges.len()];
+    let mut start_pc: Vec<Option<Point>> = vec![None; nodes.len()];
+    let mut port_order_by_group: Vec<Vec<PortGroupEntry>> = Vec::with_capacity(port_groups.len());
+    let mut edge_group_key: Vec<[(usize, usize); 2]> = vec![[(0, 0); 2]; merged_edges.len()];
+
+    let get_req_pt = |req: &PortReq, epc: &[[Option<Point>; 2]], spc: &[Option<Point>]| -> Option<Point> {
         match req.kind {
-            PortReqKind::Start { node_idx } => format!("start:{}", nodes[node_idx].raw.id),
-            PortReqKind::Edge { ce_idx, role, .. } => format!("{ce_idx}:{role}"),
+            PortReqKind::Start { node_idx } => spc[node_idx],
+            PortReqKind::Edge { ce_idx, role, .. } => {
+                epc[ce_idx][if role == "from" { 0 } else { 1 }]
+            }
         }
     };
-
-    let mut port_coord: BTreeMap<String, Point> = BTreeMap::new();
-    let mut port_order_by_group: Vec<Vec<PortGroupEntry>> = Vec::with_capacity(port_groups.len());
-    let mut req_group_key: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let set_req_pt = |req: &PortReq,
+                      pt: Point,
+                      epc: &mut [[Option<Point>; 2]],
+                      spc: &mut [Option<Point>]| {
+        match req.kind {
+            PortReqKind::Start { node_idx } => {
+                spc[node_idx] = Some(pt);
+            }
+            PortReqKind::Edge { ce_idx, role, .. } => {
+                epc[ce_idx][if role == "from" { 0 } else { 1 }] = Some(pt);
+            }
+        }
+    };
 
     for (gi, ((ni, side), reqs)) in port_groups.iter_mut().enumerate() {
         let node = &nodes[*ni];
@@ -2639,8 +2653,7 @@ pub fn layout_section<'a>(
             let mut off = round4((span * ((k + 1) as f64)) / ((n + 1) as f64));
             off = 12.0_f64.max((span - 12.0).min(off));
             if k > 0 {
-                let prev_k = port_key(&reqs[k - 1]);
-                if let Some(prev) = port_coord.get(&prev_k) {
+                if let Some(prev) = get_req_pt(&reqs[k - 1], &edge_pc, &start_pc) {
                     let prev_val = if is_vert_edge {
                         prev.y - node.y
                     } else {
@@ -2670,33 +2683,32 @@ pub fn layout_section<'a>(
                     },
                 }
             };
-            let pk = port_key(&reqs[k]);
-            port_coord.insert(pk.clone(), pt);
+            set_req_pt(&reqs[k], pt, &mut edge_pc, &mut start_pc);
             group_list.push(PortGroupEntry {
                 req: reqs[k].clone(),
                 span,
                 start,
                 is_vert: is_vert_edge,
             });
-            req_group_key.insert(pk, (gi, k));
+            if let PortReqKind::Edge { ce_idx, role, .. } = reqs[k].kind {
+                edge_group_key[ce_idx][if role == "from" { 0 } else { 1 }] = (gi, k);
+            }
         }
 
         if n >= 2 {
             for k in (0..=(n - 2)).rev() {
-                let pk_cur = port_key(&reqs[k]);
-                let pk_nxt = port_key(&reqs[k + 1]);
-                let cur = port_coord[&pk_cur];
-                let nxt = port_coord[&pk_nxt];
+                let mut cur = get_req_pt(&reqs[k], &edge_pc, &start_pc).unwrap();
+                let nxt = get_req_pt(&reqs[k + 1], &edge_pc, &start_pc).unwrap();
                 let cur_pos = if is_vert_edge { cur.y } else { cur.x };
                 let nxt_pos = if is_vert_edge { nxt.y } else { nxt.x };
                 if nxt_pos - cur_pos < desired_gap {
                     let pulled = (start + 12.0).max(nxt_pos - desired_gap);
-                    let entry = port_coord.get_mut(&pk_cur).unwrap();
                     if is_vert_edge {
-                        entry.y = pulled;
+                        cur.y = pulled;
                     } else {
-                        entry.x = pulled;
+                        cur.x = pulled;
                     }
+                    set_req_pt(&reqs[k], cur, &mut edge_pc, &mut start_pc);
                 }
             }
         }
@@ -2713,10 +2725,10 @@ pub fn layout_section<'a>(
     adj_for_align.sort_by(|&a, &b| {
         let ia = flow_edges[a].ce.idx;
         let ib = flow_edges[b].ce.idx;
-        let pa = port_coord[&format!("{ia}:from")];
-        let pb = port_coord[&format!("{ia}:to")];
-        let qa = port_coord[&format!("{ib}:from")];
-        let qb = port_coord[&format!("{ib}:to")];
+        let pa = edge_pc[ia][0].unwrap();
+        let pb = edge_pc[ia][1].unwrap();
+        let qa = edge_pc[ib][0].unwrap();
+        let qb = edge_pc[ib][1].unwrap();
         let da = if dir == Direction::LR {
             (pa.y - pb.y).abs()
         } else {
@@ -2730,31 +2742,34 @@ pub fn layout_section<'a>(
         da.total_cmp(&db).then_with(|| ia.cmp(&ib))
     });
 
-    let allowed_port_interval = |pk: &str, pc: &BTreeMap<String, Point>| -> (f64, f64) {
-        let (gi, idx) = req_group_key[pk];
-        let list = &port_order_by_group[gi];
-        let entry = &list[idx];
-        let mut lo = entry.start + 12.0;
-        let mut hi = entry.start + entry.span - 12.0;
-        let gap = if list.len() >= 2 { 14.0 } else { 12.0 };
-        if idx > 0 {
-            let prev_pt = pc[&port_key(&list[idx - 1].req)];
-            lo = lo.max((if entry.is_vert { prev_pt.y } else { prev_pt.x }) + gap);
-        }
-        if idx + 1 < list.len() {
-            let next_pt = pc[&port_key(&list[idx + 1].req)];
-            hi = hi.min((if entry.is_vert { next_pt.y } else { next_pt.x }) - gap);
-        }
-        (lo, hi)
-    };
+    let allowed_port_interval =
+        |ce_idx: usize,
+         role_idx: usize,
+         epc: &[[Option<Point>; 2]],
+         spc: &[Option<Point>]|
+         -> (f64, f64) {
+            let (gi, idx) = edge_group_key[ce_idx][role_idx];
+            let list = &port_order_by_group[gi];
+            let entry = &list[idx];
+            let mut lo = entry.start + 12.0;
+            let mut hi = entry.start + entry.span - 12.0;
+            let gap = if list.len() >= 2 { 14.0 } else { 12.0 };
+            if idx > 0 {
+                let prev_pt = get_req_pt(&list[idx - 1].req, epc, spc).unwrap();
+                lo = lo.max((if entry.is_vert { prev_pt.y } else { prev_pt.x }) + gap);
+            }
+            if idx + 1 < list.len() {
+                let next_pt = get_req_pt(&list[idx + 1].req, epc, spc).unwrap();
+                hi = hi.min((if entry.is_vert { next_pt.y } else { next_pt.x }) - gap);
+            }
+            (lo, hi)
+        };
 
     for _align_pass in 0..2 {
         for &fi in &adj_for_align {
             let ce_idx = flow_edges[fi].ce.idx;
-            let fk = format!("{ce_idx}:from");
-            let tk = format!("{ce_idx}:to");
-            let p_from = port_coord[&fk];
-            let p_to = port_coord[&tk];
+            let mut p_from = edge_pc[ce_idx][0].unwrap();
+            let mut p_to = edge_pc[ce_idx][1].unwrap();
             let cur_from = if dir == Direction::LR {
                 p_from.y
             } else {
@@ -2768,19 +2783,21 @@ pub fn layout_section<'a>(
             if (cur_from - cur_to).abs() > 40.0 {
                 continue;
             }
-            let (lo_f, hi_f) = allowed_port_interval(&fk, &port_coord);
-            let (lo_t, hi_t) = allowed_port_interval(&tk, &port_coord);
+            let (lo_f, hi_f) = allowed_port_interval(ce_idx, 0, &edge_pc, &start_pc);
+            let (lo_t, hi_t) = allowed_port_interval(ce_idx, 1, &edge_pc, &start_pc);
             let lo = lo_f.max(lo_t);
             let hi = hi_f.min(hi_t);
             if lo <= hi {
                 let snapped = round4(lo.max(hi.min((cur_from + cur_to) / 2.0)));
                 if dir == Direction::LR {
-                    port_coord.get_mut(&fk).unwrap().y = snapped;
-                    port_coord.get_mut(&tk).unwrap().y = snapped;
+                    p_from.y = snapped;
+                    p_to.y = snapped;
                 } else {
-                    port_coord.get_mut(&fk).unwrap().x = snapped;
-                    port_coord.get_mut(&tk).unwrap().x = snapped;
+                    p_from.x = snapped;
+                    p_to.x = snapped;
                 }
+                edge_pc[ce_idx][0] = Some(p_from);
+                edge_pc[ce_idx][1] = Some(p_to);
             }
         }
     }
@@ -2798,8 +2815,7 @@ pub fn layout_section<'a>(
             if shape != EditorialNodeShape::Diamond && shape != EditorialNodeShape::Hexagon {
                 continue;
             }
-            let pk = port_key(req);
-            let Some(pt) = port_coord.get_mut(&pk) else {
+            let Some(mut pt) = get_req_pt(req, &edge_pc, &start_pc) else {
                 continue;
             };
             if shape == EditorialNodeShape::Diamond {
@@ -2832,6 +2848,7 @@ pub fn layout_section<'a>(
                     node.x + node.w - inset
                 };
             }
+            set_req_pt(req, pt, &mut edge_pc, &mut start_pc);
         }
     }
 
@@ -2947,7 +2964,8 @@ pub fn layout_section<'a>(
         if m == 0 {
             return;
         }
-        let slot_of = |bi: usize| -> (&'static str, &'static str, Point, f64) {
+        let mut slot_data: Vec<(&'static str, Point, f64)> = Vec::with_capacity(m);
+        for &bi in list.iter() {
             let fe = &flow_edges[bi];
             let role = if is_left_side {
                 if nodes[fe.v_idx].rank > nodes[fe.u_idx].rank {
@@ -2960,8 +2978,8 @@ pub fn layout_section<'a>(
             } else {
                 "out"
             };
-            let pk_role = if role == "out" { "from" } else { "to" };
-            let p = port_coord[&format!("{}:{pk_role}", fe.ce.idx)];
+            let pk_role_idx = if role == "out" { 0 } else { 1 };
+            let p = edge_pc[fe.ce.idx][pk_role_idx].unwrap();
             let track_f = fe.ce.bus_track.unwrap_or(0) as f64;
             let side = fe.ce.bus_side.unwrap_or(if dir == Direction::LR {
                 Side::Top
@@ -2979,83 +2997,174 @@ pub fn layout_section<'a>(
             } else {
                 box_max_x + 24.0 + track_f * 20.0
             };
-            (role, pk_role, p, outer)
-        };
-        let stub_segs = |bi: usize, idx: usize| -> [Seg; 2] {
-            let (_, _, p, outer) = slot_of(bi);
-            let lane = if is_left_side { idx } else { total.saturating_sub(1).saturating_sub(idx) };
+            slot_data.push((role, p, outer));
+        }
+        let lane_coords: Vec<f64> = (0..m)
+            .map(|idx| {
+                let lane = if is_left_side {
+                    idx
+                } else {
+                    total.saturating_sub(1).saturating_sub(idx)
+                };
+                if dir == Direction::LR {
+                    lane_x(g, lane)
+                } else {
+                    lane_y(g, lane)
+                }
+            })
+            .collect();
+        #[derive(Clone, Copy)]
+        struct BusStub {
+            c0: f64,
+            lo0: f64,
+            hi0: f64,
+            ok0: bool,
+            c1: f64,
+            lo1: f64,
+            hi1: f64,
+            ok1: bool,
+        }
+        let make_stub = |item: (&'static str, Point, f64), slot_idx: usize| -> BusStub {
+            let (_, p, outer) = item;
+            let coord = lane_coords[slot_idx];
             if dir == Direction::LR {
-                let gx = lane_x(g, lane);
-                [
-                    Seg { x1: p.x, y1: p.y, x2: gx, y2: p.y },
-                    Seg { x1: gx, y1: p.y, x2: gx, y2: outer },
-                ]
+                let lo0 = p.x.min(coord);
+                let hi0 = p.x.max(coord);
+                let lo1 = p.y.min(outer);
+                let hi1 = p.y.max(outer);
+                BusStub {
+                    c0: p.y,
+                    lo0,
+                    hi0,
+                    ok0: hi0 - lo0 > 0.5,
+                    c1: coord,
+                    lo1,
+                    hi1,
+                    ok1: hi1 - lo1 > 0.5,
+                }
             } else {
-                let gy = lane_y(g, lane);
-                [
-                    Seg { x1: p.x, y1: p.y, x2: p.x, y2: gy },
-                    Seg { x1: p.x, y1: gy, x2: outer, y2: gy },
-                ]
+                let lo0 = p.y.min(coord);
+                let hi0 = p.y.max(coord);
+                let lo1 = p.x.min(outer);
+                let hi1 = p.x.max(outer);
+                BusStub {
+                    c0: p.x,
+                    lo0,
+                    hi0,
+                    ok0: hi0 - lo0 > 0.5,
+                    c1: coord,
+                    lo1,
+                    hi1,
+                    ok1: hi1 - lo1 > 0.5,
+                }
             }
         };
-        let stub_pair_cost = |sa: &[Seg; 2], sb: &[Seg; 2]| -> usize {
+        #[inline]
+        fn stub_cost(a: &BusStub, b: &BusStub) -> usize {
             let mut score = 0usize;
-            for &a in sa {
-                for &b in sb {
-                    let a_h = (a.y1 - a.y2).abs() < 0.25 && (a.x1 - a.x2).abs() > 0.5;
-                    let a_v = (a.x1 - a.x2).abs() < 0.25 && (a.y1 - a.y2).abs() > 0.5;
-                    let b_h = (b.y1 - b.y2).abs() < 0.25 && (b.x1 - b.x2).abs() > 0.5;
-                    let b_v = (b.x1 - b.x2).abs() < 0.25 && (b.y1 - b.y2).abs() > 0.5;
-                    if a_h && b_v {
-                        if b.x1 > a.x1.min(a.x2) + 0.5 && b.x1 < a.x1.max(a.x2) - 0.5
-                            && a.y1 > b.y1.min(b.y2) + 0.5 && a.y1 < b.y1.max(b.y2) - 0.5
-                        {
-                            score += 100;
-                        }
-                    } else if a_v && b_h {
-                        if a.x1 > b.x1.min(b.x2) + 0.5 && a.x1 < b.x1.max(b.x2) - 0.5
-                            && b.y1 > a.y1.min(a.y2) + 0.5 && b.y1 < a.y1.max(a.y2) - 0.5
-                        {
-                            score += 100;
-                        }
-                    } else if a_h && b_h && (a.y1 - b.y1).abs() < 1.5 {
-                        let lo = a.x1.min(a.x2).max(b.x1.min(b.x2));
-                        let hi = a.x1.max(a.x2).min(b.x1.max(b.x2));
-                        if hi - lo > 1.5 {
-                            score += 10;
-                        }
-                    } else if a_v && b_v && (a.x1 - b.x1).abs() < 1.5 {
-                        let lo = a.y1.min(a.y2).max(b.y1.min(b.y2));
-                        let hi = a.y1.max(a.y2).min(b.y1.max(b.y2));
-                        if hi - lo > 1.5 {
-                            score += 10;
-                        }
+            if a.ok0
+                && b.ok1
+                && b.c1 > a.lo0 + 0.5
+                && b.c1 < a.hi0 - 0.5
+                && a.c0 > b.lo1 + 0.5
+                && a.c0 < b.hi1 - 0.5
+            {
+                score += 100;
+            }
+            if a.ok1
+                && b.ok0
+                && a.c1 > b.lo0 + 0.5
+                && a.c1 < b.hi0 - 0.5
+                && b.c0 > a.lo1 + 0.5
+                && b.c0 < a.hi1 - 0.5
+            {
+                score += 100;
+            }
+            if a.ok0 && b.ok0 && (a.c0 - b.c0).abs() < 1.5 && a.hi0.min(b.hi0) - a.lo0.max(b.lo0) > 1.5
+            {
+                score += 10;
+            }
+            if a.ok1 && b.ok1 && (a.c1 - b.c1).abs() < 1.5 && a.hi1.min(b.hi1) - a.lo1.max(b.lo1) > 1.5
+            {
+                score += 10;
+            }
+            score
+        }
+        if m >= 2 {
+            let mut cur_stubs: Vec<BusStub> = (0..m).map(|k| make_stub(slot_data[k], k)).collect();
+            let mut pair_mat: Vec<usize> = vec![0; m * m];
+            let mut row_sum: Vec<usize> = vec![0; m];
+            for i in 0..m {
+                for j in (i + 1)..m {
+                    let s = stub_cost(&cur_stubs[i], &cur_stubs[j]);
+                    if s > 0 {
+                        pair_mat[i * m + j] = s;
+                        pair_mat[j * m + i] = s;
+                        row_sum[i] += s;
+                        row_sum[j] += s;
                     }
                 }
             }
-            score
-        };
-        if m >= 2 {
+            let mut tmp_i: Vec<usize> = vec![0; m];
+            let mut tmp_j: Vec<usize> = vec![0; m];
             for _pass in 0..4 {
                 let mut improved = false;
                 for i in 0..m {
                     for j in (i + 1)..m {
-                        let bia = list[i];
-                        let bib = list[j];
-                        let mut before = stub_pair_cost(&stub_segs(bia, i), &stub_segs(bib, j));
-                        let mut after = stub_pair_cost(&stub_segs(bib, i), &stub_segs(bia, j));
-                        for (k, &bik) in list.iter().enumerate() {
+                        let before = row_sum[i] + row_sum[j] - pair_mat[i * m + j];
+                        if before == 0 {
+                            continue;
+                        }
+                        let si_new = make_stub(slot_data[j], i);
+                        let sj_new = make_stub(slot_data[i], j);
+                        let new_ij = stub_cost(&si_new, &sj_new);
+                        let mut after = new_ij;
+                        if after >= before {
+                            continue;
+                        }
+                        let mut aborted = false;
+                        for k in 0..m {
                             if k == i || k == j {
                                 continue;
                             }
-                            let sk = stub_segs(bik, k);
-                            before += stub_pair_cost(&stub_segs(bia, i), &sk)
-                                + stub_pair_cost(&stub_segs(bib, j), &sk);
-                            after += stub_pair_cost(&stub_segs(bib, i), &sk)
-                                + stub_pair_cost(&stub_segs(bia, j), &sk);
+                            let sk = &cur_stubs[k];
+                            let nik = stub_cost(&si_new, sk);
+                            let njk = stub_cost(&sj_new, sk);
+                            tmp_i[k] = nik;
+                            tmp_j[k] = njk;
+                            after += nik + njk;
+                            if after >= before {
+                                aborted = true;
+                                break;
+                            }
                         }
-                        if after < before {
+                        if !aborted && after < before {
                             list.swap(i, j);
+                            slot_data.swap(i, j);
+                            cur_stubs[i] = si_new;
+                            cur_stubs[j] = sj_new;
+                            let mut sum_i = new_ij;
+                            let mut sum_j = new_ij;
+                            for k in 0..m {
+                                if k == i || k == j {
+                                    continue;
+                                }
+                                let old_ik = pair_mat[i * m + k];
+                                let old_jk = pair_mat[j * m + k];
+                                let nik = tmp_i[k];
+                                let njk = tmp_j[k];
+                                row_sum[k] = row_sum[k] - old_ik - old_jk + nik + njk;
+                                pair_mat[i * m + k] = nik;
+                                pair_mat[k * m + i] = nik;
+                                pair_mat[j * m + k] = njk;
+                                pair_mat[k * m + j] = njk;
+                                sum_i += nik;
+                                sum_j += njk;
+                            }
+                            pair_mat[i * m + j] = new_ij;
+                            pair_mat[j * m + i] = new_ij;
+                            row_sum[i] = sum_i;
+                            row_sum[j] = sum_j;
                             improved = true;
                         }
                     }
@@ -3066,7 +3175,7 @@ pub fn layout_section<'a>(
             }
         }
         for (idx, &bi) in list.iter().enumerate() {
-            let (role, _, _, _) = slot_of(bi);
+            let role = slot_data[idx].0;
             let lane = if is_left_side {
                 idx
             } else {
@@ -3082,27 +3191,35 @@ pub fn layout_section<'a>(
         optimize_bus_slots(g, list, false);
     }
 
+    let node_grid_cell = RefCell::new(GridIndex::from_rects(&node_rects));
+    let hits_foreign_pts = |pts: &[Point], ui: usize, vi: usize| -> bool {
+        node_grid_cell
+            .borrow_mut()
+            .any_pts_pierce_rect(pts, Some(ui), Some(vi), &node_rects, 2.0)
+    };
+
     // Compute exact crossing-minimizing gutter track assignments and port-slot permutations
     // for all gutter-routed non-bus edges (Adjacent & SameRankNonAdjacent).
-    let build_non_bus_pts =
-        |fi: usize, pc: &BTreeMap<String, Point>, track_map: &BTreeMap<usize, f64>| -> Vec<Point> {
+    let build_non_bus_pts_arr =
+        |fi: usize, epc: &[[Option<Point>; 2]], track_map: &BTreeMap<usize, f64>| -> ([Point; 4], usize) {
             let ce = &flow_edges[fi].ce;
             let ce_idx = ce.idx;
             let ui = flow_edges[fi].u_idx;
             let vi = flow_edges[fi].v_idx;
-            let p_from = pc[&format!("{ce_idx}:from")];
-            let p_to = pc[&format!("{ce_idx}:to")];
+            let p_from = epc[ce_idx][0].unwrap();
+            let p_to = epc[ce_idx][1].unwrap();
+            let z = Point::default();
             match ce.kind {
-                EdgeKind::SameRankAdjacent => vec![p_from, p_to],
+                EdgeKind::SameRankAdjacent => ([p_from, p_to, z, z], 2),
                 EdgeKind::SameRankNonAdjacent => {
                     if let Some(&t) = track_map.get(&ce_idx) {
                         if dir == Direction::LR {
-                            vec![p_from, Point { x: t, y: p_from.y }, Point { x: t, y: p_to.y }, p_to]
+                            ([p_from, Point { x: t, y: p_from.y }, Point { x: t, y: p_to.y }, p_to], 4)
                         } else {
-                            vec![p_from, Point { x: p_from.x, y: t }, Point { x: p_to.x, y: t }, p_to]
+                            ([p_from, Point { x: p_from.x, y: t }, Point { x: p_to.x, y: t }, p_to], 4)
                         }
                     } else {
-                        vec![p_from, p_to]
+                        ([p_from, p_to, z, z], 2)
                     }
                 }
                 EdgeKind::Adjacent => {
@@ -3118,48 +3235,74 @@ pub fn layout_section<'a>(
                         } else {
                             Point { x: p_from.x, y: p_to.y }
                         };
-                        let cand_pts = vec![p_from, corner, p_to];
-                        let hits_foreign = segments_of(&cand_pts).into_iter().any(|s| {
-                            nodes.iter().enumerate().any(|(ni, n)| {
-                                ni != ui && ni != vi && seg_intersects_rect(s, node_rect(n), 2.0)
-                            })
-                        });
-                        if !hits_foreign {
-                            return cand_pts;
+                        let cand_pts = [p_from, corner, p_to];
+                        if !hits_foreign_pts(&cand_pts, ui, vi) {
+                            return ([p_from, corner, p_to, z], 3);
                         }
                     } else if dir == Direction::LR && (p_from.y - p_to.y).abs() <= 2.0 {
                         let mid_y = round4((p_from.y + p_to.y) / 2.0);
-                        return vec![
-                            Point { x: p_from.x, y: mid_y },
-                            Point { x: p_to.x, y: mid_y },
-                        ];
+                        return (
+                            [
+                                Point { x: p_from.x, y: mid_y },
+                                Point { x: p_to.x, y: mid_y },
+                                z,
+                                z,
+                            ],
+                            2,
+                        );
                     } else if dir != Direction::LR && (p_from.x - p_to.x).abs() <= 2.0 {
                         let mid_x = round4((p_from.x + p_to.x) / 2.0);
-                        return vec![
-                            Point { x: mid_x, y: p_from.y },
-                            Point { x: mid_x, y: p_to.y },
-                        ];
+                        return (
+                            [
+                                Point { x: mid_x, y: p_from.y },
+                                Point { x: mid_x, y: p_to.y },
+                                z,
+                                z,
+                            ],
+                            2,
+                        );
                     }
                     if let Some(&t) = track_map.get(&ce_idx) {
                         if dir == Direction::LR {
-                            vec![p_from, Point { x: t, y: p_from.y }, Point { x: t, y: p_to.y }, p_to]
+                            ([p_from, Point { x: t, y: p_from.y }, Point { x: t, y: p_to.y }, p_to], 4)
                         } else {
-                            vec![p_from, Point { x: p_from.x, y: t }, Point { x: p_to.x, y: t }, p_to]
+                            ([p_from, Point { x: p_from.x, y: t }, Point { x: p_to.x, y: t }, p_to], 4)
                         }
                     } else {
-                        vec![p_from, p_to]
+                        ([p_from, p_to, z, z], 2)
                     }
                 }
-                _ => vec![p_from, p_to],
+                _ => ([p_from, p_to, z, z], 2),
             }
         };
 
-    let ortho_cross_score = |pts_a: &[Point], pts_b: &[Point]| -> usize {
+    let ortho_cross_score_boxed = |pts_a: &[Point], box_a: Rect, pts_b: &[Point], box_b: Rect| -> usize {
+        if box_a.w < 0.0 || box_b.w < 0.0 || !rects_overlap(box_a, box_b, 1.5) {
+            return 0;
+        }
         let mut score = 0usize;
-        for sa in segments_of(pts_a) {
+        for pa in pts_a.windows(2) {
+            if pa[0].x == pa[1].x && pa[0].y == pa[1].y {
+                continue;
+            }
+            let sa = Seg {
+                x1: pa[0].x,
+                y1: pa[0].y,
+                x2: pa[1].x,
+                y2: pa[1].y,
+            };
             let a_h = (sa.y1 - sa.y2).abs() < 1e-6;
             let a_v = (sa.x1 - sa.x2).abs() < 1e-6;
-            for sb in segments_of(pts_b) {
+            for pb in pts_b.windows(2) {
+                if pb[0].x == pb[1].x && pb[0].y == pb[1].y {
+                    continue;
+                }
+                let sb = Seg {
+                    x1: pb[0].x,
+                    y1: pb[0].y,
+                    x2: pb[1].x,
+                    y2: pb[1].y,
+                };
                 let b_h = (sb.y1 - sb.y2).abs() < 1e-6;
                 let b_v = (sb.x1 - sb.x2).abs() < 1e-6;
                 if a_h && b_v {
@@ -3207,8 +3350,8 @@ pub fn layout_section<'a>(
         }
         let ui = fe.u_idx;
         let vi = fe.v_idx;
-        let p_from = port_coord[&format!("{}:from", fe.ce.idx)];
-        let p_to = port_coord[&format!("{}:to", fe.ce.idx)];
+        let p_from = edge_pc[fe.ce.idx][0].unwrap();
+        let p_to = edge_pc[fe.ce.idx][1].unwrap();
         match fe.ce.kind {
             EdgeKind::SameRankNonAdjacent => {
                 let g = fe.ce.gutter_idx.unwrap_or(nodes[ui].rank) as isize;
@@ -3228,13 +3371,8 @@ pub fn layout_section<'a>(
                     } else {
                         Point { x: p_from.x, y: p_to.y }
                     };
-                    let cand_pts = vec![p_from, corner, p_to];
-                    let hits_foreign = segments_of(&cand_pts).into_iter().any(|s| {
-                        nodes.iter().enumerate().any(|(ni, n)| {
-                            ni != ui && ni != vi && seg_intersects_rect(s, node_rect(n), 2.0)
-                        })
-                    });
-                    if !hits_foreign {
+                    let cand_pts = [p_from, corner, p_to];
+                    if !hits_foreign_pts(&cand_pts, ui, vi) {
                         needs_gutter = false;
                     }
                 } else if dir == Direction::LR && (p_from.y - p_to.y).abs() <= 2.0 {
@@ -3257,7 +3395,7 @@ pub fn layout_section<'a>(
 
     let assign_gutter_group = |g: isize,
                                list: &mut Vec<usize>,
-                               pc: &BTreeMap<String, Point>,
+                               epc: &[[Option<Point>; 2]],
                                track_map: &mut BTreeMap<usize, f64>| {
         let left_reserve = left_slot_counts.get(&g).copied().unwrap_or(0);
         // Initial sort matching deterministic baseline tie-breaking
@@ -3280,45 +3418,187 @@ pub fn layout_section<'a>(
         if m == 0 {
             return;
         }
-        let lane_pos = |slot: usize| -> f64 {
-            if dir == Direction::LR {
-                lane_x(g, left_reserve + slot)
+        let lane_coords: Vec<f64> = (0..m)
+            .map(|slot| {
+                if dir == Direction::LR {
+                    lane_x(g, left_reserve + slot)
+                } else {
+                    lane_y(g, left_reserve + slot)
+                }
+            })
+            .collect();
+        let mut end_pts: Vec<(Point, Point)> = list
+            .iter()
+            .map(|&fi| {
+                let ce_idx = flow_edges[fi].ce.idx;
+                (epc[ce_idx][0].unwrap(), epc[ce_idx][1].unwrap())
+            })
+            .collect();
+        #[inline]
+        fn hv_cross(hy: f64, hx1: f64, hx2: f64, vx: f64, vy1: f64, vy2: f64) -> usize {
+            if hx1 != hx2
+                && vy1 != vy2
+                && vx > hx1.min(hx2) + 0.5
+                && vx < hx1.max(hx2) - 0.5
+                && hy > vy1.min(vy2) + 0.5
+                && hy < vy1.max(vy2) - 0.5
+            {
+                100
             } else {
-                lane_y(g, left_reserve + slot)
+                0
             }
-        };
-        let make_pts = |fi: usize, slot: usize| -> Vec<Point> {
-            let ce_idx = flow_edges[fi].ce.idx;
-            let p_from = pc[&format!("{ce_idx}:from")];
-            let p_to = pc[&format!("{ce_idx}:to")];
-            let t = lane_pos(slot);
+        }
+        #[inline]
+        fn hh_ov(y1: f64, a1: f64, a2: f64, y2: f64, b1: f64, b2: f64) -> usize {
+            if a1 != a2 && b1 != b2 && (y1 - y2).abs() < 1.5 {
+                let lo = a1.min(a2).max(b1.min(b2));
+                let hi = a1.max(a2).min(b1.max(b2));
+                if hi - lo > 1.5 {
+                    return 10;
+                }
+            }
+            0
+        }
+        #[inline]
+        fn vv_ov(x1: f64, a1: f64, a2: f64, x2: f64, b1: f64, b2: f64) -> usize {
+            if a1 != a2 && b1 != b2 && (x1 - x2).abs() < 1.5 {
+                let lo = a1.min(a2).max(b1.min(b2));
+                let hi = a1.max(a2).min(b1.max(b2));
+                if hi - lo > 1.5 {
+                    return 10;
+                }
+            }
+            0
+        }
+        let z_score = |ea: (Point, Point), ta: f64, eb: (Point, Point), tb: f64| -> usize {
+            let (pfa, pta) = ea;
+            let (pfb, ptb) = eb;
             if dir == Direction::LR {
-                vec![p_from, Point { x: t, y: p_from.y }, Point { x: t, y: p_to.y }, p_to]
+                let mut s = 0usize;
+                s += hv_cross(pfa.y, pfa.x, ta, tb, pfb.y, ptb.y);
+                s += hv_cross(pta.y, ta, pta.x, tb, pfb.y, ptb.y);
+                s += hv_cross(pfb.y, pfb.x, tb, ta, pfa.y, pta.y);
+                s += hv_cross(ptb.y, tb, ptb.x, ta, pfa.y, pta.y);
+                s += hh_ov(pfa.y, pfa.x, ta, pfb.y, pfb.x, tb);
+                s += hh_ov(pfa.y, pfa.x, ta, ptb.y, tb, ptb.x);
+                s += hh_ov(pta.y, ta, pta.x, pfb.y, pfb.x, tb);
+                s += hh_ov(pta.y, ta, pta.x, ptb.y, tb, ptb.x);
+                s += vv_ov(ta, pfa.y, pta.y, tb, pfb.y, ptb.y);
+                s
             } else {
-                vec![p_from, Point { x: p_from.x, y: t }, Point { x: p_to.x, y: t }, p_to]
+                let mut s = 0usize;
+                s += hv_cross(tb, pfb.x, ptb.x, pfa.x, pfa.y, ta);
+                s += hv_cross(tb, pfb.x, ptb.x, pta.x, ta, pta.y);
+                s += hv_cross(ta, pfa.x, pta.x, pfb.x, pfb.y, tb);
+                s += hv_cross(ta, pfa.x, pta.x, ptb.x, tb, ptb.y);
+                s += vv_ov(pfa.x, pfa.y, ta, pfb.x, pfb.y, tb);
+                s += vv_ov(pfa.x, pfa.y, ta, ptb.x, tb, ptb.y);
+                s += vv_ov(pta.x, ta, pta.y, pfb.x, pfb.y, tb);
+                s += vv_ov(pta.x, ta, pta.y, ptb.x, tb, ptb.y);
+                s += hh_ov(ta, pfa.x, pta.x, tb, pfb.x, ptb.x);
+                s
             }
         };
         if m >= 2 {
+            let mut cross_spans: Vec<(f64, f64)> = end_pts
+                .iter()
+                .map(|&(pf, pt)| {
+                    if dir == Direction::LR {
+                        (pf.y.min(pt.y), pf.y.max(pt.y))
+                    } else {
+                        (pf.x.min(pt.x), pf.x.max(pt.x))
+                    }
+                })
+                .collect();
+            let mut pair_mat: Vec<usize> = vec![0; m * m];
+            let mut row_sum: Vec<usize> = vec![0; m];
+            for i in 0..m {
+                for j in (i + 1)..m {
+                    let si = cross_spans[i];
+                    let sj = cross_spans[j];
+                    if si.1 + 1.5 < sj.0 || sj.1 + 1.5 < si.0 {
+                        continue;
+                    }
+                    let s = z_score(end_pts[i], lane_coords[i], end_pts[j], lane_coords[j]);
+                    if s > 0 {
+                        pair_mat[i * m + j] = s;
+                        pair_mat[j * m + i] = s;
+                        row_sum[i] += s;
+                        row_sum[j] += s;
+                    }
+                }
+            }
+            let mut tmp_i: Vec<usize> = vec![0; m];
+            let mut tmp_j: Vec<usize> = vec![0; m];
             for _pass in 0..4 {
                 let mut improved = false;
                 for i in 0..m {
                     for j in (i + 1)..m {
-                        let fi_a = list[i];
-                        let fi_b = list[j];
-                        let mut before = ortho_cross_score(&make_pts(fi_a, i), &make_pts(fi_b, j));
-                        let mut after = ortho_cross_score(&make_pts(fi_b, i), &make_pts(fi_a, j));
-                        for (k, &fi_k) in list.iter().enumerate() {
+                        let before = row_sum[i] + row_sum[j] - pair_mat[i * m + j];
+                        if before <= 50 {
+                            continue;
+                        }
+                        let ep_in = end_pts[j];
+                        let ep_jn = end_pts[i];
+                        let ti = lane_coords[i];
+                        let tj = lane_coords[j];
+                        let si = cross_spans[i];
+                        let sj = cross_spans[j];
+                        let new_ij = if si.1 + 1.5 < sj.0 || sj.1 + 1.5 < si.0 {
+                            0
+                        } else {
+                            z_score(ep_in, ti, ep_jn, tj)
+                        };
+                        let mut after = new_ij;
+                        if after + 50 >= before {
+                            continue;
+                        }
+                        let mut aborted = false;
+                        for k in 0..m {
                             if k == i || k == j {
                                 continue;
                             }
-                            let pts_k = make_pts(fi_k, k);
-                            before += ortho_cross_score(&make_pts(fi_a, i), &pts_k)
-                                + ortho_cross_score(&make_pts(fi_b, j), &pts_k);
-                            after += ortho_cross_score(&make_pts(fi_b, i), &pts_k)
-                                + ortho_cross_score(&make_pts(fi_a, j), &pts_k);
+                            let sk = cross_spans[k];
+                            let ov_j = sk.1 + 1.5 >= sj.0 && sk.0 - 1.5 <= sj.1;
+                            let ov_i = sk.1 + 1.5 >= si.0 && sk.0 - 1.5 <= si.1;
+                            let ep_k = end_pts[k];
+                            let tk = lane_coords[k];
+                            let nik = if ov_j { z_score(ep_in, ti, ep_k, tk) } else { 0 };
+                            let njk = if ov_i { z_score(ep_jn, tj, ep_k, tk) } else { 0 };
+                            tmp_i[k] = nik;
+                            tmp_j[k] = njk;
+                            after += nik + njk;
+                            if after + 50 >= before {
+                                aborted = true;
+                                break;
+                            }
                         }
-                        if after + 50 < before {
+                        if !aborted && after + 50 < before {
                             list.swap(i, j);
+                            end_pts.swap(i, j);
+                            cross_spans.swap(i, j);
+                            let mut sum_i = new_ij;
+                            let mut sum_j = new_ij;
+                            for k in 0..m {
+                                if k == i || k == j {
+                                    continue;
+                                }
+                                let old_ik = pair_mat[i * m + k];
+                                let old_jk = pair_mat[j * m + k];
+                                let nik = tmp_i[k];
+                                let njk = tmp_j[k];
+                                row_sum[k] = row_sum[k] - old_ik - old_jk + nik + njk;
+                                pair_mat[i * m + k] = nik;
+                                pair_mat[k * m + i] = nik;
+                                pair_mat[j * m + k] = njk;
+                                pair_mat[k * m + j] = njk;
+                                sum_i += nik;
+                                sum_j += njk;
+                            }
+                            pair_mat[i * m + j] = new_ij;
+                            pair_mat[j * m + i] = new_ij;
+                            row_sum[i] = sum_i;
+                            row_sum[j] = sum_j;
                             improved = true;
                         }
                     }
@@ -3329,13 +3609,13 @@ pub fn layout_section<'a>(
             }
         }
         for (slot, &fi) in list.iter().enumerate() {
-            track_map.insert(flow_edges[fi].ce.idx, lane_pos(slot));
+            track_map.insert(flow_edges[fi].ce.idx, lane_coords[slot]);
         }
     };
 
     let mut flow_gutter_track_coord: BTreeMap<usize, f64> = BTreeMap::new();
     for (&g, list) in &mut gutter_groups {
-        assign_gutter_group(g, list, &port_coord, &mut flow_gutter_track_coord);
+        assign_gutter_group(g, list, &edge_pc, &mut flow_gutter_track_coord);
         for _ in 0..list.len() {
             next_gutter_lane(g);
         }
@@ -3346,18 +3626,19 @@ pub fn layout_section<'a>(
         if list.len() < 2 {
             continue;
         }
-        let candidates: Vec<(usize, String, usize)> = list
+        let candidates: Vec<(usize, usize, usize, usize)> = list
             .iter()
             .enumerate()
             .filter_map(|(k, entry)| match entry.req.kind {
-                PortReqKind::Edge { ce_idx, .. } => {
+                PortReqKind::Edge { ce_idx, role, .. } => {
                     let fi = flow_by_ce_idx[&ce_idx];
                     if matches!(
                         flow_edges[fi].ce.kind,
                         EdgeKind::Adjacent | EdgeKind::SameRankNonAdjacent
                     ) && flow_gutter_track_coord.contains_key(&ce_idx)
                     {
-                        Some((k, format!("{ce_idx}:{}", match entry.req.kind { PortReqKind::Edge { role, .. } => role, _ => "" }), fi))
+                        let r_idx = if role == "from" { 0 } else { 1 };
+                        Some((k, ce_idx, r_idx, fi))
                     } else {
                         None
                     }
@@ -3393,37 +3674,103 @@ pub fn layout_section<'a>(
                 PortReqKind::Start { .. } => None,
             })
             .collect();
+        let mut group_pts: Vec<([Point; 4], usize, Rect)> = group_all_fis
+            .iter()
+            .map(|&fi_k| {
+                let (arr, len) = build_non_bus_pts_arr(fi_k, &edge_pc, &flow_gutter_track_coord);
+                let bx = pts_bbox(&arr[..len]);
+                (arr, len, bx)
+            })
+            .collect();
         for _pass in 0..3 {
             let mut improved = false;
             for i in 0..candidates.len() {
                 for j in (i + 1)..candidates.len() {
-                    let (_, ref pk_a, fi_a) = candidates[i];
-                    let (_, ref pk_b, fi_b) = candidates[j];
-                    let score_for = |pc: &BTreeMap<String, Point>| -> usize {
-                        let pts_a = build_non_bus_pts(fi_a, pc, &flow_gutter_track_coord);
-                        let pts_b = build_non_bus_pts(fi_b, pc, &flow_gutter_track_coord);
-                        let mut s = ortho_cross_score(&pts_a, &pts_b);
-                        for &fi_k in &group_all_fis {
-                            if fi_k == fi_a || fi_k == fi_b {
-                                continue;
-                            }
-                            let pts_k = build_non_bus_pts(fi_k, pc, &flow_gutter_track_coord);
-                            s += ortho_cross_score(&pts_a, &pts_k)
-                                + ortho_cross_score(&pts_b, &pts_k);
+                    let (_, ce_a, role_a, fi_a) = candidates[i];
+                    let (_, ce_b, role_b, fi_b) = candidates[j];
+                    let mut pos_a = None;
+                    let mut pos_b = None;
+                    for (idx, &fk) in group_all_fis.iter().enumerate() {
+                        if fk == fi_a {
+                            pos_a = Some(idx);
+                        } else if fk == fi_b {
+                            pos_b = Some(idx);
                         }
-                        s
-                    };
-                    let before = score_for(&port_coord);
-                    let pt_a = port_coord[pk_a];
-                    let pt_b = port_coord[pk_b];
-                    port_coord.insert(pk_a.clone(), pt_b);
-                    port_coord.insert(pk_b.clone(), pt_a);
-                    let after = score_for(&port_coord);
+                    }
+                    let pa_old = pos_a.map(|p| group_pts[p]).unwrap_or_else(|| {
+                        let (arr, len) =
+                            build_non_bus_pts_arr(fi_a, &edge_pc, &flow_gutter_track_coord);
+                        (arr, len, pts_bbox(&arr[..len]))
+                    });
+                    let pb_old = pos_b.map(|p| group_pts[p]).unwrap_or_else(|| {
+                        let (arr, len) =
+                            build_non_bus_pts_arr(fi_b, &edge_pc, &flow_gutter_track_coord);
+                        (arr, len, pts_bbox(&arr[..len]))
+                    });
+
+                    let pt_a = edge_pc[ce_a][role_a].unwrap();
+                    let pt_b = edge_pc[ce_b][role_b].unwrap();
+                    edge_pc[ce_a][role_a] = Some(pt_b);
+                    edge_pc[ce_b][role_b] = Some(pt_a);
+                    let (arr_an, len_an) =
+                        build_non_bus_pts_arr(fi_a, &edge_pc, &flow_gutter_track_coord);
+                    let pa_new = (arr_an, len_an, pts_bbox(&arr_an[..len_an]));
+                    let (arr_bn, len_bn) =
+                        build_non_bus_pts_arr(fi_b, &edge_pc, &flow_gutter_track_coord);
+                    let pb_new = (arr_bn, len_bn, pts_bbox(&arr_bn[..len_bn]));
+
+                    let mut before = ortho_cross_score_boxed(
+                        &pa_old.0[..pa_old.1],
+                        pa_old.2,
+                        &pb_old.0[..pb_old.1],
+                        pb_old.2,
+                    );
+                    let mut after = ortho_cross_score_boxed(
+                        &pa_new.0[..pa_new.1],
+                        pa_new.2,
+                        &pb_new.0[..pb_new.1],
+                        pb_new.2,
+                    );
+                    for (idx, &fi_k) in group_all_fis.iter().enumerate() {
+                        if fi_k == fi_a || fi_k == fi_b {
+                            continue;
+                        }
+                        let (ref arr_k, len_k, box_k) = group_pts[idx];
+                        let pts_k = &arr_k[..len_k];
+                        before += ortho_cross_score_boxed(
+                            &pa_old.0[..pa_old.1],
+                            pa_old.2,
+                            pts_k,
+                            box_k,
+                        ) + ortho_cross_score_boxed(
+                            &pb_old.0[..pb_old.1],
+                            pb_old.2,
+                            pts_k,
+                            box_k,
+                        );
+                        after += ortho_cross_score_boxed(
+                            &pa_new.0[..pa_new.1],
+                            pa_new.2,
+                            pts_k,
+                            box_k,
+                        ) + ortho_cross_score_boxed(
+                            &pb_new.0[..pb_new.1],
+                            pb_new.2,
+                            pts_k,
+                            box_k,
+                        );
+                    }
                     if after + 50 < before {
+                        if let Some(p) = pos_a {
+                            group_pts[p] = pa_new;
+                        }
+                        if let Some(p) = pos_b {
+                            group_pts[p] = pb_new;
+                        }
                         improved = true;
                     } else {
-                        port_coord.insert(pk_a.clone(), pt_a);
-                        port_coord.insert(pk_b.clone(), pt_b);
+                        edge_pc[ce_a][role_a] = Some(pt_a);
+                        edge_pc[ce_b][role_b] = Some(pt_b);
                     }
                 }
             }
@@ -3435,7 +3782,7 @@ pub fn layout_section<'a>(
 
     // Re-polish gutter track assignments after port slot permutation
     for (&g, list) in &mut gutter_groups {
-        assign_gutter_group(g, list, &port_coord, &mut flow_gutter_track_coord);
+        assign_gutter_group(g, list, &edge_pc, &mut flow_gutter_track_coord);
     }
 
     // Order non-bus gutter edges consistently to minimize gutter crossings
@@ -3456,6 +3803,39 @@ pub fn layout_section<'a>(
         .into_iter()
         .chain(bus_edge_indices.iter().copied())
         .collect();
+
+    let mut rank_min_y_bus: Vec<f64> = vec![f64::INFINITY; max_rank + 1];
+    let mut rank_max_y_bus: Vec<f64> = vec![f64::NEG_INFINITY; max_rank + 1];
+    let mut rank_min_x_bus: Vec<f64> = vec![f64::INFINITY; max_rank + 1];
+    let mut rank_max_x_bus: Vec<f64> = vec![f64::NEG_INFINITY; max_rank + 1];
+    if !bus_edge_indices.is_empty() {
+        for (ni, n) in nodes.iter().enumerate() {
+            let r = n.rank;
+            let top_y = n.y - if self_loop_nodes.contains(&ni) { 64.0 } else { 0.0 };
+            rank_min_y_bus[r] = rank_min_y_bus[r].min(top_y);
+            rank_max_y_bus[r] = rank_max_y_bus[r].max(n.y + n.h);
+            rank_min_x_bus[r] = rank_min_x_bus[r].min(n.x);
+            rank_max_x_bus[r] = rank_max_x_bus[r].max(n.x + n.w);
+        }
+    }
+    let zone_ranks: Vec<Vec<usize>> = if !bus_edge_indices.is_empty() && !zone_frames.is_empty() {
+        zone_frames
+            .iter()
+            .map(|z| {
+                let mut rs: Vec<usize> = nodes
+                    .iter()
+                    .enumerate()
+                    .filter(|&(ni, _)| rects_overlap(z.rect, node_rects[ni], 2.0))
+                    .map(|(_, n)| n.rank)
+                    .collect();
+                rs.sort_unstable();
+                rs.dedup();
+                rs
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let mut routes: Vec<EdgeRoute> = Vec::with_capacity(ordered_indices.len());
     for fi in ordered_indices {
@@ -3506,13 +3886,13 @@ pub fn layout_section<'a>(
                 ]
             }
             EdgeKind::SameRankAdjacent => {
-                let p_from = port_coord[&format!("{ce_idx}:from")];
-                let p_to = port_coord[&format!("{ce_idx}:to")];
+                let p_from = edge_pc[ce_idx][0].unwrap();
+                let p_to = edge_pc[ce_idx][1].unwrap();
                 vec![p_from, p_to]
             }
             EdgeKind::SameRankNonAdjacent => {
-                let p_from = port_coord[&format!("{ce_idx}:from")];
-                let p_to = port_coord[&format!("{ce_idx}:to")];
+                let p_from = edge_pc[ce_idx][0].unwrap();
+                let p_to = edge_pc[ce_idx][1].unwrap();
                 let g = flow_edges[fi].ce.gutter_idx.unwrap_or(nodes[ui].rank) as isize;
                 if dir == Direction::LR {
                     let gx = flow_gutter_track_coord
@@ -3539,8 +3919,8 @@ pub fn layout_section<'a>(
                 }
             }
             EdgeKind::Adjacent => {
-                let p_from = port_coord[&format!("{ce_idx}:from")];
-                let p_to = port_coord[&format!("{ce_idx}:to")];
+                let p_from = edge_pc[ce_idx][0].unwrap();
+                let p_to = edge_pc[ce_idx][1].unwrap();
                 let g = flow_edges[fi]
                     .ce
                     .gutter_idx
@@ -3570,14 +3950,9 @@ pub fn layout_section<'a>(
                             y: p_to.y,
                         }
                     };
-                    let cand_pts = vec![p_from, corner, p_to];
-                    let hits_foreign = segments_of(&cand_pts).into_iter().any(|s| {
-                        nodes.iter().enumerate().any(|(ni, n)| {
-                            ni != ui && ni != vi && seg_intersects_rect(s, node_rect(n), 2.0)
-                        })
-                    });
-                    if !hits_foreign {
-                        cand_pts
+                    let cand_pts = [p_from, corner, p_to];
+                    if !hits_foreign_pts(&cand_pts, ui, vi) {
+                        cand_pts.to_vec()
                     } else if dir == Direction::LR {
                         let gx = flow_gutter_track_coord
                             .get(&ce_idx)
@@ -3652,8 +4027,8 @@ pub fn layout_section<'a>(
                 }
             }
             EdgeKind::Bus => {
-                let p_from = port_coord[&format!("{ce_idx}:from")];
-                let p_to = port_coord[&format!("{ce_idx}:to")];
+                let p_from = edge_pc[ce_idx][0].unwrap();
+                let p_to = edge_pc[ce_idx][1].unwrap();
                 let ru = nodes[ui].rank as isize;
                 let rv = nodes[vi].rank as isize;
                 let g_out = if rv > ru { ru } else { ru - 1 };
@@ -3669,18 +4044,6 @@ pub fn layout_section<'a>(
 
                 let min_r = flow_edges[fi].ce.min_r;
                 let max_r = flow_edges[fi].ce.max_r;
-                let span_nodes: Vec<&LayoutNode> = nodes
-                    .iter()
-                    .filter(|n| n.rank >= min_r && n.rank <= max_r)
-                    .collect();
-                let span_zones: Vec<&ZoneFrame> = zone_frames
-                    .iter()
-                    .filter(|z| {
-                        span_nodes
-                            .iter()
-                            .any(|n| rects_overlap(z.rect, node_rect(n), 2.0))
-                    })
-                    .collect();
                 let cur_bus_track = flow_edges[fi].ce.bus_track.unwrap_or(0);
                 let direct_from = flow_edges[fi].ce.bus_direct_from;
                 let direct_to = flow_edges[fi].ce.bus_direct_to;
@@ -3689,47 +4052,48 @@ pub fn layout_section<'a>(
                     let gx_out = lane_x(g_out, l_out);
                     let gx_in = lane_x(g_in, l_in);
                     let side = flow_edges[fi].ce.bus_side.unwrap_or(Side::Top);
-                    let overlapping_inner: Vec<f64> = assigned_by_side[side_idx(side)]
-                        .iter()
-                        .copied()
-                        .filter(|&oi| {
-                            oi != fi
-                                && flow_edges[oi].ce.bus_track.unwrap_or(0) < cur_bus_track
-                                && bus_spans_overlap(&flow_edges[fi].ce, &flow_edges[oi].ce)
-                        })
-                        .filter_map(|oi| flow_edges[oi].ce.bus_axis_coord)
-                        .collect();
                     let y_bus = if side == Side::Top {
-                        let mut local_min_y = span_nodes
-                            .iter()
-                            .map(|n| {
-                                let ni = node_idx_by_id[&n.raw.id];
-                                n.y - if self_loop_nodes.contains(&ni) {
-                                    64.0
-                                } else {
-                                    0.0
-                                }
-                            })
-                            .fold(f64::INFINITY, f64::min);
-                        for z in &span_zones {
-                            local_min_y = local_min_y.min(z.rect.y);
+                        let mut local_min_y = f64::INFINITY;
+                        for &v in &rank_min_y_bus[min_r..=max_r.min(max_rank)] {
+                            local_min_y = local_min_y.min(v);
+                        }
+                        for (zi, z) in zone_frames.iter().enumerate() {
+                            if zone_ranks[zi].iter().any(|&r| r >= min_r && r <= max_r) {
+                                local_min_y = local_min_y.min(z.rect.y);
+                            }
                         }
                         let mut target = local_min_y - bus_base_pad;
-                        for oy in overlapping_inner {
-                            target = target.min(oy - bus_spacing);
+                        for &oi in &assigned_by_side[side_idx(side)] {
+                            if oi != fi
+                                && flow_edges[oi].ce.bus_track.unwrap_or(0) < cur_bus_track
+                                && bus_spans_overlap(&flow_edges[fi].ce, &flow_edges[oi].ce)
+                            {
+                                if let Some(oy) = flow_edges[oi].ce.bus_axis_coord {
+                                    target = target.min(oy - bus_spacing);
+                                }
+                            }
                         }
                         round4(target)
                     } else {
-                        let mut local_max_y = span_nodes
-                            .iter()
-                            .map(|n| n.y + n.h)
-                            .fold(f64::NEG_INFINITY, f64::max);
-                        for z in &span_zones {
-                            local_max_y = local_max_y.max(z.rect.y + z.rect.h);
+                        let mut local_max_y = f64::NEG_INFINITY;
+                        for &v in &rank_max_y_bus[min_r..=max_r.min(max_rank)] {
+                            local_max_y = local_max_y.max(v);
+                        }
+                        for (zi, z) in zone_frames.iter().enumerate() {
+                            if zone_ranks[zi].iter().any(|&r| r >= min_r && r <= max_r) {
+                                local_max_y = local_max_y.max(z.rect.y + z.rect.h);
+                            }
                         }
                         let mut target = local_max_y + bus_base_pad;
-                        for oy in overlapping_inner {
-                            target = target.max(oy + bus_spacing);
+                        for &oi in &assigned_by_side[side_idx(side)] {
+                            if oi != fi
+                                && flow_edges[oi].ce.bus_track.unwrap_or(0) < cur_bus_track
+                                && bus_spans_overlap(&flow_edges[fi].ce, &flow_edges[oi].ce)
+                            {
+                                if let Some(oy) = flow_edges[oi].ce.bus_axis_coord {
+                                    target = target.max(oy + bus_spacing);
+                                }
+                            }
                         }
                         round4(target)
                     };
@@ -3771,40 +4135,48 @@ pub fn layout_section<'a>(
                     let gy_out = lane_y(g_out, l_out);
                     let gy_in = lane_y(g_in, l_in);
                     let side = flow_edges[fi].ce.bus_side.unwrap_or(Side::Right);
-                    let overlapping_inner: Vec<f64> = assigned_by_side[side_idx(side)]
-                        .iter()
-                        .copied()
-                        .filter(|&oi| {
-                            oi != fi
-                                && flow_edges[oi].ce.bus_track.unwrap_or(0) < cur_bus_track
-                                && bus_spans_overlap(&flow_edges[fi].ce, &flow_edges[oi].ce)
-                        })
-                        .filter_map(|oi| flow_edges[oi].ce.bus_axis_coord)
-                        .collect();
                     let x_bus = if side == Side::Left {
-                        let mut local_min_x = span_nodes
-                            .iter()
-                            .map(|n| n.x)
-                            .fold(f64::INFINITY, f64::min);
-                        for z in &span_zones {
-                            local_min_x = local_min_x.min(z.rect.x);
+                        let mut local_min_x = f64::INFINITY;
+                        for &v in &rank_min_x_bus[min_r..=max_r.min(max_rank)] {
+                            local_min_x = local_min_x.min(v);
+                        }
+                        for (zi, z) in zone_frames.iter().enumerate() {
+                            if zone_ranks[zi].iter().any(|&r| r >= min_r && r <= max_r) {
+                                local_min_x = local_min_x.min(z.rect.x);
+                            }
                         }
                         let mut target = local_min_x - bus_base_pad;
-                        for ox in overlapping_inner {
-                            target = target.min(ox - bus_spacing);
+                        for &oi in &assigned_by_side[side_idx(side)] {
+                            if oi != fi
+                                && flow_edges[oi].ce.bus_track.unwrap_or(0) < cur_bus_track
+                                && bus_spans_overlap(&flow_edges[fi].ce, &flow_edges[oi].ce)
+                            {
+                                if let Some(ox) = flow_edges[oi].ce.bus_axis_coord {
+                                    target = target.min(ox - bus_spacing);
+                                }
+                            }
                         }
                         round4(target)
                     } else {
-                        let mut local_max_x = span_nodes
-                            .iter()
-                            .map(|n| n.x + n.w)
-                            .fold(f64::NEG_INFINITY, f64::max);
-                        for z in &span_zones {
-                            local_max_x = local_max_x.max(z.rect.x + z.rect.w);
+                        let mut local_max_x = f64::NEG_INFINITY;
+                        for &v in &rank_max_x_bus[min_r..=max_r.min(max_rank)] {
+                            local_max_x = local_max_x.max(v);
+                        }
+                        for (zi, z) in zone_frames.iter().enumerate() {
+                            if zone_ranks[zi].iter().any(|&r| r >= min_r && r <= max_r) {
+                                local_max_x = local_max_x.max(z.rect.x + z.rect.w);
+                            }
                         }
                         let mut target = local_max_x + bus_base_pad;
-                        for ox in overlapping_inner {
-                            target = target.max(ox + bus_spacing);
+                        for &oi in &assigned_by_side[side_idx(side)] {
+                            if oi != fi
+                                && flow_edges[oi].ce.bus_track.unwrap_or(0) < cur_bus_track
+                                && bus_spans_overlap(&flow_edges[fi].ce, &flow_edges[oi].ce)
+                            {
+                                if let Some(ox) = flow_edges[oi].ce.bus_axis_coord {
+                                    target = target.max(ox + bus_spacing);
+                                }
+                            }
                         }
                         round4(target)
                     };
@@ -3849,11 +4221,6 @@ pub fn layout_section<'a>(
         let segs = segments_of(&pts);
         let ce = flow_edges[fi].ce.clone();
         routes.push(EdgeRoute {
-            edge: ce.edge.clone(),
-            short_label: ce.short_label.clone(),
-            label_text: ce.label_text.clone(),
-            pill_lines: ce.pill_lines.clone(),
-            badge_list: ce.badge_list.clone(),
             ce,
             pts,
             path_d: String::new(),
@@ -3863,9 +4230,7 @@ pub fn layout_section<'a>(
     }
 
     routes.sort_by_key(|r| r.ce.idx);
-    polish_routes(&mut routes, &nodes, &mut port_coord);
-    deconflict_routes(&mut routes, &nodes);
-    simplify_route_bends(&mut routes, &nodes);
+    polish_deconflict_and_simplify_routes(&mut routes, &nodes);
 
     for r in &mut routes {
         let path_len: f64 = r
@@ -3874,7 +4239,7 @@ pub fn layout_section<'a>(
             .map(|seg| (seg.x2 - seg.x1).hypot(seg.y2 - seg.y1))
             .sum();
         r.ce.is_long_edge = r.ce.kind == EdgeKind::Bus && path_len >= 480.0;
-        if r.ce.is_long_edge && r.short_label.is_some() && r.badge_list.is_empty() {
+        if r.ce.is_long_edge && r.ce.short_label.is_some() && r.ce.badge_list.is_empty() {
             r.ce.pill_w = ceil4(r.ce.pill_w + 12.0);
         }
     }
@@ -3898,7 +4263,7 @@ pub fn layout_section<'a>(
         zone_frames,
         max_zone_depth,
         routes,
-        port_coord,
+        start_pc,
         margin_x,
         margin_top,
     })

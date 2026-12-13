@@ -1,0 +1,49 @@
+@startuml
+title Commerce Order Domain Model
+
+package "Domain Core" {
+  interface AggregateRoot {
+    +domainEvents(): List<Event>
+    +clearEvents(): void
+  }
+
+  abstract class Entity {
+    #id: UUID
+    #createdAt: Timestamp
+    +equals(other): bool
+  }
+
+  enum OrderStatus {
+    DRAFT
+    CONFIRMED
+    PAID
+    CANCELLED
+  }
+
+  class Order {
+    -customerId: UUID
+    -status: OrderStatus
+    +addLine(sku, qty): void
+    +confirm(): Receipt
+  }
+
+  class OrderLine {
+    -sku: String
+    -quantity: int
+    -unitPriceCents: long
+    +subtotal(): long
+  }
+
+  class PaymentIntent {
+    -providerRef: String
+    -amountCents: long
+    +capture(): bool
+  }
+}
+
+Order --|> Entity : extends
+Order ..|> AggregateRoot : implements
+Order "1" *-- "1..*" OrderLine : contains
+Order "1" o-- "0..1" PaymentIntent : settled by
+Order --> OrderStatus : tracks
+@enduml

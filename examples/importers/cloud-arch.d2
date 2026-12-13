@@ -1,0 +1,67 @@
+# Multi-Region Cloud Architecture (D2)
+direction: right
+title: Multi-Region Order Platform
+
+users: Shoppers {
+  shape: person
+}
+
+cdn: Global Edge CDN {
+  shape: cloud
+  style.fill: tan
+}
+
+region_us: AWS us-east-1 {
+  ingress: Ingress Layer {
+    alb: Application LB {
+      shape: hexagon
+      style.fill: blue
+    }
+    waf: WAF Policy {
+      shape: diamond
+      style.fill: orange
+    }
+  }
+
+  compute: EKS Workload {
+    checkout: Checkout Service {
+      shape: rectangle
+      style.fill: blue
+    }
+    worker: Fulfillment Worker {
+      shape: page
+      style.fill: purple
+      style.stroke-dash: 3
+    }
+  }
+
+  storage: Data Tier {
+    orders_db: Orders Schema {
+      shape: sql_table
+      id: uuid
+      customer_id: uuid
+      status: text
+      total_cents: bigint
+    }
+    events: Order Events {
+      shape: queue
+      style.fill: teal
+    }
+    archive: Cold Snapshots {
+      shape: cylinder
+      style.fill: teal
+    }
+  }
+
+  ingress.waf -> ingress.alb: Allow
+  ingress.alb -> compute.checkout: HTTP/2
+  compute.checkout -> storage.orders_db: Write Tx
+  compute.checkout -> storage.events: Publish {
+    style.stroke-dash: 4
+  }
+  storage.events -> compute.worker: Consume
+  compute.worker -> storage.archive: Parquet
+}
+
+users -> cdn: TLS 1.3
+cdn -> region_us.ingress.waf: Origin Pull

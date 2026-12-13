@@ -1,5 +1,6 @@
+use std::fmt::Write as _;
+
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -17,6 +18,31 @@ impl ThemeMode {
             ThemeMode::Light => "light",
             ThemeMode::Dark => "dark",
         }
+    }
+
+    pub fn data_theme_attr(self) -> &'static str {
+        match self {
+            ThemeMode::Light => " data-theme=\"light\"",
+            ThemeMode::Dark => " data-theme=\"dark\"",
+            ThemeMode::Auto => "",
+        }
+    }
+}
+
+pub(crate) fn paper_mono_stops(
+    dark: bool,
+) -> (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+) {
+    if dark {
+        ("#f4f4f5", "#d4d4d8", "#a1a1aa", "#18181b", "#202024", "#27272a")
+    } else {
+        ("#18181b", "#3f3f46", "#52525b", "#ffffff", "#fafafa", "#f4f4f5")
     }
 }
 
@@ -125,21 +151,30 @@ pub enum PresentationTarget {
     Dark,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl PresentationTarget {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PresentationTarget::Auto => "auto",
+            PresentationTarget::Report => "report",
+            PresentationTarget::Slides => "slides",
+            PresentationTarget::Doc => "doc",
+            PresentationTarget::Print => "print",
+            PresentationTarget::Wide => "wide",
+            PresentationTarget::Dark => "dark",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiagramPreset {
-    pub name: String,
-    pub description: String,
-    pub best_for: String,
-    pub profile: String,
+    pub name: &'static str,
+    pub profile: &'static str,
     pub theme: ThemeMode,
     pub density: LayoutDensity,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub layout: Option<LayoutMode>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub edge_style: Option<EdgeStyle>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub motion: Option<MotionMode>,
+    pub layout: LayoutMode,
+    pub edge_style: EdgeStyle,
+    pub motion: MotionMode,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -209,81 +244,6 @@ pub struct ResolvedRenderOptions {
     pub preset_name: Option<String>,
 }
 
-pub fn layout_guides() -> Vec<(&'static str, &'static str, &'static str)> {
-    vec![
-        (
-            "auto",
-            "Analyzes graph width, rank count, and nested C4 depth to pick flow, bands, or columns.",
-            "Default choice when unsure which placement mode fits your medium",
-        ),
-        (
-            "flow",
-            "2D hierarchical Sugiyama layout with nested L1/L2/L3 boundary envelopes.",
-            "Statecharts, nested C4 containers, and wide architecture posters",
-        ),
-        (
-            "bands",
-            "Stacks ranked stages into uniform-width horizontal rows with inter-band corridors.",
-            "Narrow docs, READMEs, and vertical scroll reports needing <=1400px width",
-        ),
-        (
-            "columns",
-            "Places stages as uniform-height vertical columns separated by sharp vertical corridors.",
-            "Side-by-side phase pipelines, widescreen 16:9 slides, and multi-column specs",
-        ),
-        (
-            "atlas",
-            "Concept Atlas left-accent cards, organic 2D cluster spacing, horizontal dashed strata, and calm curved edges.",
-            "Pattern-language semi-lattices, stratified web/concept maps, and mindmaps",
-        ),
-        (
-            "organic",
-            "Frameless organic ink typography with tapered mindmap stems, direct charcoal arcs, and dashed horizontal strata.",
-            "Classic printed pattern plates and minimal distraction-free ink diagrams",
-        ),
-    ]
-}
-
-pub fn edge_style_guides() -> Vec<(&'static str, &'static str, &'static str)> {
-    vec![
-        (
-            "rounded",
-            "Orthogonal routing with 10px quadratic corner arcs.",
-            "General architecture charts, statecharts, and editorial diagrams",
-        ),
-        (
-            "sharp",
-            "Crisp 0px 90-degree Manhattan corners across every corridor turn.",
-            "Technical specs, stage columns/bands, and schematic PCB-style charts",
-        ),
-        (
-            "curved",
-            "Smooth quadratic Q and cubic C splines on turns and Z-jogs.",
-            "Compact storytelling statecharts (<=12 nodes) and presentation visuals",
-        ),
-    ]
-}
-
-pub fn motion_guides() -> Vec<(&'static str, &'static str, &'static str)> {
-    vec![
-        (
-            "off",
-            "Static SVG with baseline hover stroke-width boost only.",
-            "Reports, printouts, Excalidraw exports, and byte-deterministic snapshots",
-        ),
-        (
-            "hover",
-            "Pure-CSS SVG :has() path tracing that highlights hovered nodes, incident wires, and connected neighbors while gently flowing dashes.",
-            "Interactive SVG documentation and embeds (inline <svg> or <object>)",
-        ),
-        (
-            "flow",
-            "Combines hover path highlighting with subtle ambient dash motion on dashed, back, and long bus edges (respects prefers-reduced-motion).",
-            "Live architecture walkthroughs, developer demos, and standalone SVGs",
-        ),
-    ]
-}
-
 pub fn builtin_profile_names() -> &'static [&'static str] {
     &[
         "default",
@@ -297,469 +257,125 @@ pub fn builtin_profile_names() -> &'static [&'static str] {
     ]
 }
 
+const PROFILE_ROWS: &[(&str, [&str; 15], [&str; 15])] = &[
+    (
+        "editorial-warm",
+        ["#f5f5f5", "#dcd9d2", "#dedbd4", "#faf9f6", "#2d3142", "#5c6274", "#767b8d", "#556070", "#848c9a", "#bf4520", "#fdf0ec", "#1d5fa7", "#ffffff", "#d2cec6", "#2d3142"],
+        ["#14151a", "#2b2d36", "#22242d", "#1b1d24", "#edeae2", "#a9a69d", "#8f8d85", "#9ca3af", "#6b7280", "#e06c47", "#351c14", "#60a5fa", "#1b1d24", "#3a3d49", "#edeae2"],
+    ),
+    (
+        "blueprint",
+        ["#f4f7fb", "#cbd5e1", "#dce6f2", "#ffffff", "#0c1e35", "#3b526b", "#5a718a", "#2c4c7e", "#6b85ab", "#1d4ed8", "#eff6ff", "#0369a1", "#ffffff", "#bfcde0", "#0c1e35"],
+        ["#081426", "#1d3557", "#13294b", "#0d1f38", "#e2edf8", "#95b2d4", "#7b9ac0", "#7aa2d4", "#5278a8", "#60a5fa", "#102a4c", "#38bdf8", "#0d1f38", "#264673", "#e2edf8"],
+    ),
+    (
+        "c4-classic",
+        ["#f7f9fc", "#c7d4e6", "#dde6f2", "#ffffff", "#102a43", "#486581", "#627d98", "#334e68", "#829ab1", "#b45309", "#fef3c7", "#1168bd", "#ffffff", "#bcccdc", "#102a43"],
+        ["#0b1523", "#243b53", "#15263a", "#102a43", "#f0f4f8", "#9fb3c8", "#829ab1", "#627d98", "#486581", "#f59e0b", "#3a2507", "#4ea8de", "#102a43", "#334e68", "#f0f4f8"],
+    ),
+    (
+        "paper-mono",
+        ["#ffffff", "#d4d4d8", "#e4e4e7", "#fafafa", "#18181b", "#52525b", "#71717a", "#27272a", "#71717a", "#18181b", "#f4f4f5", "#3f3f46", "#ffffff", "#a1a1aa", "#18181b"],
+        ["#111113", "#27272a", "#1d1d20", "#18181b", "#f4f4f5", "#a1a1aa", "#71717a", "#d4d4d8", "#71717a", "#f4f4f5", "#27272a", "#e4e4e7", "#18181b", "#3f3f46", "#f4f4f5"],
+    ),
+    (
+        "nord-frost",
+        ["#eceff4", "#cbd5e1", "#dce3ed", "#f8fafc", "#2e3440", "#4c566a", "#677691", "#434c5e", "#7b88a1", "#bf616a", "#f9ebec", "#5e81ac", "#ffffff", "#c5d0df", "#2e3440"],
+        ["#242933", "#3b4252", "#2e3440", "#2e3440", "#eceff4", "#d8dee9", "#9aa5b8", "#88c0d0", "#5e81ac", "#ebcb8b", "#3c3526", "#81a1c1", "#2e3440", "#4c566a", "#eceff4"],
+    ),
+    (
+        "forest-sage",
+        ["#f5f7f2", "#d2dbc8", "#e3eadc", "#fcfdf9", "#1c2b21", "#4b6151", "#687f6e", "#2f523a", "#6d8b74", "#b45309", "#fef3c7", "#166534", "#ffffff", "#c3d1b7", "#1c2b21"],
+        ["#0f1912", "#243829", "#18281c", "#152219", "#e6efe8", "#a5bea9", "#7a9980", "#6eb583", "#447353", "#f59e0b", "#332509", "#4ade80", "#152219", "#2d4a34", "#e6efe8"],
+    ),
+    (
+        "midnight-neon",
+        ["#faf9ff", "#ddd6fe", "#ede9fe", "#ffffff", "#1e1b4b", "#4c1d95", "#6d28d9", "#4338ca", "#818cf8", "#e11d48", "#ffe4e6", "#0284c7", "#ffffff", "#c4b5fd", "#1e1b4b"],
+        ["#09090f", "#272740", "#151526", "#111120", "#f1f5f9", "#a5b4fc", "#818cf8", "#38bdf8", "#6366f1", "#fb7185", "#3b1121", "#22d3ee", "#111120", "#312e81", "#f1f5f9"],
+    ),
+];
+
+fn tokens_from_row(r: &[&str; 15]) -> ThemeTokens {
+    ThemeTokens {
+        paper: Some(r[0].into()),
+        paper_border: Some(r[1].into()),
+        grid: Some(r[2].into()),
+        card: Some(r[3].into()),
+        ink: Some(r[4].into()),
+        muted: Some(r[5].into()),
+        soft: Some(r[6].into()),
+        edge: Some(r[7].into()),
+        edge_back: Some(r[8].into()),
+        accent: Some(r[9].into()),
+        accent_tint: Some(r[10].into()),
+        link: Some(r[11].into()),
+        pill_bg: Some(r[12].into()),
+        pill_border: Some(r[13].into()),
+        pill_text: Some(r[14].into()),
+        ..Default::default()
+    }
+}
+
 pub fn builtin_profile(name: &str) -> Option<ThemeProfile> {
-    match name {
-        "default" => Some(ThemeProfile {
+    if name == "default" {
+        return Some(ThemeProfile {
             name: "default".into(),
             light: None,
             dark: None,
-        }),
-        "editorial-warm" => Some(ThemeProfile {
-            name: "editorial-warm".into(),
-            light: Some(ThemeTokens {
-                paper: Some("#f5f5f5".into()),
-                paper_border: Some("#dcd9d2".into()),
-                grid: Some("#dedbd4".into()),
-                card: Some("#faf9f6".into()),
-                ink: Some("#2d3142".into()),
-                muted: Some("#5c6274".into()),
-                soft: Some("#767b8d".into()),
-                edge: Some("#556070".into()),
-                edge_back: Some("#848c9a".into()),
-                accent: Some("#bf4520".into()),
-                accent_tint: Some("#fdf0ec".into()),
-                link: Some("#1d5fa7".into()),
-                pill_bg: Some("#ffffff".into()),
-                pill_border: Some("#d2cec6".into()),
-                pill_text: Some("#2d3142".into()),
-                ..Default::default()
-            }),
-            dark: Some(ThemeTokens {
-                paper: Some("#14151a".into()),
-                paper_border: Some("#2b2d36".into()),
-                grid: Some("#22242d".into()),
-                card: Some("#1b1d24".into()),
-                ink: Some("#edeae2".into()),
-                muted: Some("#a9a69d".into()),
-                soft: Some("#8f8d85".into()),
-                edge: Some("#9ca3af".into()),
-                edge_back: Some("#6b7280".into()),
-                accent: Some("#e06c47".into()),
-                accent_tint: Some("#351c14".into()),
-                link: Some("#60a5fa".into()),
-                pill_bg: Some("#1b1d24".into()),
-                pill_border: Some("#3a3d49".into()),
-                pill_text: Some("#edeae2".into()),
-                ..Default::default()
-            }),
-        }),
-        "blueprint" => Some(ThemeProfile {
-            name: "blueprint".into(),
-            light: Some(ThemeTokens {
-                paper: Some("#f4f7fb".into()),
-                paper_border: Some("#cbd5e1".into()),
-                grid: Some("#dce6f2".into()),
-                card: Some("#ffffff".into()),
-                ink: Some("#0c1e35".into()),
-                muted: Some("#3b526b".into()),
-                soft: Some("#5a718a".into()),
-                edge: Some("#2c4c7e".into()),
-                edge_back: Some("#6b85ab".into()),
-                accent: Some("#1d4ed8".into()),
-                accent_tint: Some("#eff6ff".into()),
-                link: Some("#0369a1".into()),
-                pill_bg: Some("#ffffff".into()),
-                pill_border: Some("#bfcde0".into()),
-                pill_text: Some("#0c1e35".into()),
-                ..Default::default()
-            }),
-            dark: Some(ThemeTokens {
-                paper: Some("#081426".into()),
-                paper_border: Some("#1d3557".into()),
-                grid: Some("#13294b".into()),
-                card: Some("#0d1f38".into()),
-                ink: Some("#e2edf8".into()),
-                muted: Some("#95b2d4".into()),
-                soft: Some("#7b9ac0".into()),
-                edge: Some("#7aa2d4".into()),
-                edge_back: Some("#5278a8".into()),
-                accent: Some("#60a5fa".into()),
-                accent_tint: Some("#102a4c".into()),
-                link: Some("#38bdf8".into()),
-                pill_bg: Some("#0d1f38".into()),
-                pill_border: Some("#264673".into()),
-                pill_text: Some("#e2edf8".into()),
-                ..Default::default()
-            }),
-        }),
-        "c4-classic" => Some(ThemeProfile {
-            name: "c4-classic".into(),
-            light: Some(ThemeTokens {
-                paper: Some("#f7f9fc".into()),
-                paper_border: Some("#c7d4e6".into()),
-                grid: Some("#dde6f2".into()),
-                card: Some("#ffffff".into()),
-                ink: Some("#102a43".into()),
-                muted: Some("#486581".into()),
-                soft: Some("#627d98".into()),
-                edge: Some("#334e68".into()),
-                edge_back: Some("#829ab1".into()),
-                accent: Some("#b45309".into()),
-                accent_tint: Some("#fef3c7".into()),
-                link: Some("#1168bd".into()),
-                pill_bg: Some("#ffffff".into()),
-                pill_border: Some("#bcccdc".into()),
-                pill_text: Some("#102a43".into()),
-                ..Default::default()
-            }),
-            dark: Some(ThemeTokens {
-                paper: Some("#0b1523".into()),
-                paper_border: Some("#243b53".into()),
-                grid: Some("#15263a".into()),
-                card: Some("#102a43".into()),
-                ink: Some("#f0f4f8".into()),
-                muted: Some("#9fb3c8".into()),
-                soft: Some("#829ab1".into()),
-                edge: Some("#627d98".into()),
-                edge_back: Some("#486581".into()),
-                accent: Some("#f59e0b".into()),
-                accent_tint: Some("#3a2507".into()),
-                link: Some("#4ea8de".into()),
-                pill_bg: Some("#102a43".into()),
-                pill_border: Some("#334e68".into()),
-                pill_text: Some("#f0f4f8".into()),
-                ..Default::default()
-            }),
-        }),
-        "paper-mono" => Some(ThemeProfile {
-            name: "paper-mono".into(),
-            light: Some(ThemeTokens {
-                paper: Some("#ffffff".into()),
-                paper_border: Some("#d4d4d8".into()),
-                grid: Some("#e4e4e7".into()),
-                card: Some("#fafafa".into()),
-                ink: Some("#18181b".into()),
-                muted: Some("#52525b".into()),
-                soft: Some("#71717a".into()),
-                edge: Some("#27272a".into()),
-                edge_back: Some("#71717a".into()),
-                accent: Some("#18181b".into()),
-                accent_tint: Some("#f4f4f5".into()),
-                link: Some("#3f3f46".into()),
-                pill_bg: Some("#ffffff".into()),
-                pill_border: Some("#a1a1aa".into()),
-                pill_text: Some("#18181b".into()),
-                ..Default::default()
-            }),
-            dark: Some(ThemeTokens {
-                paper: Some("#111113".into()),
-                paper_border: Some("#27272a".into()),
-                grid: Some("#1d1d20".into()),
-                card: Some("#18181b".into()),
-                ink: Some("#f4f4f5".into()),
-                muted: Some("#a1a1aa".into()),
-                soft: Some("#71717a".into()),
-                edge: Some("#d4d4d8".into()),
-                edge_back: Some("#71717a".into()),
-                accent: Some("#f4f4f5".into()),
-                accent_tint: Some("#27272a".into()),
-                link: Some("#e4e4e7".into()),
-                pill_bg: Some("#18181b".into()),
-                pill_border: Some("#3f3f46".into()),
-                pill_text: Some("#f4f4f5".into()),
-                ..Default::default()
-            }),
-        }),
-        "nord-frost" => Some(ThemeProfile {
-            name: "nord-frost".into(),
-            light: Some(ThemeTokens {
-                paper: Some("#eceff4".into()),
-                paper_border: Some("#cbd5e1".into()),
-                grid: Some("#dce3ed".into()),
-                card: Some("#f8fafc".into()),
-                ink: Some("#2e3440".into()),
-                muted: Some("#4c566a".into()),
-                soft: Some("#677691".into()),
-                edge: Some("#434c5e".into()),
-                edge_back: Some("#7b88a1".into()),
-                accent: Some("#bf616a".into()),
-                accent_tint: Some("#f9ebec".into()),
-                link: Some("#5e81ac".into()),
-                pill_bg: Some("#ffffff".into()),
-                pill_border: Some("#c5d0df".into()),
-                pill_text: Some("#2e3440".into()),
-                ..Default::default()
-            }),
-            dark: Some(ThemeTokens {
-                paper: Some("#242933".into()),
-                paper_border: Some("#3b4252".into()),
-                grid: Some("#2e3440".into()),
-                card: Some("#2e3440".into()),
-                ink: Some("#eceff4".into()),
-                muted: Some("#d8dee9".into()),
-                soft: Some("#9aa5b8".into()),
-                edge: Some("#88c0d0".into()),
-                edge_back: Some("#5e81ac".into()),
-                accent: Some("#ebcb8b".into()),
-                accent_tint: Some("#3c3526".into()),
-                link: Some("#81a1c1".into()),
-                pill_bg: Some("#2e3440".into()),
-                pill_border: Some("#4c566a".into()),
-                pill_text: Some("#eceff4".into()),
-                ..Default::default()
-            }),
-        }),
-        "forest-sage" => Some(ThemeProfile {
-            name: "forest-sage".into(),
-            light: Some(ThemeTokens {
-                paper: Some("#f5f7f2".into()),
-                paper_border: Some("#d2dbc8".into()),
-                grid: Some("#e3eadc".into()),
-                card: Some("#fcfdf9".into()),
-                ink: Some("#1c2b21".into()),
-                muted: Some("#4b6151".into()),
-                soft: Some("#687f6e".into()),
-                edge: Some("#2f523a".into()),
-                edge_back: Some("#6d8b74".into()),
-                accent: Some("#b45309".into()),
-                accent_tint: Some("#fef3c7".into()),
-                link: Some("#166534".into()),
-                pill_bg: Some("#ffffff".into()),
-                pill_border: Some("#c3d1b7".into()),
-                pill_text: Some("#1c2b21".into()),
-                ..Default::default()
-            }),
-            dark: Some(ThemeTokens {
-                paper: Some("#0f1912".into()),
-                paper_border: Some("#243829".into()),
-                grid: Some("#18281c".into()),
-                card: Some("#152219".into()),
-                ink: Some("#e6efe8".into()),
-                muted: Some("#a5bea9".into()),
-                soft: Some("#7a9980".into()),
-                edge: Some("#6eb583".into()),
-                edge_back: Some("#447353".into()),
-                accent: Some("#f59e0b".into()),
-                accent_tint: Some("#332509".into()),
-                link: Some("#4ade80".into()),
-                pill_bg: Some("#152219".into()),
-                pill_border: Some("#2d4a34".into()),
-                pill_text: Some("#e6efe8".into()),
-                ..Default::default()
-            }),
-        }),
-        "midnight-neon" => Some(ThemeProfile {
-            name: "midnight-neon".into(),
-            light: Some(ThemeTokens {
-                paper: Some("#faf9ff".into()),
-                paper_border: Some("#ddd6fe".into()),
-                grid: Some("#ede9fe".into()),
-                card: Some("#ffffff".into()),
-                ink: Some("#1e1b4b".into()),
-                muted: Some("#4c1d95".into()),
-                soft: Some("#6d28d9".into()),
-                edge: Some("#4338ca".into()),
-                edge_back: Some("#818cf8".into()),
-                accent: Some("#e11d48".into()),
-                accent_tint: Some("#ffe4e6".into()),
-                link: Some("#0284c7".into()),
-                pill_bg: Some("#ffffff".into()),
-                pill_border: Some("#c4b5fd".into()),
-                pill_text: Some("#1e1b4b".into()),
-                ..Default::default()
-            }),
-            dark: Some(ThemeTokens {
-                paper: Some("#09090f".into()),
-                paper_border: Some("#272740".into()),
-                grid: Some("#151526".into()),
-                card: Some("#111120".into()),
-                ink: Some("#f1f5f9".into()),
-                muted: Some("#a5b4fc".into()),
-                soft: Some("#818cf8".into()),
-                edge: Some("#38bdf8".into()),
-                edge_back: Some("#6366f1".into()),
-                accent: Some("#fb7185".into()),
-                accent_tint: Some("#3b1121".into()),
-                link: Some("#22d3ee".into()),
-                pill_bg: Some("#111120".into()),
-                pill_border: Some("#312e81".into()),
-                pill_text: Some("#f1f5f9".into()),
-                ..Default::default()
-            }),
-        }),
-        _ => None,
+        });
+    }
+    PROFILE_ROWS
+        .iter()
+        .find(|&&(n, _, _)| n == name)
+        .map(|&(n, ref light, ref dark)| ThemeProfile {
+            name: n.into(),
+            light: Some(tokens_from_row(light)),
+            dark: Some(tokens_from_row(dark)),
+        })
+}
+
+const fn make_preset(
+    name: &'static str,
+    profile: &'static str,
+    theme: ThemeMode,
+    density: LayoutDensity,
+    layout: LayoutMode,
+    edge_style: EdgeStyle,
+    motion: MotionMode,
+) -> DiagramPreset {
+    DiagramPreset {
+        name,
+        profile,
+        theme,
+        density,
+        layout,
+        edge_style,
+        motion,
     }
 }
 
 pub fn builtin_presets() -> Vec<DiagramPreset> {
     vec![
-        DiagramPreset {
-            name: "c4".into(),
-            description: "Classic C4 architecture palette in space-saving compact light layout".into(),
-            best_for: "Wide C4 container diagrams with nested L1/L2/L3 boundaries".into(),
-            profile: "c4-classic".into(),
-            theme: ThemeMode::Light,
-            density: LayoutDensity::Compact,
-            layout: None,
-            edge_style: None,
-            motion: None,
-        },
-        DiagramPreset {
-            name: "c4-dark".into(),
-            description: "Classic C4 architecture palette in dark compact layout".into(),
-            best_for: "Dark-mode nested C4 architecture reviews and wide screens".into(),
-            profile: "c4-classic".into(),
-            theme: ThemeMode::Dark,
-            density: LayoutDensity::Compact,
-            layout: None,
-            edge_style: None,
-            motion: None,
-        },
-        DiagramPreset {
-            name: "compact".into(),
-            description: "Default crisp palette with compact spacing for large complex graphs".into(),
-            best_for: "Tight medium graphs when preserving classic left-to-right flow".into(),
-            profile: "default".into(),
-            theme: ThemeMode::Auto,
-            density: LayoutDensity::Compact,
-            layout: None,
-            edge_style: None,
-            motion: None,
-        },
-        DiagramPreset {
-            name: "report".into(),
-            description: "Editorial warm light palette with balanced spacing for HTML/PDF reports".into(),
-            best_for: "Long-form HTML reports and readable written engineering postmortems".into(),
-            profile: "editorial-warm".into(),
-            theme: ThemeMode::Light,
-            density: LayoutDensity::Balanced,
-            layout: None,
-            edge_style: None,
-            motion: None,
-        },
-        DiagramPreset {
-            name: "slides".into(),
-            description: "Nord Frost dark compact look sized cleanly for presentation slides".into(),
-            best_for: "Keynotes, technical decks, and high-contrast projection on dark backgrounds".into(),
-            profile: "nord-frost".into(),
-            theme: ThemeMode::Dark,
-            density: LayoutDensity::Compact,
-            layout: None,
-            edge_style: None,
-            motion: None,
-        },
-        DiagramPreset {
-            name: "print".into(),
-            description: "High-contrast monochrome print palette on pure white with compact layout".into(),
-            best_for: "Black-and-white printouts, PDF exports, and ink-only academic papers".into(),
-            profile: "paper-mono".into(),
-            theme: ThemeMode::Light,
-            density: LayoutDensity::Compact,
-            layout: None,
-            edge_style: None,
-            motion: None,
-        },
-        DiagramPreset {
-            name: "formal".into(),
-            description: "Blueprint dark precision look for TLA+ specs and Lean 4 proof trees".into(),
-            best_for: "TLA+ state graphs and Lean 4 formal theorem proof trees".into(),
-            profile: "blueprint".into(),
-            theme: ThemeMode::Dark,
-            density: LayoutDensity::Balanced,
-            layout: None,
-            edge_style: None,
-            motion: None,
-        },
-        DiagramPreset {
-            name: "executive".into(),
-            description: "Forest sage botanical light palette for strategy and architecture docs".into(),
-            best_for: "Product roadmaps, timelines, and calm strategy review decks".into(),
-            profile: "forest-sage".into(),
-            theme: ThemeMode::Light,
-            density: LayoutDensity::Balanced,
-            layout: None,
-            edge_style: None,
-            motion: None,
-        },
-        DiagramPreset {
-            name: "neon".into(),
-            description: "Midnight Neon high-contrast dark compact style for developer demos".into(),
-            best_for: "Developer blog demos and vivid dark terminal/product showcases".into(),
-            profile: "midnight-neon".into(),
-            theme: ThemeMode::Dark,
-            density: LayoutDensity::Compact,
-            layout: None,
-            edge_style: None,
-            motion: None,
-        },
-        DiagramPreset {
-            name: "spec-bands".into(),
-            description: "Horizontal stacked stage bands with sharp 90-degree corridor elbows for wide systems".into(),
-            best_for: "Narrow docs, READMEs, and vertical-scroll specs of wide multi-rank graphs".into(),
-            profile: "default".into(),
-            theme: ThemeMode::Light,
-            density: LayoutDensity::Compact,
-            layout: Some(LayoutMode::Bands),
-            edge_style: Some(EdgeStyle::Sharp),
-            motion: None,
-        },
-        DiagramPreset {
-            name: "spec-columns".into(),
-            description: "Vertical side-by-side stage columns with sharp 90-degree inter-column corridor elbows".into(),
-            best_for: "Widescreen phase-by-phase comparisons and crisp multi-column architecture views".into(),
-            profile: "default".into(),
-            theme: ThemeMode::Light,
-            density: LayoutDensity::Compact,
-            layout: Some(LayoutMode::Columns),
-            edge_style: Some(EdgeStyle::Sharp),
-            motion: None,
-        },
-        DiagramPreset {
-            name: "circuit".into(),
-            description: "Blueprint dark PCB-trace style with sharp 90-degree elbows and horizontal stage bands".into(),
-            best_for: "Dark PCB/schematic architecture specs that still fit single-screen width".into(),
-            profile: "blueprint".into(),
-            theme: ThemeMode::Dark,
-            density: LayoutDensity::Compact,
-            layout: Some(LayoutMode::Bands),
-            edge_style: Some(EdgeStyle::Sharp),
-            motion: None,
-        },
-        DiagramPreset {
-            name: "live".into(),
-            description: "Interactive SVG-only preset with node/edge hover path highlighting and gentle directional dash flow".into(),
-            best_for: "Standalone interactive SVGs, architecture walkthroughs, and embeds (SVG output only)".into(),
-            profile: "default".into(),
-            theme: ThemeMode::Auto,
-            density: LayoutDensity::Compact,
-            layout: Some(LayoutMode::Flow),
-            edge_style: Some(EdgeStyle::Rounded),
-            motion: Some(MotionMode::Flow),
-        },
-        DiagramPreset {
-            name: "pattern".into(),
-            description: "Concept Atlas left-accent cards with calm curved arcs, 2D organic clusters, and clean horizontal strata".into(),
-            best_for: "Christopher Alexander pattern graphs, stratified concept maps, and mindmap graphs".into(),
-            profile: "default".into(),
-            theme: ThemeMode::Light,
-            density: LayoutDensity::Compact,
-            layout: Some(LayoutMode::Atlas),
-            edge_style: Some(EdgeStyle::Curved),
-            motion: None,
-        },
-        DiagramPreset {
-            name: "pattern-ink".into(),
-            description: "Frameless organic ink book-plate style with direct charcoal curves and clean dashed horizontal strata".into(),
-            best_for: "Christopher Alexander pattern plates, minimal ink concept maps, and print-ready diagrams".into(),
-            profile: "default".into(),
-            theme: ThemeMode::Light,
-            density: LayoutDensity::Compact,
-            layout: Some(LayoutMode::Organic),
-            edge_style: Some(EdgeStyle::Curved),
-            motion: None,
-        },
+        make_preset("c4", "c4-classic", ThemeMode::Light, LayoutDensity::Compact, LayoutMode::Flow, EdgeStyle::Rounded, MotionMode::Off),
+        make_preset("c4-dark", "c4-classic", ThemeMode::Dark, LayoutDensity::Compact, LayoutMode::Flow, EdgeStyle::Rounded, MotionMode::Off),
+        make_preset("compact", "default", ThemeMode::Auto, LayoutDensity::Compact, LayoutMode::Flow, EdgeStyle::Rounded, MotionMode::Off),
+        make_preset("report", "editorial-warm", ThemeMode::Light, LayoutDensity::Balanced, LayoutMode::Flow, EdgeStyle::Rounded, MotionMode::Off),
+        make_preset("slides", "nord-frost", ThemeMode::Dark, LayoutDensity::Compact, LayoutMode::Flow, EdgeStyle::Rounded, MotionMode::Off),
+        make_preset("print", "paper-mono", ThemeMode::Light, LayoutDensity::Compact, LayoutMode::Flow, EdgeStyle::Rounded, MotionMode::Off),
+        make_preset("formal", "blueprint", ThemeMode::Dark, LayoutDensity::Balanced, LayoutMode::Flow, EdgeStyle::Rounded, MotionMode::Off),
+        make_preset("executive", "forest-sage", ThemeMode::Light, LayoutDensity::Balanced, LayoutMode::Flow, EdgeStyle::Rounded, MotionMode::Off),
+        make_preset("neon", "midnight-neon", ThemeMode::Dark, LayoutDensity::Compact, LayoutMode::Flow, EdgeStyle::Rounded, MotionMode::Off),
+        make_preset("spec-bands", "default", ThemeMode::Light, LayoutDensity::Compact, LayoutMode::Bands, EdgeStyle::Sharp, MotionMode::Off),
+        make_preset("spec-columns", "default", ThemeMode::Light, LayoutDensity::Compact, LayoutMode::Columns, EdgeStyle::Sharp, MotionMode::Off),
+        make_preset("circuit", "blueprint", ThemeMode::Dark, LayoutDensity::Compact, LayoutMode::Bands, EdgeStyle::Sharp, MotionMode::Off),
+        make_preset("live", "default", ThemeMode::Auto, LayoutDensity::Compact, LayoutMode::Flow, EdgeStyle::Rounded, MotionMode::Flow),
+        make_preset("pattern", "default", ThemeMode::Light, LayoutDensity::Compact, LayoutMode::Atlas, EdgeStyle::Curved, MotionMode::Off),
+        make_preset("pattern-ink", "default", ThemeMode::Light, LayoutDensity::Compact, LayoutMode::Organic, EdgeStyle::Curved, MotionMode::Off),
     ]
 }
 
 pub fn builtin_preset(name: &str) -> Option<DiagramPreset> {
     builtin_presets().into_iter().find(|p| p.name == name)
-}
-
-pub fn builtin_presets_map() -> BTreeMap<String, DiagramPreset> {
-    builtin_presets()
-        .into_iter()
-        .map(|p| (p.name.clone(), p))
-        .collect()
 }
 
 pub fn resolve_theme_mode(val: Option<&str>) -> Result<ThemeMode, String> {
@@ -921,7 +537,7 @@ pub fn resolve_render_options(options: Option<&RenderOptions>) -> Result<Resolve
     let preset = if let Some(ref raw) = opts.preset {
         let key = raw.trim();
         let Some(p) = builtin_preset(key) else {
-            let names: Vec<String> = builtin_presets().into_iter().map(|p| p.name).collect();
+            let names: Vec<&'static str> = builtin_presets().into_iter().map(|p| p.name).collect();
             return Err(format!(
                 "Unknown preset \"{key}\". Use one of [{}].",
                 names.join(", ")
@@ -952,14 +568,15 @@ pub fn resolve_render_options(options: Option<&RenderOptions>) -> Result<Resolve
         let opt = resolve_layout_option(Some(l))?;
         (opt, opt != LayoutOption::Auto)
     } else if let Some(ref p) = preset {
-        match p.layout {
-            Some(LayoutMode::Flow) => (LayoutOption::Flow, true),
-            Some(LayoutMode::Bands) => (LayoutOption::Bands, true),
-            Some(LayoutMode::Columns) => (LayoutOption::Columns, true),
-            Some(LayoutMode::Atlas) => (LayoutOption::Atlas, true),
-            Some(LayoutMode::Organic) => (LayoutOption::Organic, true),
-            None => (LayoutOption::Flow, false),
-        }
+        let explicit = p.layout != LayoutMode::Flow || p.name == "live";
+        let opt = match p.layout {
+            LayoutMode::Flow => LayoutOption::Flow,
+            LayoutMode::Bands => LayoutOption::Bands,
+            LayoutMode::Columns => LayoutOption::Columns,
+            LayoutMode::Atlas => LayoutOption::Atlas,
+            LayoutMode::Organic => LayoutOption::Organic,
+        };
+        (opt, explicit)
     } else {
         (LayoutOption::Flow, false)
     };
@@ -975,7 +592,7 @@ pub fn resolve_render_options(options: Option<&RenderOptions>) -> Result<Resolve
     let edge_style = if let Some(ref e) = opts.edge_style {
         resolve_edge_style(Some(e))?
     } else if let Some(ref p) = preset {
-        p.edge_style.unwrap_or(EdgeStyle::Rounded)
+        p.edge_style
     } else {
         EdgeStyle::Rounded
     };
@@ -983,7 +600,7 @@ pub fn resolve_render_options(options: Option<&RenderOptions>) -> Result<Resolve
     let motion = if let Some(ref m) = opts.motion {
         resolve_motion_mode(Some(m))?
     } else if let Some(ref p) = preset {
-        p.motion.unwrap_or(MotionMode::Off)
+        p.motion
     } else {
         MotionMode::Off
     };
@@ -991,7 +608,7 @@ pub fn resolve_render_options(options: Option<&RenderOptions>) -> Result<Resolve
     let target = resolve_presentation_target(opts.target.as_deref())?;
     let profile_spec = opts
         .profile
-        .or_else(|| preset.as_ref().map(|p| ProfileSpec::Name(p.profile.clone())));
+        .or_else(|| preset.as_ref().map(|p| ProfileSpec::Name(p.profile.to_string())));
     let profile = resolve_theme_profile(profile_spec.as_ref())?;
 
     Ok(ResolvedRenderOptions {
@@ -1004,116 +621,75 @@ pub fn resolve_render_options(options: Option<&RenderOptions>) -> Result<Resolve
         edge_style,
         motion,
         target,
-        preset_name: preset.map(|p| p.name),
+        preset_name: preset.map(|p| p.name.to_string()),
     })
 }
 
-fn svg_vars_block(t: Option<&ThemeTokens>) -> Vec<String> {
-    let Some(t) = t else {
-        return Vec::new();
-    };
-    let mut decls = Vec::new();
-    if let Some(ref v) = t.paper {
-        decls.push(format!("--sc-paper: {v};"));
-        decls.push(format!("--sc-pill-zone-bg: {v};"));
+fn push_css_var(out: &mut String, name: &str, val: &str) {
+    if !out.is_empty() {
+        out.push(' ');
     }
-    if let Some(ref v) = t.paper_border {
-        decls.push(format!("--sc-paper-border: {v};"));
-    }
-    if let Some(ref v) = t.grid {
-        decls.push(format!("--sc-grid: {v};"));
-    }
-    if let Some(ref v) = t.ink {
-        decls.push(format!("--sc-ink: {v};"));
-        decls.push(format!("--sc-start: {v};"));
-    }
-    if let Some(ref v) = t.muted {
-        decls.push(format!("--sc-muted: {v};"));
-    }
-    if let Some(ref v) = t.soft {
-        decls.push(format!("--sc-soft: {v};"));
-    }
-    if let Some(ref v) = t.edge {
-        decls.push(format!("--sc-edge: {v};"));
-        decls.push(format!("--sc-arrow: {v};"));
-    }
-    if let Some(ref v) = t.edge_back {
-        decls.push(format!("--sc-edge-back: {v};"));
-    }
-    if let Some(ref v) = t.accent {
-        decls.push(format!("--sc-tone-focal-stroke: {v};"));
-        decls.push(format!("--sc-tone-focal-accent: {v};"));
-        decls.push(format!("--sc-tone-focal-text: {v};"));
-    }
-    if let Some(ref v) = t.accent_tint {
-        decls.push(format!("--sc-tone-focal-fill: {v};"));
-    }
-    if let Some(ref v) = t.link {
-        decls.push(format!("--sc-tone-link-stroke: {v};"));
-        decls.push(format!("--sc-tone-link-accent: {v};"));
-        decls.push(format!("--sc-tone-link-text: {v};"));
-    }
-    if let Some(ref v) = t.pill_bg {
-        decls.push(format!("--sc-pill-bg: {v};"));
-    }
-    if let Some(ref v) = t.pill_border {
-        decls.push(format!("--sc-pill-border: {v};"));
-    }
-    if let Some(ref v) = t.pill_text {
-        decls.push(format!("--sc-pill-text: {v};"));
-    }
-    decls
+    let _ = write!(out, "{name}: {val};");
 }
 
-fn mono_svg_overrides(dark: bool) -> Vec<String> {
+fn push_svg_vars_block(out: &mut String, t: Option<&ThemeTokens>) {
+    let Some(t) = t else {
+        return;
+    };
+    let pairs: &[(&Option<String>, &[&str])] = &[
+        (&t.paper, &["--sc-paper", "--sc-pill-zone-bg"]),
+        (&t.paper_border, &["--sc-paper-border"]),
+        (&t.grid, &["--sc-grid"]),
+        (&t.ink, &["--sc-ink", "--sc-start"]),
+        (&t.muted, &["--sc-muted"]),
+        (&t.soft, &["--sc-soft"]),
+        (&t.edge, &["--sc-edge", "--sc-arrow"]),
+        (&t.edge_back, &["--sc-edge-back"]),
+        (&t.accent, &["--sc-tone-focal-stroke", "--sc-tone-focal-accent", "--sc-tone-focal-text"]),
+        (&t.accent_tint, &["--sc-tone-focal-fill"]),
+        (&t.link, &["--sc-tone-link-stroke", "--sc-tone-link-accent", "--sc-tone-link-text"]),
+        (&t.pill_bg, &["--sc-pill-bg"]),
+        (&t.pill_border, &["--sc-pill-border"]),
+        (&t.pill_text, &["--sc-pill-text"]),
+    ];
+    for (val, vars) in pairs {
+        if let Some(ref v) = val {
+            for var in *vars {
+                push_css_var(out, var, v);
+            }
+        }
+    }
+}
+
+fn push_mono_svg_overrides(out: &mut String, dark: bool) {
     let phases = ["tan", "blue", "teal", "purple", "yellow", "orange", "pink"];
-    let ink = if dark { "#f4f4f5" } else { "#18181b" };
-    let mid = if dark { "#d4d4d8" } else { "#3f3f46" };
-    let soft = if dark { "#a1a1aa" } else { "#52525b" };
-    let fill = if dark { "#18181b" } else { "#ffffff" };
-    let pill = if dark { "#27272a" } else { "#f4f4f5" };
+    let (ink, mid, soft, fill, alt, pill) = paper_mono_stops(dark);
     let tag = if dark {
         "rgba(244,244,245,0.38)"
     } else {
         "rgba(24,24,27,0.34)"
     };
-    let mut decls = vec![
-        format!("--sc-bus-0: {ink};"),
-        format!("--sc-bus-1: {mid};"),
-        format!("--sc-bus-2: {soft};"),
-        format!("--sc-bus-3: {ink};"),
-        format!("--sc-bus-4: {mid};"),
-        format!("--sc-bus-5: {soft};"),
-        format!("--sc-tone-warn-fill: {pill};"),
-        format!("--sc-tone-warn-stroke: {ink};"),
-        format!("--sc-tone-warn-text: {ink};"),
-        format!("--sc-tone-warn-pill: {pill};"),
-        format!("--sc-tone-warn-tag: {tag};"),
-        format!("--sc-tone-closed-fill: {fill};"),
-        format!("--sc-tone-closed-stroke: {mid};"),
-        format!("--sc-tone-closed-text: {mid};"),
-        format!("--sc-tone-closed-pill: {pill};"),
-        format!("--sc-tone-closed-tag: {tag};"),
-        format!("--sc-badge-fill: {pill};"),
-        format!("--sc-badge-stroke: {mid};"),
-        format!("--sc-badge-text: {ink};"),
-    ];
-    for (i, p) in phases.iter().enumerate() {
-        let stroke = if i % 2 == 0 { ink } else { mid };
-        let p_fill = if i % 2 == 0 {
-            fill
-        } else if dark {
-            "#202024"
-        } else {
-            "#fafafa"
-        };
-        decls.push(format!("--sc-phase-{p}-fill: {p_fill};"));
-        decls.push(format!("--sc-phase-{p}-stroke: {stroke};"));
-        decls.push(format!("--sc-phase-{p}-sub: {soft};"));
-        decls.push(format!("--sc-phase-{p}-pill: {pill};"));
-        decls.push(format!("--sc-phase-{p}-tag: {tag};"));
+    for (k, v) in [
+        ("--sc-bus-0", ink), ("--sc-bus-1", mid), ("--sc-bus-2", soft),
+        ("--sc-bus-3", ink), ("--sc-bus-4", mid), ("--sc-bus-5", soft),
+        ("--sc-tone-warn-fill", pill), ("--sc-tone-warn-stroke", ink),
+        ("--sc-tone-warn-text", ink), ("--sc-tone-warn-pill", pill), ("--sc-tone-warn-tag", tag),
+        ("--sc-tone-closed-fill", fill), ("--sc-tone-closed-stroke", mid),
+        ("--sc-tone-closed-text", mid), ("--sc-tone-closed-pill", pill), ("--sc-tone-closed-tag", tag),
+        ("--sc-badge-fill", pill), ("--sc-badge-stroke", mid), ("--sc-badge-text", ink),
+    ] {
+        push_css_var(out, k, v);
     }
-    decls
+    for (i, p) in phases.iter().enumerate() {
+        let (stroke, p_fill) = if i % 2 == 0 { (ink, fill) } else { (mid, alt) };
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        let _ = write!(
+            out,
+            "--sc-phase-{p}-fill: {p_fill}; --sc-phase-{p}-stroke: {stroke}; --sc-phase-{p}-sub: {soft}; --sc-phase-{p}-pill: {pill}; --sc-phase-{p}-tag: {tag};"
+        );
+    }
 }
 
 pub fn theme_profile_svg_css(root_id: &str, profile: Option<&ThemeProfile>) -> String {
@@ -1123,73 +699,57 @@ pub fn theme_profile_svg_css(root_id: &str, profile: Option<&ThemeProfile>) -> S
     if profile.light.is_none() && profile.dark.is_none() {
         return String::new();
     }
-    let mut lines = Vec::new();
     let is_mono = profile.name == "paper-mono";
-    let mut light_decls = svg_vars_block(profile.light.as_ref());
+    let mut out = String::new();
+    let mut light_decls = String::with_capacity(512);
+    push_svg_vars_block(&mut light_decls, profile.light.as_ref());
     if is_mono {
-        light_decls.extend(mono_svg_overrides(false));
+        push_mono_svg_overrides(&mut light_decls, false);
     }
     if !light_decls.is_empty() {
-        let joined = light_decls.join(" ");
-        lines.push(format!("#{root_id} {{ {joined} }}"));
-        lines.push(format!("#{root_id}[data-theme=\"light\"] {{ {joined} }}"));
+        let _ = writeln!(out, "#{root_id} {{ {light_decls} }}");
+        let _ = write!(out, "#{root_id}[data-theme=\"light\"] {{ {light_decls} }}");
     }
-    let mut dark_decls = svg_vars_block(profile.dark.as_ref());
+    let mut dark_decls = String::with_capacity(512);
+    push_svg_vars_block(&mut dark_decls, profile.dark.as_ref());
     if is_mono {
-        dark_decls.extend(mono_svg_overrides(true));
+        push_mono_svg_overrides(&mut dark_decls, true);
     }
     if !dark_decls.is_empty() {
-        let joined = dark_decls.join(" ");
-        lines.push(format!(
-            "@media (prefers-color-scheme: dark) {{ #{root_id}:not([data-theme=\"light\"]) {{ {joined} }} }}"
-        ));
-        lines.push(format!("#{root_id}[data-theme=\"dark\"] {{ {joined} }}"));
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        let _ = writeln!(
+            out,
+            "@media (prefers-color-scheme: dark) {{ #{root_id}:not([data-theme=\"light\"]) {{ {dark_decls} }} }}"
+        );
+        let _ = write!(out, "#{root_id}[data-theme=\"dark\"] {{ {dark_decls} }}");
     }
-    lines.join("\n")
+    out
 }
 
-fn html_vars_block(t: Option<&ThemeTokens>) -> Vec<String> {
+fn push_html_vars_block(out: &mut String, t: Option<&ThemeTokens>) {
     let Some(t) = t else {
-        return Vec::new();
+        return;
     };
-    let mut decls = Vec::new();
-    if let Some(ref v) = t.paper {
-        decls.push(format!("--color-paper: {v};"));
+    for (val, var) in [
+        (&t.paper, "--color-paper"),
+        (&t.paper_border, "--color-rule"),
+        (&t.grid, "--color-paper-2"),
+        (&t.card, "--color-card"),
+        (&t.ink, "--color-ink"),
+        (&t.muted, "--color-muted"),
+        (&t.soft, "--color-soft"),
+        (&t.accent, "--color-accent"),
+        (&t.accent_tint, "--color-accent-tint"),
+        (&t.link, "--color-link"),
+        (&t.font_sans, "--font-sans"),
+        (&t.font_mono, "--font-mono"),
+    ] {
+        if let Some(ref v) = val {
+            push_css_var(out, var, v);
+        }
     }
-    if let Some(ref v) = t.paper_border {
-        decls.push(format!("--color-rule: {v};"));
-    }
-    if let Some(ref v) = t.grid {
-        decls.push(format!("--color-paper-2: {v};"));
-    }
-    if let Some(ref v) = t.card {
-        decls.push(format!("--color-card: {v};"));
-    }
-    if let Some(ref v) = t.ink {
-        decls.push(format!("--color-ink: {v};"));
-    }
-    if let Some(ref v) = t.muted {
-        decls.push(format!("--color-muted: {v};"));
-    }
-    if let Some(ref v) = t.soft {
-        decls.push(format!("--color-soft: {v};"));
-    }
-    if let Some(ref v) = t.accent {
-        decls.push(format!("--color-accent: {v};"));
-    }
-    if let Some(ref v) = t.accent_tint {
-        decls.push(format!("--color-accent-tint: {v};"));
-    }
-    if let Some(ref v) = t.link {
-        decls.push(format!("--color-link: {v};"));
-    }
-    if let Some(ref v) = t.font_sans {
-        decls.push(format!("--font-sans: {v};"));
-    }
-    if let Some(ref v) = t.font_mono {
-        decls.push(format!("--font-mono: {v};"));
-    }
-    decls
 }
 
 pub fn theme_profile_html_css(profile: Option<&ThemeProfile>) -> String {
@@ -1199,21 +759,22 @@ pub fn theme_profile_html_css(profile: Option<&ThemeProfile>) -> String {
     if profile.light.is_none() && profile.dark.is_none() {
         return String::new();
     }
-    let mut lines = Vec::new();
-    let light_decls = html_vars_block(profile.light.as_ref());
+    let mut out = String::new();
+    let mut light_decls = String::with_capacity(256);
+    push_html_vars_block(&mut light_decls, profile.light.as_ref());
     if !light_decls.is_empty() {
-        lines.push(format!(
-            ":root, :root[data-theme=\"light\"] {{ {} }}",
-            light_decls.join(" ")
-        ));
+        let _ = write!(out, ":root, :root[data-theme=\"light\"] {{ {light_decls} }}");
     }
-    let dark_decls = html_vars_block(profile.dark.as_ref());
+    let mut dark_decls = String::with_capacity(256);
+    push_html_vars_block(&mut dark_decls, profile.dark.as_ref());
     if !dark_decls.is_empty() {
-        let joined = dark_decls.join(" ");
-        lines.push(format!(
-            "@media (prefers-color-scheme: dark) {{ :root:not([data-theme=\"light\"]) {{ {joined} }} }}"
-        ));
-        lines.push(format!(":root[data-theme=\"dark\"] {{ {joined} }}"));
+        if !out.is_empty() {
+            out.push_str("\n    ");
+        }
+        let _ = write!(
+            out,
+            "@media (prefers-color-scheme: dark) {{ :root:not([data-theme=\"light\"]) {{ {dark_decls} }} }}\n    :root[data-theme=\"dark\"] {{ {dark_decls} }}"
+        );
     }
-    lines.join("\n    ")
+    out
 }

@@ -4,30 +4,35 @@ use std::path::Path;
 use std::process;
 
 use eleganchart_core::{
-    builtin_presets, builtin_profile, builtin_profile_names, edge_style_guides, layout_guides,
-    motion_guides, parse_json_input, parse_mermaid_any, parse_theme_profile_json,
-    render_editorial_excalidraw, render_editorial_html, render_editorial_svg,
-    resolve_render_options, Direction, EditorialMetric, EditorialPage, MermaidParseOptions,
-    ParsedJsonInput, ParsedMermaidDiagram, ProfileSpec, RenderOptions,
+    builtin_presets, builtin_profile, builtin_profile_names, parse_from_format,
+    parse_output_format, parse_theme_profile_json, resolve_render_options, DiagramDocument,
+    Direction, MermaidParseOptions, OutputFormat, ProfileSpec, RecommendOptions, RenderOptions,
 };
+use eleganchart_formal::{run_lean_command, run_tla_command, LeanCommandArgs, TlaCommandArgs};
+
+mod png;
 
 const VERSION: &str = "0.1.0";
 
 fn usage() -> String {
-    let preset_names: Vec<String> = builtin_presets().into_iter().map(|p| p.name).collect();
+    let preset_names: Vec<&str> = builtin_presets().into_iter().map(|p| p.name).collect();
     let profile_names = builtin_profile_names().join(", ");
     format!(
         "eleganchart {VERSION} — editorial SVG & interactive HTML diagram engine
 
 Usage:
-  eleganchart render <file|-> [options]     Auto-detect input format (.mmd or .json)
-  eleganchart mermaid <file|-> [options]    Render Mermaid (stateDiagram-v2, flowchart LR|TD)
-  eleganchart json <file|-> [options]       Render typed IR JSON (section or page)
+  eleganchart render <file|-> [options]     Auto-detect input (.mmd, .json, .dot, .d2, .puml, .excalidraw)
+  eleganchart mermaid <file|-> [options]    Render Mermaid (flowchart, state, seq, er, class, timeline, gantt, sankey, quadrant, gitGraph, delta, swimlane, packet, xychart, pie)
+  eleganchart json <file|-> [options]       Render typed IR JSON (section, page, sequence, er, timeline, layers, gantt, sankey, quadrant, gitgraph, delta, swimlane, packet, xychart, pie)
+  eleganchart recommend <file|-> [options]  Score & rank layout/style variants with dimensions & CLI flags
+  eleganchart compare <file|-> [options]    Generate self-contained interactive HTML variant picker
+  eleganchart tla <Spec.tla> [options]      Check TLA+ spec with everystate & draw statechart
+  eleganchart lean <File.lean> <THM>        Audit Lean 4 theorem & draw proof tree
   eleganchart presets [--json]              List built-in presets, profiles, layout/edge guides & targets
 
 Render options:
-  --from <auto|mermaid|json>   Input format override (default: auto)
-  --format <svg|html|excalidraw> Output format (default: svg)
+  --from <auto|mermaid|json|dot|d2|puml|excalidraw> Input format override (default: auto)
+  --format <svg|html|excalidraw|drafftink|drawio|text|ascii|png> Output format (default: svg, or auto from .drafftink)
   --preset <name>              Built-in preset ({})
   --layout <mode>              Placement mode: flow (default), bands, columns, atlas, organic, or auto
   --edge-style <style>         Edge elbow style: rounded (default), sharp (90deg corners), curved (bezier splines)
@@ -36,9 +41,16 @@ Render options:
   --density <mode>             Layout spacing: compact, balanced (default), spacious
   --theme <auto|light|dark>    Color scheme (default: auto, or preset default)
   --profile <name|file.json>   Built-in ({profile_names}) or custom JSON profile
+  --compare                    Emit interactive HTML variant picker instead of single SVG/HTML
   --direction <LR|TD>          Layout direction override
   --title <text>               Diagram or HTML title override
   --out <file>                 Write output to file instead of stdout
+
+Formal options (tla / lean):
+  --config <file>              TLC config (tla only; default: SPEC.cfg)
+  --view <file>                View module (.json or .mjs) for labels & colors (tla)
+  --tactics                    Show Lean tactic lines (lean only)
+  --out <dir>                  Output folder (must be new or empty)
 
 Other:
   -h, --help                   Show help
@@ -63,6 +75,8 @@ struct RenderCliArgs {
     direction: Option<String>,
     title: Option<String>,
     out: Option<String>,
+    compare: bool,
+    json: bool,
     help: bool,
 }
 
@@ -74,6 +88,16 @@ fn parse_render_cli_args(args: &[String]) -> Result<RenderCliArgs, String> {
         if arg == "-h" || arg == "--help" {
             out.help = true;
             return Ok(out);
+        }
+        if arg == "--compare" {
+            out.compare = true;
+            i += 1;
+            continue;
+        }
+        if arg == "--json" {
+            out.json = true;
+            i += 1;
+            continue;
         }
         if arg == "--" {
             i += 1;
@@ -163,35 +187,35 @@ fn read_input(source: &str) -> Result<String, String> {
     fs::read_to_string(path).map_err(|e| format!("Failed reading {source}: {e}"))
 }
 
-fn detect_format(source: &str, content: &str, explicit: &str) -> Result<&'static str, String> {
-    if explicit == "mermaid" {
-        return Ok("mermaid");
-    }
-    if explicit == "json" {
-        return Ok("json");
-    }
-    if explicit != "auto" {
-        return Err(format!(
-            "Unsupported --from \"{explicit}\". Use auto, mermaid, or json."
-        ));
+fn detect_format(source: &str, _content: &str, explicit: &str) -> Result<&'static str, String> {
+    match explicit.trim().to_ascii_lowercase().as_str() {
+        "" | "auto" => {}
+        "mermaid" | "mmd" => return Ok("mermaid"),
+        "json" => return Ok("json"),
+        "dot" | "gv" => return Ok("dot"),
+        "d2" => return Ok("d2"),
+        "puml" | "plantuml" => return Ok("puml"),
+        "excalidraw" => return Ok("excalidraw"),
+        _ => {
+            return Err(format!(
+                "Unsupported --from \"{explicit}\". Use auto, mermaid, json, dot, d2, puml, or excalidraw."
+            ));
+        }
     }
     if source != "-" {
         if let Some(ext) = Path::new(source).extension().and_then(|s| s.to_str()) {
-            let ext_l = ext.to_ascii_lowercase();
-            if ext_l == "json" {
-                return Ok("json");
-            }
-            if ext_l == "mmd" || ext_l == "mermaid" || ext_l == "md" {
-                return Ok("mermaid");
+            match ext.to_ascii_lowercase().as_str() {
+                "json" => return Ok("json"),
+                "mmd" | "mermaid" | "md" => return Ok("mermaid"),
+                "dot" | "gv" => return Ok("dot"),
+                "d2" => return Ok("d2"),
+                "puml" | "plantuml" => return Ok("puml"),
+                "excalidraw" => return Ok("excalidraw"),
+                _ => {}
             }
         }
     }
-    let trimmed = content.trim_start();
-    if trimmed.starts_with('{') || trimmed.starts_with('[') {
-        Ok("json")
-    } else {
-        Ok("mermaid")
-    }
+    Ok("auto")
 }
 
 fn resolve_cli_profile(spec: Option<&str>) -> Result<Option<ProfileSpec>, String> {
@@ -214,6 +238,26 @@ fn resolve_cli_profile(spec: Option<&str>) -> Result<Option<ProfileSpec>, String
         .map_err(|e| format!("Failed reading profile \"{abs_str}\": {e}"))?;
     let parsed = parse_theme_profile_json(&content, &abs_str)?;
     Ok(Some(ProfileSpec::Profile(parsed)))
+}
+
+fn write_bytes_out(bytes: &[u8], out_file: Option<&str>) -> Result<(), String> {
+    if let Some(file) = out_file {
+        let out_path = Path::new(file);
+        if let Some(parent) = out_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed creating directory {}: {e}", parent.display()))?;
+            }
+        }
+        fs::write(out_path, bytes).map_err(|e| format!("Failed writing {file}: {e}"))?;
+        eprintln!("Wrote {file}");
+    } else {
+        let mut stdout = io::stdout().lock();
+        stdout
+            .write_all(bytes)
+            .map_err(|e| format!("Failed writing stdout: {e}"))?;
+    }
+    Ok(())
 }
 
 fn write_out(output: &str, out_file: Option<&str>) -> Result<(), String> {
@@ -243,44 +287,13 @@ fn run_presets(rest: &[String]) -> Result<i32, String> {
     let presets = builtin_presets();
     let profiles = builtin_profile_names();
     if json_flag {
-        let layout_guides_json: Vec<Vec<&str>> = layout_guides()
-            .into_iter()
-            .map(|(a, b, c)| vec![a, b, c])
-            .collect();
-        let edge_guides_json: Vec<Vec<&str>> = edge_style_guides()
-            .into_iter()
-            .map(|(a, b, c)| vec![a, b, c])
-            .collect();
-        let motion_guides_json: Vec<Vec<&str>> = motion_guides()
-            .into_iter()
-            .map(|(a, b, c)| vec![a, b, c])
-            .collect();
-        let presets_json: Vec<serde_json::Value> = presets
-            .into_iter()
-            .map(|p| {
-                serde_json::json!({
-                    "name": p.name,
-                    "description": p.description,
-                    "bestFor": p.best_for,
-                    "profile": p.profile,
-                    "theme": p.theme,
-                    "density": p.density,
-                    "layout": p.layout.map(|l| l.as_str()).unwrap_or("flow"),
-                    "edgeStyle": p.edge_style.map(|e| e.as_str()).unwrap_or("rounded"),
-                    "motion": p.motion.map(|m| m.as_str()).unwrap_or("off"),
-                })
-            })
-            .collect();
         let payload = serde_json::json!({
-            "presets": presets_json,
+            "presets": presets,
             "profiles": profiles,
             "densities": ["compact", "balanced", "spacious"],
             "layouts": ["auto", "flow", "bands", "columns", "atlas", "organic"],
-            "layoutGuides": layout_guides_json,
             "edgeStyles": ["rounded", "sharp", "curved"],
-            "edgeStyleGuides": edge_guides_json,
             "motions": ["off", "hover", "flow"],
-            "motionGuides": motion_guides_json,
             "targets": ["auto", "report", "slides", "doc", "print", "wide", "dark"],
         });
         println!(
@@ -290,19 +303,15 @@ fn run_presets(rest: &[String]) -> Result<i32, String> {
     } else {
         println!("Built-in presets (use with --preset <name>):");
         for p in presets {
-            let l = p.layout.map(|x| x.as_str()).unwrap_or("flow");
-            let e = p.edge_style.map(|x| x.as_str()).unwrap_or("rounded");
-            let m = p.motion.map(|x| x.as_str()).unwrap_or("off");
             println!(
-                "  {:<13} {:<15} {:<6} {:<9} {:<8} {:<8} {:<6} {}",
+                "  {:<13} {:<15} {:<6} {:<9} {:<8} {:<8} {:<6}",
                 p.name,
                 p.profile,
                 p.theme.as_str(),
                 p.density.as_str(),
-                l,
-                e,
-                m,
-                p.best_for
+                p.layout.as_str(),
+                p.edge_style.as_str(),
+                p.motion.as_str(),
             );
         }
         println!("\nProfiles (--profile): {}", profiles.join(", "));
@@ -315,6 +324,118 @@ fn run_presets(rest: &[String]) -> Result<i32, String> {
     Ok(0)
 }
 
+fn parse_any_doc(
+    source: &str,
+    forced_from: &str,
+    from_arg: Option<&str>,
+    dir_override: Option<Direction>,
+    title_override: Option<&str>,
+) -> Result<DiagramDocument, String> {
+    let raw = read_input(source)?;
+    let explicit_from = if forced_from == "auto" {
+        from_arg.unwrap_or("auto")
+    } else {
+        forced_from
+    };
+    let fmt = detect_format(source, &raw, explicit_from)?;
+    let parse_opts = MermaidParseOptions {
+        direction: dir_override,
+        title: title_override.map(str::to_string),
+    };
+    parse_from_format(fmt, &raw, parse_opts)
+}
+
+fn parse_direction_override(raw_dir: Option<&str>) -> Result<Option<Direction>, String> {
+    match raw_dir {
+        Some(raw_d) => match raw_d.to_ascii_uppercase().as_str() {
+            "LR" => Ok(Some(Direction::LR)),
+            "TD" => Ok(Some(Direction::TD)),
+            _ => Err(format!("Unsupported --direction \"{raw_d}\". Use LR or TD.")),
+        },
+        None => Ok(None),
+    }
+}
+
+fn run_recommend(rest: &[String]) -> Result<i32, String> {
+    let args = parse_render_cli_args(rest)?;
+    if args.help {
+        println!("{}", usage());
+        return Ok(0);
+    }
+    let source = args.source.ok_or_else(|| {
+        "Missing input path (or pass '-' to read stdin). Run with --help for usage.".to_string()
+    })?;
+    let dir_override = parse_direction_override(args.direction.as_deref())?;
+    let doc = parse_any_doc(
+        &source,
+        "auto",
+        args.from.as_deref(),
+        dir_override,
+        args.title.as_deref(),
+    )?;
+    let rec_opts = RecommendOptions {
+        target: args.target,
+        theme: args.theme,
+        profile: args.profile,
+        density: args.density,
+    };
+    let rec = doc.recommend_with_options(&rec_opts, None)?;
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&rec).map_err(|e| e.to_string())?
+        );
+        return Ok(0);
+    }
+    println!(
+        "Target: {:?} | Recommended: {} ({:.0}x{:.0}px)",
+        rec.target,
+        rec.recommended.label,
+        rec.recommended.metrics.width,
+        rec.recommended.metrics.height
+    );
+    println!("Run:    eleganchart render {source} {}", rec.recommended.cli_flags);
+    println!("\nCandidates:");
+    for c in &rec.candidates {
+        let mark = if c.recommended { "*" } else { " " };
+        let dims = format!("{:.0}x{:.0}", c.metrics.width, c.metrics.height);
+        println!(
+            " {mark} {:<24} {:<11} score={:<4} {}",
+            c.label, dims, c.score, c.cli_flags
+        );
+        println!("     Reason: {} | Trade-off: {}", c.reason, c.tradeoff);
+    }
+    Ok(0)
+}
+
+fn run_compare(rest: &[String]) -> Result<i32, String> {
+    let args = parse_render_cli_args(rest)?;
+    if args.help {
+        println!("{}", usage());
+        return Ok(0);
+    }
+    let source = args.source.ok_or_else(|| {
+        "Missing input path (or pass '-' to read stdin). Run with --help for usage.".to_string()
+    })?;
+    let dir_override = parse_direction_override(args.direction.as_deref())?;
+    let doc = parse_any_doc(
+        &source,
+        "auto",
+        args.from.as_deref(),
+        dir_override,
+        args.title.as_deref(),
+    )?;
+    let rec_opts = RecommendOptions {
+        target: args.target.clone(),
+        theme: args.theme.clone(),
+        profile: args.profile.clone(),
+        density: args.density.clone(),
+    };
+    let html = doc.render_compare_html_with_options(&rec_opts, args.title.as_deref(), None, None)?;
+    write_out(&html, args.out.as_deref())?;
+    Ok(0)
+}
+
 fn run_render(forced_from: &str, rest: &[String]) -> Result<i32, String> {
     let args = parse_render_cli_args(rest)?;
     if args.help {
@@ -324,57 +445,67 @@ fn run_render(forced_from: &str, rest: &[String]) -> Result<i32, String> {
     let source = args.source.ok_or_else(|| {
         "Missing input path (or pass '-' to read stdin). Run with --help for usage.".to_string()
     })?;
-    let format = args.format.as_deref().unwrap_or("svg");
-    if format != "svg" && format != "html" && format != "excalidraw" {
-        return Err(format!(
-            "Unsupported --format \"{format}\". Use svg, html, or excalidraw."
-        ));
-    }
+    let raw_format = match args.format.as_deref() {
+        Some(f) => f,
+        None => match args.out.as_deref() {
+            Some(out_path)
+                if Path::new(out_path)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("drafftink")) =>
+            {
+                "drafftink"
+            }
+            _ => "svg",
+        },
+    };
+    let wants_png = raw_format.trim().eq_ignore_ascii_case("png");
+    let output_format = if wants_png {
+        OutputFormat::Svg
+    } else {
+        parse_output_format(raw_format)?
+    };
 
     let profile_spec = resolve_cli_profile(args.profile.as_deref())?;
     let render_options = RenderOptions {
-        preset: args.preset,
-        layout: args.layout,
-        edge_style: args.edge_style,
-        motion: args.motion,
-        target: args.target,
-        theme: args.theme,
+        preset: args.preset.clone(),
+        layout: args.layout.clone(),
+        edge_style: args.edge_style.clone(),
+        motion: args.motion.clone(),
+        target: args.target.clone(),
+        theme: args.theme.clone(),
         profile: profile_spec,
-        density: args.density,
+        density: args.density.clone(),
     };
     let resolved = resolve_render_options(Some(&render_options))?;
+    let dir_override = parse_direction_override(args.direction.as_deref())?;
 
-    let dir_override = match args.direction.as_deref() {
-        Some(raw_d) => match raw_d.to_ascii_uppercase().as_str() {
-            "LR" => Some(Direction::LR),
-            "TD" => Some(Direction::TD),
-            _ => {
-                return Err(format!(
-                    "Unsupported --direction \"{raw_d}\". Use LR or TD."
-                ));
-            }
-        },
-        None => None,
-    };
+    let doc = parse_any_doc(
+        &source,
+        forced_from,
+        args.from.as_deref(),
+        dir_override,
+        args.title.as_deref(),
+    )?;
 
-    let raw = read_input(&source)?;
-    let explicit_from = if forced_from == "auto" {
-        args.from.as_deref().unwrap_or("auto")
-    } else {
-        forced_from
-    };
-    let fmt = detect_format(&source, &raw, explicit_from)?;
-    let source_label = if source == "-" {
-        "stdin".to_string()
-    } else {
-        Path::new(&source)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&source)
-            .to_string()
-    };
+    if args.compare {
+        let rec_opts = RecommendOptions {
+            target: args.target,
+            theme: args.theme,
+            profile: args.profile,
+            density: args.density,
+        };
+        let html = doc.render_compare_html_with_options(
+            &rec_opts,
+            args.title.as_deref(),
+            None,
+            Some(&render_options),
+        )?;
+        write_out(&html, args.out.as_deref())?;
+        return Ok(0);
+    }
 
-    let final_opts = RenderOptions {
+    let mut final_opts = RenderOptions {
         theme: Some(resolved.theme.as_str().to_string()),
         profile: resolved.profile.clone().map(ProfileSpec::Profile),
         density: Some(resolved.density.as_str().to_string()),
@@ -390,152 +521,188 @@ fn run_render(forced_from: &str, rest: &[String]) -> Result<i32, String> {
         target: None,
         preset: None,
     };
-    let profile_name = resolved
-        .profile
-        .as_ref()
-        .map(|p| p.name.clone())
-        .unwrap_or_else(|| "default".to_string());
-    let layout_str = resolved.layout.as_str().to_string();
 
-    let output = if fmt == "mermaid" {
-        let parse_opts = MermaidParseOptions {
-            direction: dir_override,
-            title: args.title.clone(),
+    let mut cached_svg: Option<String> = None;
+    if resolved.layout_auto {
+        let rec_opts = RecommendOptions {
+            target: args.target,
+            theme: None,
+            profile: None,
+            density: None,
         };
-        let ParsedMermaidDiagram::Graph(section) = parse_mermaid_any(&raw, Some(&parse_opts))?;
-        if format == "svg" {
-            render_editorial_svg(&[section.clone()], &section.id, Some(&final_opts))?.svg
-        } else if format == "excalidraw" {
-            render_editorial_excalidraw(&[section.clone()], &section.id, Some(&final_opts))?
-        } else {
-            let page = EditorialPage {
-                title: section
-                    .title
-                    .clone()
-                    .unwrap_or_else(|| "Editorial Diagram".to_string()),
-                eyebrow: "ELEGANCHART · MERMAID".to_string(),
-                subtitle: section.subtitle.clone().unwrap_or_default(),
-                metrics: vec![
-                    EditorialMetric {
-                        label: "Nodes".to_string(),
-                        value: section.nodes.len().to_string(),
-                        note: None,
-                        focal: None,
-                    },
-                    EditorialMetric {
-                        label: "Edges".to_string(),
-                        value: section.edges.len().to_string(),
-                        note: None,
-                        focal: None,
-                    },
-                    EditorialMetric {
-                        label: "Layout".to_string(),
-                        value: format!("{:?} / {layout_str}", section.direction),
-                        note: None,
-                        focal: None,
-                    },
-                ],
-                sections: vec![section],
-                cards_heading: None,
-                cards_meta: None,
-                cards: None,
-                ledger_heading: None,
-                ledger_meta: None,
-                ledger: None,
-                notes_heading: None,
-                notes: None,
-                transitions_heading: None,
-                footer_left: format!("Source: {source_label}"),
-                footer_right: format!("Profile: {profile_name}"),
-            };
-            render_editorial_html(&page, Some(&final_opts))?
-        }
-    } else {
-        match parse_json_input(&raw)? {
-            ParsedJsonInput::Section(mut section) => {
-                if let Some(d) = dir_override {
-                    section.direction = d;
-                }
-                if let Some(t) = args.title.clone() {
-                    section.title = Some(t);
-                }
-                if format == "svg" {
-                    render_editorial_svg(&[section.clone()], &section.id, Some(&final_opts))?.svg
-                } else if format == "excalidraw" {
-                    render_editorial_excalidraw(&[section.clone()], &section.id, Some(&final_opts))?
-                } else {
-                    let sub = section.subtitle.clone().unwrap_or_else(|| {
-                        format!(
-                            "{} nodes · {} edges",
-                            section.nodes.len(),
-                            section.edges.len()
-                        )
-                    });
-                    let page = EditorialPage {
-                        title: section
-                            .title
-                            .clone()
-                            .unwrap_or_else(|| "Editorial Diagram".to_string()),
-                        eyebrow: "ELEGANCHART · JSON IR".to_string(),
-                        subtitle: sub,
-                        metrics: vec![
-                            EditorialMetric {
-                                label: "Nodes".to_string(),
-                                value: section.nodes.len().to_string(),
-                                note: None,
-                                focal: None,
-                            },
-                            EditorialMetric {
-                                label: "Edges".to_string(),
-                                value: section.edges.len().to_string(),
-                                note: None,
-                                focal: None,
-                            },
-                            EditorialMetric {
-                                label: "Layout".to_string(),
-                                value: format!("{:?} / {layout_str}", section.direction),
-                                note: None,
-                                focal: None,
-                            },
-                        ],
-                        sections: vec![section],
-                        cards_heading: None,
-                        cards_meta: None,
-                        cards: None,
-                        ledger_heading: None,
-                        ledger_meta: None,
-                        ledger: None,
-                        notes_heading: None,
-                        notes: None,
-                        transitions_heading: None,
-                        footer_left: format!("Source: {source_label}"),
-                        footer_right: format!("Profile: {profile_name}"),
-                    };
-                    render_editorial_html(&page, Some(&final_opts))?
-                }
+        if let Ok((rec, winner_svg)) = doc.recommend_with_winner_svg(&rec_opts, None) {
+            let winner = &rec.recommended;
+            final_opts.layout = Some(winner.layout.as_str().to_string());
+            if args.edge_style.is_none() {
+                final_opts.edge_style = Some(winner.edge_style.as_str().to_string());
             }
-            ParsedJsonInput::Page(mut page) => {
-                if let Some(t) = args.title.clone() {
-                    page.title = t;
-                }
-                if let Some(d) = dir_override {
-                    for sec in &mut page.sections {
-                        sec.direction = d;
-                    }
-                }
-                if format == "svg" {
-                    render_editorial_svg(&page.sections, "eleganchart", Some(&final_opts))?.svg
-                } else if format == "excalidraw" {
-                    render_editorial_excalidraw(&page.sections, "eleganchart", Some(&final_opts))?
-                } else {
-                    render_editorial_html(&page, Some(&final_opts))?
-                }
+            if args.theme.is_none() && args.preset.is_none() {
+                final_opts.theme = Some(winner.theme.as_str().to_string());
+            }
+            if args.density.is_none() && args.preset.is_none() {
+                final_opts.density = Some(winner.density.as_str().to_string());
+            }
+            if args.profile.is_none() && args.preset.is_none() {
+                final_opts.profile = Some(ProfileSpec::Name(winner.profile.clone()));
+            }
+            let can_reuse_svg = output_format == OutputFormat::Svg
+                && args.edge_style.is_none()
+                && args.theme.is_none()
+                && args.preset.is_none()
+                && args.density.is_none()
+                && args.profile.is_none()
+                && resolved.motion == eleganchart_core::MotionMode::Off
+                && args.title.as_deref().map(str::trim).is_none_or(str::is_empty);
+            if can_reuse_svg {
+                cached_svg = winner_svg;
             }
         }
-    };
+    }
 
-    write_out(&output, args.out.as_deref())?;
+    let output = match cached_svg {
+        Some(svg) => svg,
+        None => doc.render(output_format, Some(&final_opts), args.title.as_deref())?,
+    };
+    if wants_png {
+        let png_bytes = png::render_svg_to_png(&output, 2.0)?;
+        write_bytes_out(&png_bytes, args.out.as_deref())?;
+    } else {
+        write_out(&output, args.out.as_deref())?;
+    }
     Ok(0)
+}
+
+fn run_tla(rest: &[String]) -> Result<i32, String> {
+    let mut args = TlaCommandArgs::default();
+    let mut i = 0;
+    while i < rest.len() {
+        let arg = &rest[i];
+        if arg == "-h" || arg == "--help" {
+            println!("{}", usage());
+            return Ok(0);
+        }
+        if let Some(flag_body) = arg.strip_prefix("--") {
+            let (flag, inline_val) = match flag_body.split_once('=') {
+                Some((k, v)) => (k, Some(v.to_string())),
+                None => (flag_body, None),
+            };
+            let take_val = |i: &mut usize| -> Result<String, String> {
+                if let Some(v) = inline_val.clone() {
+                    Ok(v)
+                } else if *i + 1 < rest.len() {
+                    *i += 1;
+                    Ok(rest[*i].clone())
+                } else {
+                    Err(format!("Missing value for flag --{flag}."))
+                }
+            };
+            match flag {
+                "config" => args.config = Some(take_val(&mut i)?),
+                "view" => args.view = Some(take_val(&mut i)?),
+                "preset" => args.preset = Some(take_val(&mut i)?),
+                "layout" => args.layout = Some(take_val(&mut i)?),
+                "edge-style" => args.edge_style = Some(take_val(&mut i)?),
+                "density" => args.density = Some(take_val(&mut i)?),
+                "theme" => args.theme = Some(take_val(&mut i)?),
+                "profile" => args.profile = Some(take_val(&mut i)?),
+                "out" => args.out = Some(take_val(&mut i)?),
+                other => return Err(format!("Unknown option \"--{other}\" for tla.")),
+            }
+            i += 1;
+            continue;
+        }
+        if arg == "-o" {
+            if i + 1 >= rest.len() {
+                return Err("Missing value for flag -o.".to_string());
+            }
+            i += 1;
+            args.out = Some(rest[i].clone());
+            i += 1;
+            continue;
+        }
+        if arg.starts_with('-') {
+            return Err(format!("Unknown option \"{arg}\" for tla."));
+        }
+        if args.spec.is_empty() {
+            args.spec = arg.clone();
+        } else {
+            return Err(format!("Unexpected positional argument \"{arg}\" for tla."));
+        }
+        i += 1;
+    }
+    if args.spec.is_empty() {
+        return Err("Missing TLA+ spec path (e.g. Spec.tla). Run with --help for usage.".to_string());
+    }
+    run_tla_command(&args)
+}
+
+fn run_lean(rest: &[String]) -> Result<i32, String> {
+    let mut args = LeanCommandArgs::default();
+    let mut i = 0;
+    while i < rest.len() {
+        let arg = &rest[i];
+        if arg == "-h" || arg == "--help" {
+            println!("{}", usage());
+            return Ok(0);
+        }
+        if arg == "--tactics" {
+            args.tactics = true;
+            i += 1;
+            continue;
+        }
+        if let Some(flag_body) = arg.strip_prefix("--") {
+            let (flag, inline_val) = match flag_body.split_once('=') {
+                Some((k, v)) => (k, Some(v.to_string())),
+                None => (flag_body, None),
+            };
+            let take_val = |i: &mut usize| -> Result<String, String> {
+                if let Some(v) = inline_val.clone() {
+                    Ok(v)
+                } else if *i + 1 < rest.len() {
+                    *i += 1;
+                    Ok(rest[*i].clone())
+                } else {
+                    Err(format!("Missing value for flag --{flag}."))
+                }
+            };
+            match flag {
+                "preset" => args.preset = Some(take_val(&mut i)?),
+                "layout" => args.layout = Some(take_val(&mut i)?),
+                "edge-style" => args.edge_style = Some(take_val(&mut i)?),
+                "density" => args.density = Some(take_val(&mut i)?),
+                "theme" => args.theme = Some(take_val(&mut i)?),
+                "profile" => args.profile = Some(take_val(&mut i)?),
+                "out" => args.out = Some(take_val(&mut i)?),
+                other => return Err(format!("Unknown option \"--{other}\" for lean.")),
+            }
+            i += 1;
+            continue;
+        }
+        if arg == "-o" {
+            if i + 1 >= rest.len() {
+                return Err("Missing value for flag -o.".to_string());
+            }
+            i += 1;
+            args.out = Some(rest[i].clone());
+            i += 1;
+            continue;
+        }
+        if arg.starts_with('-') {
+            return Err(format!("Unknown option \"{arg}\" for lean."));
+        }
+        if args.file.is_empty() {
+            args.file = arg.clone();
+        } else if args.theorem.is_empty() {
+            args.theorem = arg.clone();
+        } else {
+            return Err(format!("Unexpected positional argument \"{arg}\" for lean."));
+        }
+        i += 1;
+    }
+    if args.file.is_empty() || args.theorem.is_empty() {
+        return Err("Usage: eleganchart lean <File.lean> <THEOREM> [options].".to_string());
+    }
+    run_lean_command(&args)
 }
 
 fn dispatch() -> Result<i32, String> {
@@ -552,13 +719,25 @@ fn dispatch() -> Result<i32, String> {
     let rest = &argv[1..];
     match cmd {
         "presets" => run_presets(rest),
+        "recommend" => run_recommend(rest),
+        "compare" => run_compare(rest),
+        "tla" => run_tla(rest),
+        "lean" => run_lean(rest),
         "render" => run_render("auto", rest),
         "mermaid" => run_render("mermaid", rest),
         "json" => run_render("json", rest),
+        _ if cmd.ends_with(".tla") => run_tla(&argv),
+        _ if cmd.ends_with(".lean") => run_lean(&argv),
         _ if cmd == "-"
             || cmd.ends_with(".mmd")
             || cmd.ends_with(".mermaid")
-            || cmd.ends_with(".json") =>
+            || cmd.ends_with(".json")
+            || cmd.ends_with(".dot")
+            || cmd.ends_with(".gv")
+            || cmd.ends_with(".d2")
+            || cmd.ends_with(".puml")
+            || cmd.ends_with(".plantuml")
+            || cmd.ends_with(".excalidraw") =>
         {
             run_render("auto", &argv)
         }

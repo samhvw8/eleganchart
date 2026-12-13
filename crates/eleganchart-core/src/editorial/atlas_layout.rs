@@ -8,7 +8,7 @@ use super::emit_svg::{BuiltSvg, BusAxis, FinalizedSection};
 use super::geometry::{ceil4, esc_xml, fmt_num, text_width, wrap_text, FONT_MONO, FONT_SANS};
 use super::theme::svg_motion_css;
 use super::types::{
-    ClassEdge, Direction, EdgeKind, EdgeRoute, EditorialDiagramKind, EditorialEdge, EditorialNode,
+    ClassEdge, Direction, EdgeKind, EdgeRoute, EditorialDiagramKind, EditorialNode,
     EditorialNodeShape, EditorialPhaseColor, EditorialSection, LabelBox, LayoutNode, Point, Rect,
     Seg, Side,
 };
@@ -2190,11 +2190,7 @@ pub fn build_atlas_section_svg(
     let w_s = fmt_num(scene.width);
     let h_s = fmt_num(scene.height);
     let title_str = section.title.as_deref().unwrap_or("Diagram");
-    let theme_attr = match options.theme {
-        ThemeMode::Light => " data-theme=\"light\"",
-        ThemeMode::Dark => " data-theme=\"dark\"",
-        ThemeMode::Auto => "",
-    };
+    let theme_attr = options.theme.data_theme_attr();
 
     let cap = section.nodes.len() * 480 + section.edges.len() * 360 + 2048;
     let mut svg = String::with_capacity(cap);
@@ -2220,72 +2216,18 @@ pub fn build_atlas_section_svg(
          #{root_id}.is-hovering .edge-label.is-dim {{ opacity: 0.12; }}"
     );
     if options.motion != MotionMode::Off {
-        let layout_nodes: Vec<LayoutNode> = scene
-            .cards
-            .iter()
-            .map(|c| LayoutNode {
-                raw: section.nodes[c.node_idx].clone(),
-                title_lines: c.title_lines.clone(),
-                sub_lines: Vec::new(),
-                rank: c.rank,
-                order: c.node_idx,
-                x: c.cx - c.w * 0.5,
-                y: c.cy - c.h * 0.5,
-                w: c.w,
-                h: c.h,
-                cx: c.cx,
-                cy: c.cy,
-            })
-            .collect();
-        let dummy_routes: Vec<EdgeRoute> = scene
-            .edges
-            .iter()
-            .map(|ed| EdgeRoute {
-                ce: ClassEdge {
-                    idx: ed.edge_idx,
-                    edge: section.edges[ed.edge_idx].clone(),
-                    u_id: ed.from_id.clone(),
-                    v_id: ed.to_id.clone(),
-                    kind: EdgeKind::Adjacent,
-                    short_label: ed.label.clone(),
-                    label_text: ed.label.clone(),
-                    pill_lines: None,
-                    badge_list: Vec::new(),
-                    pill_w: 0.0,
-                    pill_h: 0.0,
-                    bus_side: None,
-                    bus_track: None,
-                    bus_axis_coord: None,
-                    bus_direct_from: false,
-                    bus_direct_to: false,
-                    bus_color_idx: None,
-                    is_long_edge: false,
-                    long_dir: None,
-                    l_edge_mode: None,
-                    l_cross_side: None,
-                    min_r: ed.rank_from.min(ed.rank_to),
-                    max_r: ed.rank_from.max(ed.rank_to),
-                    gutter_idx: None,
-                    same_rank_offset: None,
-                    pair_order: None,
-                },
-                edge: EditorialEdge {
-                    from: ed.from_id.clone(),
-                    to: ed.to_id.clone(),
-                    dashed: Some(ed.dashed),
-                    ..Default::default()
-                },
-                short_label: ed.label.clone(),
-                label_text: ed.label.clone(),
-                pill_lines: None,
-                badge_list: Vec::new(),
-                pts: ed.pts.clone(),
-                path_d: ed.path_d.clone(),
-                segments: Vec::new(),
-                label_box: None,
-            })
-            .collect();
-        let motion_css = svg_motion_css(&root_id, options.motion, &layout_nodes, &dummy_routes);
+        let motion_css = svg_motion_css(
+            &root_id,
+            options.motion,
+            scene
+                .cards
+                .iter()
+                .map(|c| section.nodes[c.node_idx].id.as_str()),
+            scene
+                .edges
+                .iter()
+                .map(|ed| (ed.from_id.as_str(), ed.to_id.as_str())),
+        );
         if !motion_css.is_empty() {
             svg.push('\n');
             svg.push_str(&motion_css);
@@ -2843,11 +2785,6 @@ pub fn layout_atlas_section<'a>(
                     same_rank_offset: None,
                     pair_order: None,
                 },
-                edge: raw_edge,
-                short_label: ed.label.clone(),
-                label_text: ed.label.clone(),
-                pill_lines: ed.label.as_ref().map(|l| vec![l.clone()]),
-                badge_list: Vec::new(),
                 pts: ed.pts.clone(),
                 path_d: ed.path_d.clone(),
                 segments: Vec::<Seg>::new(),
@@ -2871,7 +2808,7 @@ pub fn layout_atlas_section<'a>(
         zone_frames,
         max_zone_depth: 0,
         routes,
-        port_coord: BTreeMap::new(),
+        start_pc: Vec::new(),
         shift_x: 0.0,
         shift_y: 0.0,
         svg_w: scene.width,

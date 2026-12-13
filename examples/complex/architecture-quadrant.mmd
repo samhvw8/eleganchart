@@ -1,0 +1,23 @@
+%% title: Platform Architecture Prioritization Matrix
+%% subtitle: Strategic effort vs. reliability & developer-velocity impact across Q3/Q4 platform initiatives
+quadrantChart
+  title Platform Architecture Prioritization Matrix
+  x-axis Low Implementation Effort --> High Implementation Effort
+  y-axis Low Architecture Impact --> High Architecture Impact
+  quadrant-1 Strategic Platform Bets
+  quadrant-2 Quick Wins & Leverage
+  quadrant-3 Incremental Hygiene
+  quadrant-4 Defer or Re-scope
+
+  Structured Error Taxonomy: [0.16, 0.84] radius: 8, tone: closed, note: "Standardize RPC error codes across services"
+  Connection Pool Tuning: [0.21, 0.79] radius: 7, tone: closed
+  Read-Replica Routing: [0.24, 0.87] radius: 8, tone: link
+  Idempotency Key Middleware: [0.18, 0.72] radius: 7, tone: closed
+  Zero-Trust Mesh Rollout: [0.76, 0.83] radius: 10, tone: focal, note: "mTLS across multi-region clusters"
+  Multi-Region Active-Active: [0.82, 0.89] radius: 10, tone: focal
+  Event Outbox CDC Pipeline: [0.73, 0.75] radius: 8, phase: purple
+  Tenant Shard Rebalancer: [0.91, 0.62] radius: 8, phase: blue
+  Canary Budget Alerts: [0.05, 0.94] radius: 7, tone: closed
+  Legacy SOAP Adapter Rewrite: [0.93, 0.14] radius: 7, tone: warn
+  Schema Lint Pre-Commit: [0.31, 0.27] radius: 6, tone: muted
+  Custom Metrics UI Theme: [0.64, 0.31] radius: 6, tone: warn

@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use super::types::{
-    EdgeRoute, EditorialLegendItem, EditorialNode, EditorialPhaseColor, EditorialTone, LayoutNode,
-    PaletteEntry,
+    EditorialLegendItem, EditorialNode, EditorialPhaseColor, EditorialTone, PaletteEntry,
 };
 use crate::profiles::{theme_profile_svg_css, MotionMode, ThemeProfile};
 
@@ -169,118 +169,126 @@ fn css_attr_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-pub fn svg_motion_css(
+pub fn svg_motion_css<'a>(
     root_id: &str,
     motion: MotionMode,
-    nodes: &[LayoutNode],
-    routes: &[EdgeRoute],
+    node_ids: impl IntoIterator<Item = &'a str>,
+    edges: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> String {
-    if motion == MotionMode::Off || nodes.is_empty() {
+    if motion == MotionMode::Off {
         return String::new();
     }
 
-    let mut neighbors: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    let mut edge_pairs: BTreeSet<(&str, &str)> = BTreeSet::new();
-    for n in nodes {
-        neighbors.entry(n.raw.id.as_str()).or_default();
+    let mut neighbors: BTreeMap<&'a str, BTreeSet<&'a str>> = BTreeMap::new();
+    let mut edge_pairs: BTreeSet<(&'a str, &'a str)> = BTreeSet::new();
+    for nid in node_ids {
+        neighbors.entry(nid).or_default();
     }
-    for r in routes {
-        let u = r.edge.from.as_str();
-        let v = r.edge.to.as_str();
+    if neighbors.is_empty() {
+        return String::new();
+    }
+    for (u, v) in edges {
         neighbors.entry(u).or_default().insert(v);
         neighbors.entry(v).or_default().insert(u);
         edge_pairs.insert((u, v));
     }
 
-    let mut rules: Vec<String> = vec![
-        format!("#{root_id} .node {{ cursor: pointer; transition: opacity 0.18s ease, filter 0.18s ease; }}"),
-        format!("#{root_id} .edge, #{root_id} .edge-label {{ cursor: pointer; transition: opacity 0.18s ease; }}"),
-        format!("#{root_id} .edge path.edge-stroke, #{root_id} .edge-label .pill-bg {{ transition: stroke-width 0.15s ease, filter 0.15s ease; }}"),
-        format!("#{root_id}:has(.node:hover, .edge:hover, .edge-label:hover) .node, #{root_id}:has(.node:hover, .edge:hover, .edge-label:hover) .edge, #{root_id}:has(.node:hover, .edge:hover, .edge-label:hover) .edge-label {{ opacity: 0.22; }}"),
-        format!("#{root_id} .node:hover {{ opacity: 1; filter: drop-shadow(0 4px 10px var(--sc-shadow)); }}"),
-        format!("#{root_id} .edge:hover {{ opacity: 1; }}"),
-        format!("#{root_id} .edge:hover path.edge-stroke {{ stroke-width: 2.8px; }}"),
-        format!("#{root_id} .edge:hover .pill-bg, #{root_id} .edge-label:hover .pill-bg {{ stroke-width: 1.6px; }}"),
-        format!("#{root_id} .edge-label:hover {{ opacity: 1; }}"),
-    ];
+    let mut css = String::with_capacity(neighbors.len() * 512 + edge_pairs.len() * 640 + 1024);
+    let _ = write!(
+        css,
+        "#{root_id} .node {{ cursor: pointer; transition: opacity 0.18s ease, filter 0.18s ease; }}\n\
+         #{root_id} .edge, #{root_id} .edge-label {{ cursor: pointer; transition: opacity 0.18s ease; }}\n\
+         #{root_id} .edge path.edge-stroke, #{root_id} .edge-label .pill-bg {{ transition: stroke-width 0.15s ease, filter 0.15s ease; }}\n\
+         #{root_id}:has(.node:hover, .edge:hover, .edge-label:hover) .node, #{root_id}:has(.node:hover, .edge:hover, .edge-label:hover) .edge, #{root_id}:has(.node:hover, .edge:hover, .edge-label:hover) .edge-label {{ opacity: 0.22; }}\n\
+         #{root_id} .node:hover {{ opacity: 1; filter: drop-shadow(0 4px 10px var(--sc-shadow)); }}\n\
+         #{root_id} .edge:hover {{ opacity: 1; }}\n\
+         #{root_id} .edge:hover path.edge-stroke {{ stroke-width: 2.8px; }}\n\
+         #{root_id} .edge:hover .pill-bg, #{root_id} .edge-label:hover .pill-bg {{ stroke-width: 1.6px; }}\n\
+         #{root_id} .edge-label:hover {{ opacity: 1; }}"
+    );
 
-    let mut hover_flow_selectors: Vec<String> = Vec::new();
+    let mut hover_flow = String::with_capacity(neighbors.len() * 140 + edge_pairs.len() * 180);
+    let mut push_flow_sel = |sel: std::fmt::Arguments<'_>| {
+        if !hover_flow.is_empty() {
+            hover_flow.push_str(", ");
+        }
+        let _ = std::fmt::Write::write_fmt(&mut hover_flow, sel);
+    };
 
     for (u, nbrs) in &neighbors {
         let eu = css_attr_escape(u);
-        let cond = format!("#{root_id}:has(.node[data-id=\"{eu}\"]:hover)");
-        let mut show = vec![
-            format!("{cond} .node[data-id=\"{eu}\"]"),
-            format!("{cond} .edge[data-from=\"{eu}\"]"),
-            format!("{cond} .edge[data-to=\"{eu}\"]"),
-            format!("{cond} .edge-label[data-from=\"{eu}\"]"),
-            format!("{cond} .edge-label[data-to=\"{eu}\"]"),
-        ];
+        let _ = write!(
+            css,
+            "\n#{root_id}:has(.node[data-id=\"{eu}\"]:hover) .node[data-id=\"{eu}\"], \
+             #{root_id}:has(.node[data-id=\"{eu}\"]:hover) .edge[data-from=\"{eu}\"], \
+             #{root_id}:has(.node[data-id=\"{eu}\"]:hover) .edge[data-to=\"{eu}\"], \
+             #{root_id}:has(.node[data-id=\"{eu}\"]:hover) .edge-label[data-from=\"{eu}\"], \
+             #{root_id}:has(.node[data-id=\"{eu}\"]:hover) .edge-label[data-to=\"{eu}\"]"
+        );
         for nbr in nbrs {
             let en = css_attr_escape(nbr);
-            show.push(format!("{cond} .node[data-id=\"{en}\"]"));
+            let _ = write!(
+                css,
+                ", #{root_id}:has(.node[data-id=\"{eu}\"]:hover) .node[data-id=\"{en}\"]"
+            );
         }
-        rules.push(format!("{} {{ opacity: 1; }}", show.join(", ")));
-        rules.push(format!(
-            "{cond} .edge[data-from=\"{eu}\"] path.edge-stroke, {cond} .edge[data-to=\"{eu}\"] path.edge-stroke {{ stroke-width: 2.6px; }}"
+        let _ = write!(
+            css,
+            " {{ opacity: 1; }}\n\
+             #{root_id}:has(.node[data-id=\"{eu}\"]:hover) .edge[data-from=\"{eu}\"] path.edge-stroke, \
+             #{root_id}:has(.node[data-id=\"{eu}\"]:hover) .edge[data-to=\"{eu}\"] path.edge-stroke {{ stroke-width: 2.6px; }}\n\
+             #{root_id}:has(.node[data-id=\"{eu}\"]:hover) .edge-label[data-from=\"{eu}\"] .pill-bg, \
+             #{root_id}:has(.node[data-id=\"{eu}\"]:hover) .edge-label[data-to=\"{eu}\"] .pill-bg {{ stroke-width: 1.5px; }}"
+        );
+        push_flow_sel(format_args!(
+            "#{root_id}:has(.node[data-id=\"{eu}\"]:hover) .edge[data-from=\"{eu}\"] path.edge-stroke"
         ));
-        rules.push(format!(
-            "{cond} .edge-label[data-from=\"{eu}\"] .pill-bg, {cond} .edge-label[data-to=\"{eu}\"] .pill-bg {{ stroke-width: 1.5px; }}"
+        push_flow_sel(format_args!(
+            "#{root_id}:has(.node[data-id=\"{eu}\"]:hover) .edge[data-to=\"{eu}\"] path.edge-stroke"
         ));
-        hover_flow_selectors.push(format!("{cond} .edge[data-from=\"{eu}\"] path.edge-stroke"));
-        hover_flow_selectors.push(format!("{cond} .edge[data-to=\"{eu}\"] path.edge-stroke"));
     }
 
     for (u, v) in &edge_pairs {
         let eu = css_attr_escape(u);
         let ev = css_attr_escape(v);
-        for trigger in [
-            format!(".edge[data-from=\"{eu}\"][data-to=\"{ev}\"]:hover"),
-            format!(".edge-label[data-from=\"{eu}\"][data-to=\"{ev}\"]:hover"),
-        ] {
-            let cond = format!("#{root_id}:has({trigger})");
-            rules.push(format!(
-                "{cond} .node[data-id=\"{eu}\"], {cond} .node[data-id=\"{ev}\"], {cond} .edge[data-from=\"{eu}\"][data-to=\"{ev}\"], {cond} .edge-label[data-from=\"{eu}\"][data-to=\"{ev}\"] {{ opacity: 1; }}"
-            ));
-            rules.push(format!(
-                "{cond} .edge[data-from=\"{eu}\"][data-to=\"{ev}\"] path.edge-stroke {{ stroke-width: 2.8px; }}"
-            ));
-            rules.push(format!(
-                "{cond} .edge-label[data-from=\"{eu}\"][data-to=\"{ev}\"] .pill-bg {{ stroke-width: 1.6px; }}"
-            ));
-            hover_flow_selectors.push(format!(
-                "{cond} .edge[data-from=\"{eu}\"][data-to=\"{ev}\"] path.edge-stroke"
+        for sel_kind in [".edge", ".edge-label"] {
+            let _ = write!(
+                css,
+                "\n#{root_id}:has({sel_kind}[data-from=\"{eu}\"][data-to=\"{ev}\"]:hover) .node[data-id=\"{eu}\"], \
+                 #{root_id}:has({sel_kind}[data-from=\"{eu}\"][data-to=\"{ev}\"]:hover) .node[data-id=\"{ev}\"], \
+                 #{root_id}:has({sel_kind}[data-from=\"{eu}\"][data-to=\"{ev}\"]:hover) .edge[data-from=\"{eu}\"][data-to=\"{ev}\"], \
+                 #{root_id}:has({sel_kind}[data-from=\"{eu}\"][data-to=\"{ev}\"]:hover) .edge-label[data-from=\"{eu}\"][data-to=\"{ev}\"] {{ opacity: 1; }}\n\
+                 #{root_id}:has({sel_kind}[data-from=\"{eu}\"][data-to=\"{ev}\"]:hover) .edge[data-from=\"{eu}\"][data-to=\"{ev}\"] path.edge-stroke {{ stroke-width: 2.8px; }}\n\
+                 #{root_id}:has({sel_kind}[data-from=\"{eu}\"][data-to=\"{ev}\"]:hover) .edge-label[data-from=\"{eu}\"][data-to=\"{ev}\"] .pill-bg {{ stroke-width: 1.6px; }}"
+            );
+            push_flow_sel(format_args!(
+                "#{root_id}:has({sel_kind}[data-from=\"{eu}\"][data-to=\"{ev}\"]:hover) .edge[data-from=\"{eu}\"][data-to=\"{ev}\"] path.edge-stroke"
             ));
         }
     }
 
-    let mut motion_rules: Vec<String> = vec![
-        format!("  @keyframes sc-flow-{root_id} {{ from {{ stroke-dashoffset: 28; }} to {{ stroke-dashoffset: 0; }} }}"),
-        format!("  @keyframes sc-dash-{root_id} {{ from {{ stroke-dashoffset: 60; }} to {{ stroke-dashoffset: 0; }} }}"),
-    ];
+    let _ = write!(
+        css,
+        "\n@media (prefers-reduced-motion: no-preference) {{\n\
+         \x20 @keyframes sc-flow-{root_id} {{ from {{ stroke-dashoffset: 28; }} to {{ stroke-dashoffset: 0; }} }}\n\
+         \x20 @keyframes sc-dash-{root_id} {{ from {{ stroke-dashoffset: 60; }} to {{ stroke-dashoffset: 0; }} }}"
+    );
     if motion == MotionMode::Flow {
-        motion_rules.push(format!(
-            "  #{root_id} .edge path.edge-stroke[stroke-dasharray] {{ animation: sc-dash-{root_id} 2.4s linear infinite; }}"
-        ));
-        motion_rules.push(format!(
-            "  #{root_id} .edge.edge-back path.edge-stroke {{ stroke-dasharray: 6 4; animation: sc-dash-{root_id} 2.4s linear infinite; }}"
-        ));
-        motion_rules.push(format!(
-            "  #{root_id} .edge.edge-long path.edge-stroke {{ stroke-dasharray: 9 5; animation: sc-flow-{root_id} 1.5s linear infinite; }}"
-        ));
+        let _ = write!(
+            css,
+            "\n  #{root_id} .edge path.edge-stroke[stroke-dasharray] {{ animation: sc-dash-{root_id} 2.4s linear infinite; }}\n\
+             \x20 #{root_id} .edge.edge-back path.edge-stroke {{ stroke-dasharray: 6 4; animation: sc-dash-{root_id} 2.4s linear infinite; }}\n\
+             \x20 #{root_id} .edge.edge-long path.edge-stroke {{ stroke-dasharray: 9 5; animation: sc-flow-{root_id} 1.5s linear infinite; }}"
+        );
     }
-    if !hover_flow_selectors.is_empty() {
-        motion_rules.push(format!(
-            "  {} {{ stroke-dasharray: 9 5; animation: sc-flow-{root_id} 0.75s linear infinite; }}",
-            hover_flow_selectors.join(", ")
-        ));
+    if !hover_flow.is_empty() {
+        let _ = write!(
+            css,
+            "\n  {hover_flow} {{ stroke-dasharray: 9 5; animation: sc-flow-{root_id} 0.75s linear infinite; }}"
+        );
     }
-    rules.push(format!(
-        "@media (prefers-reduced-motion: no-preference) {{\n{}\n}}",
-        motion_rules.join("\n")
-    ));
-
-    rules.join("\n")
+    css.push_str("\n}");
+    css
 }
 
 pub fn resolve_node_palette(node: &EditorialNode) -> PaletteEntry {

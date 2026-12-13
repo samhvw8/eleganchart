@@ -1,0 +1,41 @@
+{
+  "kind": "delta",
+  "id": "payments-v2-delta",
+  "title": "Payments Platform v2 Migration",
+  "subtitle": "Structural diff: monolith billing split into ledger + async settlement",
+  "direction": "LR",
+  "before": {
+    "nodes": [
+      { "id": "edge_gw", "label": "API Gateway", "zone": "Edge", "sublabel": "REST v1" },
+      { "id": "legacy_bill", "label": "Monolith Billing", "zone": "Core", "sublabel": "Sync charge + invoice" },
+      { "id": "fraud_rules", "label": "Static Fraud Rules", "zone": "Core" },
+      { "id": "pg_main", "label": "Primary Postgres", "zone": "Storage", "shape": "database" },
+      { "id": "psp_legacy", "label": "Legacy PSP Batch", "zone": "External", "shape": "external" }
+    ],
+    "edges": [
+      { "from": "edge_gw", "to": "legacy_bill", "label": "POST /charge" },
+      { "from": "legacy_bill", "to": "fraud_rules", "label": "score()" },
+      { "from": "legacy_bill", "to": "pg_main", "label": "TX write" },
+      { "from": "legacy_bill", "to": "psp_legacy", "label": "nightly CSV" }
+    ]
+  },
+  "after": {
+    "nodes": [
+      { "id": "edge_gw", "label": "API Gateway", "zone": "Edge", "sublabel": "gRPC + Idempotency Key" },
+      { "id": "checkout_svc", "label": "Checkout Orchestrator", "zone": "Core", "sublabel": "Saga state machine" },
+      { "id": "ledger_svc", "label": "Double-Entry Ledger", "zone": "Core", "sublabel": "Immutable journal" },
+      { "id": "fraud_rules", "label": "ML Risk Scorer", "zone": "Core", "sublabel": "Real-time feature store" },
+      { "id": "kafka_bus", "label": "Settlement Bus", "zone": "Async", "shape": "queue", "sublabel": "Outbox CDC" },
+      { "id": "pg_main", "label": "Primary Postgres", "zone": "Storage", "shape": "database" },
+      { "id": "psp_realtime", "label": "Real-Time Card Rail", "zone": "External", "shape": "external" }
+    ],
+    "edges": [
+      { "from": "edge_gw", "to": "checkout_svc", "label": "gRPC Authorize" },
+      { "from": "checkout_svc", "to": "fraud_rules", "label": "risk check" },
+      { "from": "checkout_svc", "to": "ledger_svc", "label": "post entries" },
+      { "from": "ledger_svc", "to": "pg_main", "label": "serializable TX" },
+      { "from": "ledger_svc", "to": "kafka_bus", "label": "outbox event" },
+      { "from": "kafka_bus", "to": "psp_realtime", "label": "ISO-8583 settle" }
+    ]
+  }
+}

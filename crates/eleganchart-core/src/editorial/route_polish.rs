@@ -1,10 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-use super::deconflict::{
-    clean_points, is_horiz_seg, is_vert_seg, node_rect, route_cross_count, route_has_overlap,
-    route_pierces_any, seg_len, segs_collinear_overlap, segs_cross,
+use super::deconflict::{clean_points, clean_points_into, is_horiz_seg, is_vert_seg, node_rect, seg_len, segs_collinear_overlap, segs_cross};
+use super::geometry::{round4, seg_intersects_rect};
+use super::layout_util::{
+    bbox_overlaps, build_node_index_and_rects, changed_segs_bbox, route_endpoint_indices,
+    seg_eq, segs_bbox, GridIndex, SegGrid,
 };
-use super::geometry::{round4, seg_intersects_rect, segments_of};
 use super::types::{EdgeKind, EdgeRoute, EditorialNodeShape, LayoutNode, Point, Rect, Seg, Side};
 
 fn dir_sign(a: Point, b: Point) -> (i8, i8) {
@@ -63,13 +64,24 @@ fn preserves_terminals(orig: &[Point], cand: &[Point], min_stub: f64) -> bool {
     if dir_sign(cand[c_last - 1], cand[c_last]) != dir_sign(orig[o_last - 1], orig[o_last]) {
         return false;
     }
-    let start_len = (cand[1].x - cand[0].x).hypot(cand[1].y - cand[0].y);
-    let end_len = (cand[c_last].x - cand[c_last - 1].x).hypot(cand[c_last].y - cand[c_last - 1].y);
+    #[inline(always)]
+    fn pt_dist(a: Point, b: Point) -> f64 {
+        let dx = (b.x - a.x).abs();
+        let dy = (b.y - a.y).abs();
+        if dx == 0.0 {
+            dy
+        } else if dy == 0.0 {
+            dx
+        } else {
+            dx.hypot(dy)
+        }
+    }
+    let start_len = pt_dist(cand[0], cand[1]);
+    let end_len = pt_dist(cand[c_last - 1], cand[c_last]);
     start_len >= min_stub && end_len >= min_stub
 }
 
-fn interior_pierces_endpoints(pts: &[Point], u_rect: Rect, v_rect: Rect) -> bool {
-    let segs = segments_of(pts);
+fn interior_pierces_endpoints_segs(segs: &[Seg], u_rect: Rect, v_rect: Rect) -> bool {
     if segs.len() <= 2 {
         return false;
     }
@@ -83,24 +95,30 @@ fn interior_pierces_endpoints(pts: &[Point], u_rect: Rect, v_rect: Rect) -> bool
     false
 }
 
-fn cross_excluding(segs: &[Seg], skip_a: usize, skip_b: usize, all_segs: &[Vec<Seg>]) -> usize {
-    let mut count = 0usize;
-    for (ri, r_segs) in all_segs.iter().enumerate() {
-        if ri == skip_a || ri == skip_b {
-            continue;
-        }
-        for &sa in segs {
-            for &sb in r_segs {
-                if segs_cross(sa, sb) {
-                    count += 1;
-                }
-            }
+pub(super) fn segments_of_into(pts: &[Point], out: &mut Vec<Seg>) {
+    out.clear();
+    if pts.len() < 2 {
+        return;
+    }
+    out.reserve(pts.len() - 1);
+    for pair in pts.windows(2) {
+        let a = pair[0];
+        let b = pair[1];
+        if (a.x - b.x).abs() > 1e-6 || (a.y - b.y).abs() > 1e-6 {
+            out.push(Seg {
+                x1: a.x,
+                y1: a.y,
+                x2: b.x,
+                y2: b.y,
+            });
         }
     }
-    count
 }
 
-fn pair_cross_count(a: &[Seg], b: &[Seg]) -> usize {
+fn pair_cross_count_boxed(a: &[Seg], a_box: Rect, b: &[Seg], b_box: Rect) -> usize {
+    if !bbox_overlaps(a_box, b_box, 0.5) {
+        return 0;
+    }
     let mut count = 0usize;
     for &sa in a {
         for &sb in b {
@@ -112,23 +130,15 @@ fn pair_cross_count(a: &[Seg], b: &[Seg]) -> usize {
     count
 }
 
-fn has_overlap_excluding(segs: &[Seg], skip_a: usize, skip_b: usize, all_segs: &[Vec<Seg>]) -> bool {
-    for (ri, r_segs) in all_segs.iter().enumerate() {
-        if ri == skip_a || ri == skip_b {
-            continue;
-        }
-        for &sa in segs {
-            for &sb in r_segs {
-                if segs_collinear_overlap(sa, sb) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+#[cfg(test)]
+fn pair_cross_count(a: &[Seg], b: &[Seg]) -> usize {
+    pair_cross_count_boxed(a, segs_bbox(a), b, segs_bbox(b))
 }
 
-fn pair_has_overlap(a: &[Seg], b: &[Seg]) -> bool {
+fn pair_has_overlap_boxed(a: &[Seg], a_box: Rect, b: &[Seg], b_box: Rect) -> bool {
+    if !bbox_overlaps(a_box, b_box, 3.0) {
+        return false;
+    }
     for &sa in a {
         for &sb in b {
             if segs_collinear_overlap(sa, sb) {
@@ -185,32 +195,57 @@ fn face_coord(p: Point, side: Side) -> f64 {
     }
 }
 
-fn move_endpoint_coord(pts: &[Point], is_from: bool, side: Side, new_coord: f64) -> Option<Vec<Point>> {
+fn move_endpoint_coord_into(
+    pts: &[Point],
+    is_from: bool,
+    side: Side,
+    new_coord: f64,
+    scratch: &mut Vec<Point>,
+    out_clean: &mut Vec<Point>,
+) -> bool {
     if pts.len() < 3 {
-        return None;
+        return false;
     }
-    let mut out = pts.to_vec();
-    let last = out.len() - 1;
+    scratch.clear();
+    scratch.extend_from_slice(pts);
+    let last = scratch.len() - 1;
     let c = round4(new_coord);
     match (is_from, side) {
         (true, Side::Left | Side::Right) => {
-            out[0].y = c;
-            out[1].y = c;
+            scratch[0].y = c;
+            scratch[1].y = c;
         }
         (false, Side::Left | Side::Right) => {
-            out[last].y = c;
-            out[last - 1].y = c;
+            scratch[last].y = c;
+            scratch[last - 1].y = c;
         }
         (true, Side::Top | Side::Bottom) => {
-            out[0].x = c;
-            out[1].x = c;
+            scratch[0].x = c;
+            scratch[1].x = c;
         }
         (false, Side::Top | Side::Bottom) => {
-            out[last].x = c;
-            out[last - 1].x = c;
+            scratch[last].x = c;
+            scratch[last - 1].x = c;
         }
     }
-    Some(clean_points(&out))
+    clean_points_into(scratch, out_clean);
+    true
+}
+
+fn pts_wire_len(pts: &[Point]) -> f64 {
+    pts.windows(2)
+        .map(|w| {
+            let dx = (w[1].x - w[0].x).abs();
+            let dy = (w[1].y - w[0].y).abs();
+            if dx == 0.0 {
+                dy
+            } else if dy == 0.0 {
+                dx
+            } else {
+                dx.hypot(dy)
+            }
+        })
+        .sum()
 }
 
 fn endpoint_anchor(pts: &[Point], is_from: bool) -> Point {
@@ -224,32 +259,37 @@ fn endpoint_anchor(pts: &[Point], is_from: bool) -> Point {
 fn optimize_face_ports(
     routes: &mut [EdgeRoute],
     nodes: &[LayoutNode],
-    port_coord: &mut BTreeMap<String, Point>,
+    node_rects: &[Rect],
+    ep_indices: &[(Option<usize>, Option<usize>)],
+    all_segs: &mut [Vec<Seg>],
+    route_bboxes: &mut [Rect],
+    node_grid: &mut GridIndex,
+    seg_grid: &mut SegGrid,
 ) {
-    let mut node_map: BTreeMap<&str, (usize, &LayoutNode)> = BTreeMap::new();
-    for (ni, n) in nodes.iter().enumerate() {
-        node_map.insert(n.raw.id.as_str(), (ni, n));
-    }
-
     let mut groups: BTreeMap<(usize, Side), Vec<(usize, bool)>> = BTreeMap::new();
     for (ri, r) in routes.iter().enumerate() {
         if r.ce.kind == EdgeKind::SelfLoop || r.pts.len() < 3 {
             continue;
         }
-        if let Some(&(ui, un)) = node_map.get(r.ce.u_id.as_str()) {
-            if let Some(side) = infer_face_side(un, r.pts[0], r.pts[1]) {
+        if let Some(ui) = ep_indices[ri].0 {
+            if let Some(side) = infer_face_side(&nodes[ui], r.pts[0], r.pts[1]) {
                 groups.entry((ui, side)).or_default().push((ri, true));
             }
         }
-        if let Some(&(vi, vn)) = node_map.get(r.ce.v_id.as_str()) {
+        if let Some(vi) = ep_indices[ri].1 {
             let last = r.pts.len() - 1;
-            if let Some(side) = infer_face_side(vn, r.pts[last], r.pts[last - 1]) {
+            if let Some(side) = infer_face_side(&nodes[vi], r.pts[last], r.pts[last - 1]) {
                 groups.entry((vi, side)).or_default().push((ri, false));
             }
         }
     }
 
-    let mut all_segs: Vec<Vec<Seg>> = routes.iter().map(|r| segments_of(&r.pts)).collect();
+    let mut scratch_a = Vec::with_capacity(16);
+    let mut scratch_b = Vec::with_capacity(16);
+    let mut cand_a = Vec::with_capacity(16);
+    let mut cand_b = Vec::with_capacity(16);
+    let mut segs_a = Vec::with_capacity(16);
+    let mut segs_b = Vec::with_capacity(16);
 
     for ((_, side), members) in groups {
         if members.len() < 2 {
@@ -271,14 +311,23 @@ fn optimize_face_ports(
                     if (ca - cb).abs() < 1.5 {
                         continue;
                     }
-                    let Some(cand_a) = move_endpoint_coord(&routes[ra].pts, from_a, side, cb)
-                    else {
+                    if !move_endpoint_coord_into(
+                        &routes[ra].pts,
+                        from_a,
+                        side,
+                        cb,
+                        &mut scratch_a,
+                        &mut cand_a,
+                    ) || !move_endpoint_coord_into(
+                        &routes[rb].pts,
+                        from_b,
+                        side,
+                        ca,
+                        &mut scratch_b,
+                        &mut cand_b,
+                    ) {
                         continue;
-                    };
-                    let Some(cand_b) = move_endpoint_coord(&routes[rb].pts, from_b, side, ca)
-                    else {
-                        continue;
-                    };
+                    }
                     if endpoint_anchor(&cand_a, !from_a).x
                         != endpoint_anchor(&routes[ra].pts, !from_a).x
                         || endpoint_anchor(&cand_a, !from_a).y
@@ -295,43 +344,52 @@ fn optimize_face_ports(
                     {
                         continue;
                     }
-                    let segs_a = segments_of(&cand_a);
-                    let segs_b = segments_of(&cand_b);
+                    segments_of_into(&cand_a, &mut segs_a);
+                    segments_of_into(&cand_b, &mut segs_b);
                     if !all_segs_orthogonal(&segs_a) || !all_segs_orthogonal(&segs_b) {
                         continue;
                     }
-                    let ua = routes[ra].ce.u_id.as_str();
-                    let va = routes[ra].ce.v_id.as_str();
-                    let ub = routes[rb].ce.u_id.as_str();
-                    let vb = routes[rb].ce.v_id.as_str();
-                    if route_pierces_any(&cand_a, ua, va, nodes, 1.0)
-                        || route_pierces_any(&cand_b, ub, vb, nodes, 1.0)
+                    let box_a = segs_bbox(&segs_a);
+                    let box_b = segs_bbox(&segs_b);
+                    let (ua, va) = ep_indices[ra];
+                    let (ub, vb) = ep_indices[rb];
+                    if node_grid.any_pts_pierce_rect(&cand_a, ua, va, node_rects, 1.0)
+                        || node_grid.any_pts_pierce_rect(&cand_b, ub, vb, node_rects, 1.0)
                     {
                         continue;
                     }
-                    if let (Some(&(_, un)), Some(&(_, vn))) = (node_map.get(ua), node_map.get(va)) {
-                        if interior_pierces_endpoints(&cand_a, node_rect(un), node_rect(vn)) {
+                    if let (Some(ui), Some(vi)) = (ua, va) {
+                        if interior_pierces_endpoints_segs(&segs_a, node_rects[ui], node_rects[vi]) {
                             continue;
                         }
                     }
-                    if let (Some(&(_, un)), Some(&(_, vn))) = (node_map.get(ub), node_map.get(vb)) {
-                        if interior_pierces_endpoints(&cand_b, node_rect(un), node_rect(vn)) {
+                    if let (Some(ui), Some(vi)) = (ub, vb) {
+                        if interior_pierces_endpoints_segs(&segs_b, node_rects[ui], node_rects[vi]) {
                             continue;
                         }
                     }
-                    if has_overlap_excluding(&segs_a, ra, rb, &all_segs)
-                        || has_overlap_excluding(&segs_b, ra, rb, &all_segs)
-                        || pair_has_overlap(&segs_a, &segs_b)
+                    if seg_grid.has_overlap_segs(&segs_a, ra, rb)
+                        || seg_grid.has_overlap_segs(&segs_b, ra, rb)
+                        || pair_has_overlap_boxed(&segs_a, box_a, &segs_b, box_b)
                     {
                         continue;
                     }
 
-                    let before_cross = cross_excluding(&all_segs[ra], ra, rb, &all_segs)
-                        + cross_excluding(&all_segs[rb], ra, rb, &all_segs)
-                        + pair_cross_count(&all_segs[ra], &all_segs[rb]);
-                    let after_cross = cross_excluding(&segs_a, ra, rb, &all_segs)
-                        + cross_excluding(&segs_b, ra, rb, &all_segs)
-                        + pair_cross_count(&segs_a, &segs_b);
+                    let orig_box_a = route_bboxes[ra];
+                    let orig_box_b = route_bboxes[rb];
+                    let before_cross =
+                        seg_grid.cross_count_segs(&all_segs[ra], ra, rb)
+                            + seg_grid.cross_count_segs(&all_segs[rb], ra, rb)
+                            + pair_cross_count_boxed(
+                                &all_segs[ra],
+                                orig_box_a,
+                                &all_segs[rb],
+                                orig_box_b,
+                            );
+                    let after_cross =
+                        seg_grid.cross_count_segs(&segs_a, ra, rb)
+                            + seg_grid.cross_count_segs(&segs_b, ra, rb)
+                            + pair_cross_count_boxed(&segs_a, box_a, &segs_b, box_b);
 
                     let before_len = wire_len(&all_segs[ra]) + wire_len(&all_segs[rb]);
                     let after_len = wire_len(&segs_a) + wire_len(&segs_b);
@@ -339,24 +397,22 @@ fn optimize_face_ports(
                     if after_cross < before_cross
                         || (after_cross == before_cross && after_len < before_len - 4.0)
                     {
-                        let key_a = format!(
-                            "{}:{}",
-                            routes[ra].ce.idx,
-                            if from_a { "from" } else { "to" }
-                        );
-                        let key_b = format!(
-                            "{}:{}",
-                            routes[rb].ce.idx,
-                            if from_b { "from" } else { "to" }
-                        );
-                        port_coord.insert(key_a, endpoint_anchor(&cand_a, from_a));
-                        port_coord.insert(key_b, endpoint_anchor(&cand_b, from_b));
-                        routes[ra].pts = cand_a;
-                        routes[ra].segments = segs_a.clone();
-                        routes[rb].pts = cand_b;
-                        routes[rb].segments = segs_b.clone();
-                        all_segs[ra] = segs_a;
-                        all_segs[rb] = segs_b;
+                        routes[ra].pts.clear();
+                        routes[ra].pts.extend_from_slice(&cand_a);
+                        routes[ra].segments.clear();
+                        routes[ra].segments.extend_from_slice(&segs_a);
+                        routes[rb].pts.clear();
+                        routes[rb].pts.extend_from_slice(&cand_b);
+                        routes[rb].segments.clear();
+                        routes[rb].segments.extend_from_slice(&segs_b);
+                        all_segs[ra].clear();
+                        all_segs[ra].extend_from_slice(&segs_a);
+                        all_segs[rb].clear();
+                        all_segs[rb].extend_from_slice(&segs_b);
+                        route_bboxes[ra] = box_a;
+                        route_bboxes[rb] = box_b;
+                        seg_grid.update_route(ra, &all_segs[ra]);
+                        seg_grid.update_route(rb, &all_segs[rb]);
                         improved = true;
                     }
                 }
@@ -429,114 +485,472 @@ fn collect_interior_tracks(routes: &[EdgeRoute]) -> Vec<TrackSeg> {
     tracks
 }
 
-fn move_interior_track(pts: &[Point], seg_k: usize, horiz: bool, new_coord: f64) -> Option<Vec<Point>> {
+fn move_interior_track_into(
+    pts: &[Point],
+    seg_k: usize,
+    horiz: bool,
+    new_coord: f64,
+    scratch: &mut Vec<Point>,
+    out_clean: &mut Vec<Point>,
+) -> bool {
     if seg_k == 0 || seg_k + 2 >= pts.len() {
-        return None;
+        return false;
     }
-    let mut out = pts.to_vec();
+    scratch.clear();
+    scratch.extend_from_slice(pts);
     let c = round4(new_coord);
     if horiz {
-        out[seg_k].y = c;
-        out[seg_k + 1].y = c;
+        scratch[seg_k].y = c;
+        scratch[seg_k + 1].y = c;
     } else {
-        out[seg_k].x = c;
-        out[seg_k + 1].x = c;
+        scratch[seg_k].x = c;
+        scratch[seg_k + 1].x = c;
     }
-    Some(clean_points(&out))
+    clean_points_into(scratch, out_clean);
+    true
 }
 
-fn optimize_parallel_tracks(routes: &mut [EdgeRoute], nodes: &[LayoutNode]) {
-    let mut node_map: BTreeMap<&str, &LayoutNode> = BTreeMap::new();
-    for n in nodes {
-        node_map.insert(n.raw.id.as_str(), n);
+fn move_interior_track(pts: &[Point], seg_k: usize, horiz: bool, new_coord: f64) -> Option<Vec<Point>> {
+    let mut scratch = Vec::new();
+    let mut out = Vec::new();
+    if move_interior_track_into(pts, seg_k, horiz, new_coord, &mut scratch, &mut out) {
+        Some(out)
+    } else {
+        None
     }
+}
 
-    let mut all_segs: Vec<Vec<Seg>> = routes.iter().map(|r| segments_of(&r.pts)).collect();
+fn optimize_parallel_tracks(
+    routes: &mut [EdgeRoute],
+    node_rects: &[Rect],
+    ep_indices: &[(Option<usize>, Option<usize>)],
+    all_segs: &mut [Vec<Seg>],
+    route_bboxes: &mut [Rect],
+    node_grid: &mut GridIndex,
+    seg_grid: &mut SegGrid,
+) {
+    let mut route_ver: Vec<u32> = vec![0; routes.len()];
+    let mut failed_pairs: HashMap<(u32, u16, u32, u16), (u32, u32, u32)> = HashMap::new();
+    let mut buckets: HashMap<(bool, isize), (f64, Vec<usize>)> = HashMap::new();
+    let mut route_wire_len: Vec<f64> = all_segs.iter().map(|s| wire_len(s)).collect();
+    let mut cand_js: Vec<usize> = Vec::with_capacity(128);
+    let mut scratch_a: Vec<Point> = Vec::with_capacity(16);
+    let mut scratch_b: Vec<Point> = Vec::with_capacity(16);
+    let mut cand_a: Vec<Point> = Vec::with_capacity(16);
+    let mut cand_b: Vec<Point> = Vec::with_capacity(16);
+    let mut segs_a: Vec<Seg> = Vec::with_capacity(16);
+    let mut segs_b: Vec<Seg> = Vec::with_capacity(16);
+    let mut old_diff_a: Vec<Seg> = Vec::with_capacity(8);
+    let mut new_diff_a: Vec<Seg> = Vec::with_capacity(8);
+    let mut old_diff_b: Vec<Seg> = Vec::with_capacity(8);
+    let mut new_diff_b: Vec<Seg> = Vec::with_capacity(8);
 
-    for _iter in 0..96 {
+    let mut cross_valid: Vec<bool> = vec![false; routes.len()];
+    let mut has_cross: Vec<bool> = vec![false; routes.len()];
+    let mut route_pierces: Vec<Option<bool>> = vec![None; routes.len()];
+    let mut route_stale: Vec<bool> = vec![false; routes.len()];
+    let mut route_epoch: Vec<u32> = vec![0; routes.len()];
+    let mut route_epoch_valid: Vec<bool> = vec![false; routes.len()];
+    let max_iters = if routes.len() > 200 { 4 } else { 16 };
+
+    for _iter in 0..max_iters {
         let tracks = collect_interior_tracks(routes);
+        if tracks.len() < 2 {
+            break;
+        }
+        for bkt in buckets.values_mut() {
+            bkt.0 = 0.0;
+            bkt.1.clear();
+        }
+        for (ti, t) in tracks.iter().enumerate() {
+            let b = (t.coord / 96.0).floor() as isize;
+            let entry = buckets.entry((t.horiz, b)).or_insert_with(|| (0.0, Vec::new()));
+            let len = t.span_max - t.span_min;
+            if len > entry.0 {
+                entry.0 = len;
+            }
+            entry.1.push(ti);
+        }
+        for bkt in buckets.values_mut() {
+            if bkt.1.len() > 1 {
+                bkt.1.sort_unstable_by(|&a, &b| {
+                    tracks[a]
+                        .span_min
+                        .total_cmp(&tracks[b].span_min)
+                        .then_with(|| a.cmp(&b))
+                });
+            }
+        }
+        route_stale.fill(false);
         let mut swapped = false;
 
-        'outer: for i in 0..tracks.len() {
+        for i in 0..tracks.len() {
             let ta = tracks[i];
-            for tb in tracks.iter().skip(i + 1).copied() {
-                if ta.ri == tb.ri || ta.horiz != tb.horiz {
+            let ra = ta.ri;
+            if route_stale[ra] {
+                continue;
+            }
+            let b = (ta.coord / 96.0).floor() as isize;
+            cand_js.clear();
+            for db in -1..=1 {
+                if let Some((max_len, list)) = buckets.get(&(ta.horiz, b + db)) {
+                    if list.is_empty() {
+                        continue;
+                    }
+                    let min_start = ta.span_min - *max_len - 8.0;
+                    let start = if list.len() > 8 {
+                        list.partition_point(|&ti| tracks[ti].span_min < min_start)
+                    } else {
+                        0
+                    };
+                    let max_end = ta.span_max + 8.0;
+                    for &j in &list[start..] {
+                        let tb = tracks[j];
+                        if tb.span_min > max_end {
+                            break;
+                        }
+                        if j > i && tb.span_max + 8.0 >= ta.span_min {
+                            cand_js.push(j);
+                        }
+                    }
+                }
+            }
+            cand_js.sort_unstable();
+            for &j in &cand_js {
+                if route_stale[ra] {
+                    break;
+                }
+                let tb = tracks[j];
+                let rb = tb.ri;
+                if ra == rb || route_stale[rb] {
                     continue;
                 }
                 let diff = (ta.coord - tb.coord).abs();
-                if diff <= 2.5 || diff > 160.0 {
+                if diff <= 2.5 || diff > 96.0 {
                     continue;
                 }
-                if ta.span_max + 80.0 < tb.span_min || tb.span_max + 80.0 < ta.span_min {
+                if !cross_valid[ra] {
+                    has_cross[ra] = seg_grid.has_any_cross_segs(&all_segs[ra], ra, usize::MAX);
+                    cross_valid[ra] = true;
+                }
+                if !cross_valid[rb] {
+                    has_cross[rb] = seg_grid.has_any_cross_segs(&all_segs[rb], rb, usize::MAX);
+                    cross_valid[rb] = true;
+                }
+                if !has_cross[ra] && !has_cross[rb] {
+                    let pts_a = &routes[ra].pts;
+                    let pts_b = &routes[rb].pts;
+                    if ta.seg_k > 0
+                        && ta.seg_k + 2 < pts_a.len()
+                        && tb.seg_k > 0
+                        && tb.seg_k + 2 < pts_b.len()
+                    {
+                        let (a0, a_prev, a_next, ca) = if ta.horiz {
+                            (
+                                pts_a[ta.seg_k].y,
+                                pts_a[ta.seg_k - 1].y,
+                                pts_a[ta.seg_k + 2].y,
+                                round4(tb.coord),
+                            )
+                        } else {
+                            (
+                                pts_a[ta.seg_k].x,
+                                pts_a[ta.seg_k - 1].x,
+                                pts_a[ta.seg_k + 2].x,
+                                round4(tb.coord),
+                            )
+                        };
+                        let (b0, b_prev, b_next, cb) = if tb.horiz {
+                            (
+                                pts_b[tb.seg_k].y,
+                                pts_b[tb.seg_k - 1].y,
+                                pts_b[tb.seg_k + 2].y,
+                                round4(ta.coord),
+                            )
+                        } else {
+                            (
+                                pts_b[tb.seg_k].x,
+                                pts_b[tb.seg_k - 1].x,
+                                pts_b[tb.seg_k + 2].x,
+                                round4(ta.coord),
+                            )
+                        };
+                        let same_side = (a_prev - a0) * (a_prev - ca) > 0.0
+                            && (a_next - a0) * (a_next - ca) > 0.0
+                            && (b_prev - b0) * (b_prev - cb) > 0.0
+                            && (b_next - b0) * (b_next - cb) > 0.0;
+                        if same_side {
+                            let delta = ((ca - a_prev).abs() + (a_next - ca).abs()
+                                - (a0 - a_prev).abs()
+                                - (a_next - a0).abs())
+                                + ((cb - b_prev).abs() + (b_next - cb).abs()
+                                    - (b0 - b_prev).abs()
+                                    - (b_next - b0).abs());
+                            if delta >= -6.0 {
+                                continue;
+                            }
+                        }
+                    }
+                }
+                let orig_box_a = route_bboxes[ra];
+                let orig_box_b = route_bboxes[rb];
+                if !route_epoch_valid[ra] {
+                    route_epoch[ra] = seg_grid.max_cell_ver(orig_box_a, 98.0);
+                    route_epoch_valid[ra] = true;
+                }
+                if !route_epoch_valid[rb] {
+                    route_epoch[rb] = seg_grid.max_cell_ver(orig_box_b, 98.0);
+                    route_epoch_valid[rb] = true;
+                }
+                let local_epoch = route_epoch[ra].max(route_epoch[rb]);
+                let pair_key = (ra as u32, ta.seg_k as u16, rb as u32, tb.seg_k as u16);
+                if failed_pairs.get(&pair_key) == Some(&(route_ver[ra], route_ver[rb], local_epoch))
+                {
                     continue;
                 }
-                let ra = ta.ri;
-                let rb = tb.ri;
-                let Some(cand_a) = move_interior_track(&routes[ra].pts, ta.seg_k, ta.horiz, tb.coord)
-                else {
+
+                if !move_interior_track_into(
+                    &routes[ra].pts,
+                    ta.seg_k,
+                    ta.horiz,
+                    tb.coord,
+                    &mut scratch_a,
+                    &mut cand_a,
+                ) || !move_interior_track_into(
+                    &routes[rb].pts,
+                    tb.seg_k,
+                    tb.horiz,
+                    ta.coord,
+                    &mut scratch_b,
+                    &mut cand_b,
+                ) {
+                    failed_pairs.insert(pair_key, (route_ver[ra], route_ver[rb], local_epoch));
                     continue;
-                };
-                let Some(cand_b) = move_interior_track(&routes[rb].pts, tb.seg_k, tb.horiz, ta.coord)
-                else {
-                    continue;
-                };
+                }
                 if !preserves_terminals(&routes[ra].pts, &cand_a, 4.0)
                     || !preserves_terminals(&routes[rb].pts, &cand_b, 4.0)
                 {
+                    failed_pairs.insert(pair_key, (route_ver[ra], route_ver[rb], local_epoch));
                     continue;
                 }
-                let segs_a = segments_of(&cand_a);
-                let segs_b = segments_of(&cand_b);
+                let before_len = route_wire_len[ra] + route_wire_len[rb];
+                let after_len = pts_wire_len(&cand_a) + pts_wire_len(&cand_b);
+                if after_len >= before_len - 6.0 {
+                    if !cross_valid[ra] {
+                        has_cross[ra] = seg_grid.has_any_cross_segs(&all_segs[ra], ra, usize::MAX);
+                        cross_valid[ra] = true;
+                    }
+                    if !cross_valid[rb] {
+                        has_cross[rb] = seg_grid.has_any_cross_segs(&all_segs[rb], rb, usize::MAX);
+                        cross_valid[rb] = true;
+                    }
+                    if !has_cross[ra] && !has_cross[rb] {
+                        failed_pairs.insert(pair_key, (route_ver[ra], route_ver[rb], local_epoch));
+                        continue;
+                    }
+                }
+
+                segments_of_into(&cand_a, &mut segs_a);
+                segments_of_into(&cand_b, &mut segs_b);
                 if !all_segs_orthogonal(&segs_a) || !all_segs_orthogonal(&segs_b) {
+                    failed_pairs.insert(pair_key, (route_ver[ra], route_ver[rb], local_epoch));
                     continue;
                 }
-                let ua = routes[ra].ce.u_id.as_str();
-                let va = routes[ra].ce.v_id.as_str();
-                let ub = routes[rb].ce.u_id.as_str();
-                let vb = routes[rb].ce.v_id.as_str();
-                if route_pierces_any(&cand_a, ua, va, nodes, 1.0)
-                    || route_pierces_any(&cand_b, ub, vb, nodes, 1.0)
-                {
+                let box_a = segs_bbox(&segs_a);
+                let box_b = segs_bbox(&segs_b);
+                let (ua, va) = ep_indices[ra];
+                let (ub, vb) = ep_indices[rb];
+                new_diff_a.clear();
+                for &s in &segs_a {
+                    if !all_segs[ra].iter().any(|&os| seg_eq(os, s)) {
+                        new_diff_a.push(s);
+                    }
+                }
+                new_diff_b.clear();
+                for &s in &segs_b {
+                    if !all_segs[rb].iter().any(|&os| seg_eq(os, s)) {
+                        new_diff_b.push(s);
+                    }
+                }
+                let pierces_a = match route_pierces[ra] {
+                    Some(false) => {
+                        node_grid.any_segs_pierce_rect(&new_diff_a, ua, va, node_rects, 1.0)
+                    }
+                    Some(true) => node_grid.any_segs_pierce_rect(&segs_a, ua, va, node_rects, 1.0),
+                    None => {
+                        let base_p = node_grid.any_segs_pierce_rect(
+                            &all_segs[ra],
+                            ua,
+                            va,
+                            node_rects,
+                            1.0,
+                        );
+                        route_pierces[ra] = Some(base_p);
+                        if base_p {
+                            node_grid.any_segs_pierce_rect(&segs_a, ua, va, node_rects, 1.0)
+                        } else {
+                            node_grid.any_segs_pierce_rect(&new_diff_a, ua, va, node_rects, 1.0)
+                        }
+                    }
+                };
+                if pierces_a {
+                    failed_pairs.insert(pair_key, (route_ver[ra], route_ver[rb], local_epoch));
                     continue;
                 }
-                if let (Some(&un), Some(&vn)) = (node_map.get(ua), node_map.get(va)) {
-                    if interior_pierces_endpoints(&cand_a, node_rect(un), node_rect(vn)) {
+                let pierces_b = match route_pierces[rb] {
+                    Some(false) => {
+                        node_grid.any_segs_pierce_rect(&new_diff_b, ub, vb, node_rects, 1.0)
+                    }
+                    Some(true) => node_grid.any_segs_pierce_rect(&segs_b, ub, vb, node_rects, 1.0),
+                    None => {
+                        let base_p = node_grid.any_segs_pierce_rect(
+                            &all_segs[rb],
+                            ub,
+                            vb,
+                            node_rects,
+                            1.0,
+                        );
+                        route_pierces[rb] = Some(base_p);
+                        if base_p {
+                            node_grid.any_segs_pierce_rect(&segs_b, ub, vb, node_rects, 1.0)
+                        } else {
+                            node_grid.any_segs_pierce_rect(&new_diff_b, ub, vb, node_rects, 1.0)
+                        }
+                    }
+                };
+                if pierces_b {
+                    failed_pairs.insert(pair_key, (route_ver[ra], route_ver[rb], local_epoch));
+                    continue;
+                }
+                if let (Some(ui), Some(vi)) = (ua, va) {
+                    if interior_pierces_endpoints_segs(&segs_a, node_rects[ui], node_rects[vi]) {
+                        failed_pairs.insert(pair_key, (route_ver[ra], route_ver[rb], local_epoch));
                         continue;
                     }
                 }
-                if let (Some(&un), Some(&vn)) = (node_map.get(ub), node_map.get(vb)) {
-                    if interior_pierces_endpoints(&cand_b, node_rect(un), node_rect(vn)) {
+                if let (Some(ui), Some(vi)) = (ub, vb) {
+                    if interior_pierces_endpoints_segs(&segs_b, node_rects[ui], node_rects[vi]) {
+                        failed_pairs.insert(pair_key, (route_ver[ra], route_ver[rb], local_epoch));
                         continue;
                     }
                 }
-                if has_overlap_excluding(&segs_a, ra, rb, &all_segs)
-                    || has_overlap_excluding(&segs_b, ra, rb, &all_segs)
-                    || pair_has_overlap(&segs_a, &segs_b)
+                if seg_grid.has_overlap_segs(&new_diff_a, ra, rb)
+                    || seg_grid.has_overlap_segs(&new_diff_b, ra, rb)
+                    || pair_has_overlap_boxed(&segs_a, box_a, &segs_b, box_b)
                 {
+                    failed_pairs.insert(pair_key, (route_ver[ra], route_ver[rb], local_epoch));
                     continue;
                 }
 
-                let before_cross = cross_excluding(&all_segs[ra], ra, rb, &all_segs)
-                    + cross_excluding(&all_segs[rb], ra, rb, &all_segs)
-                    + pair_cross_count(&all_segs[ra], &all_segs[rb]);
-                let after_cross = cross_excluding(&segs_a, ra, rb, &all_segs)
-                    + cross_excluding(&segs_b, ra, rb, &all_segs)
-                    + pair_cross_count(&segs_a, &segs_b);
+                old_diff_a.clear();
+                for &s in &all_segs[ra] {
+                    if !segs_a.iter().any(|&ns| seg_eq(ns, s)) {
+                        old_diff_a.push(s);
+                    }
+                }
+                old_diff_b.clear();
+                for &s in &all_segs[rb] {
+                    if !segs_b.iter().any(|&ns| seg_eq(ns, s)) {
+                        old_diff_b.push(s);
+                    }
+                }
 
-                let before_len = wire_len(&all_segs[ra]) + wire_len(&all_segs[rb]);
-                let after_len = wire_len(&segs_a) + wire_len(&segs_b);
+                let before_cross = seg_grid.cross_count_segs(&old_diff_a, ra, rb)
+                    + seg_grid.cross_count_segs(&old_diff_b, ra, rb)
+                    + pair_cross_count_boxed(
+                        &all_segs[ra],
+                        orig_box_a,
+                        &all_segs[rb],
+                        orig_box_b,
+                    );
+                let max_allowed = if after_len < before_len - 6.0 {
+                    before_cross
+                } else if before_cross == 0 {
+                    failed_pairs.insert(pair_key, (route_ver[ra], route_ver[rb], local_epoch));
+                    continue;
+                } else {
+                    before_cross - 1
+                };
+                let pair_after = pair_cross_count_boxed(&segs_a, box_a, &segs_b, box_b);
+                let after_cross = if pair_after > max_allowed {
+                    max_allowed + 1
+                } else {
+                    let c1 = seg_grid.cross_count_segs_capped(
+                        &new_diff_a,
+                        ra,
+                        rb,
+                        max_allowed - pair_after,
+                    );
+                    if pair_after + c1 > max_allowed {
+                        pair_after + c1
+                    } else {
+                        pair_after
+                            + c1
+                            + seg_grid.cross_count_segs_capped(
+                                &new_diff_b,
+                                ra,
+                                rb,
+                                max_allowed - pair_after - c1,
+                            )
+                    }
+                };
 
                 if after_cross < before_cross
                     || (after_cross == before_cross && after_len < before_len - 6.0)
                 {
-                    routes[ra].pts = cand_a;
-                    routes[ra].segments = segs_a.clone();
-                    routes[rb].pts = cand_b;
-                    routes[rb].segments = segs_b.clone();
-                    all_segs[ra] = segs_a;
-                    all_segs[rb] = segs_b;
+                    let diff_a = changed_segs_bbox(&all_segs[ra], &segs_a);
+                    let diff_b = changed_segs_bbox(&all_segs[rb], &segs_b);
+                    routes[ra].pts.clear();
+                    routes[ra].pts.extend_from_slice(&cand_a);
+                    routes[ra].segments.clear();
+                    routes[ra].segments.extend_from_slice(&segs_a);
+                    routes[rb].pts.clear();
+                    routes[rb].pts.extend_from_slice(&cand_b);
+                    routes[rb].segments.clear();
+                    routes[rb].segments.extend_from_slice(&segs_b);
+                    all_segs[ra].clear();
+                    all_segs[ra].extend_from_slice(&segs_a);
+                    all_segs[rb].clear();
+                    all_segs[rb].extend_from_slice(&segs_b);
+                    route_bboxes[ra] = box_a;
+                    route_bboxes[rb] = box_b;
+                    seg_grid.update_route(ra, &all_segs[ra]);
+                    seg_grid.update_route(rb, &all_segs[rb]);
+                    route_wire_len[ra] = wire_len(&all_segs[ra]);
+                    route_wire_len[rb] = wire_len(&all_segs[rb]);
+                    seg_grid.bump_box(diff_a, 4.0);
+                    seg_grid.bump_box(diff_b, 4.0);
+                    route_ver[ra] += 1;
+                    route_ver[rb] += 1;
+                    route_pierces[ra] = Some(false);
+                    route_pierces[rb] = Some(false);
+                    route_stale[ra] = true;
+                    route_stale[rb] = true;
+                    seg_grid.invalidate_valid_near(
+                        diff_a,
+                        4.0,
+                        route_bboxes,
+                        98.0,
+                        &mut route_epoch_valid,
+                    );
+                    seg_grid.invalidate_valid_near(
+                        diff_b,
+                        4.0,
+                        route_bboxes,
+                        98.0,
+                        &mut route_epoch_valid,
+                    );
+                    route_epoch_valid[ra] = false;
+                    route_epoch_valid[rb] = false;
+                    cross_valid[ra] = false;
+                    cross_valid[rb] = false;
+                    seg_grid.mark_routes_near_segs(&old_diff_a, 4.0, &mut cross_valid, false);
+                    seg_grid.mark_routes_near_segs(&new_diff_a, 4.0, &mut cross_valid, false);
+                    seg_grid.mark_routes_near_segs(&old_diff_b, 4.0, &mut cross_valid, false);
+                    seg_grid.mark_routes_near_segs(&new_diff_b, 4.0, &mut cross_valid, false);
                     swapped = true;
-                    break 'outer;
+                } else {
+                    failed_pairs.insert(pair_key, (route_ver[ra], route_ver[rb], local_epoch));
                 }
             }
         }
@@ -549,49 +963,172 @@ fn optimize_parallel_tracks(routes: &mut [EdgeRoute], nodes: &[LayoutNode]) {
 pub fn polish_routes(
     routes: &mut [EdgeRoute],
     nodes: &[LayoutNode],
-    port_coord: &mut BTreeMap<String, Point>,
 ) {
     if routes.len() < 2 || nodes.is_empty() {
         return;
     }
+    let mut segs_tmp = Vec::new();
     for r in routes.iter_mut() {
         r.pts = clean_points(&r.pts);
-        r.segments = segments_of(&r.pts);
+        segments_of_into(&r.pts, &mut segs_tmp);
+        r.segments = segs_tmp.clone();
     }
-    optimize_face_ports(routes, nodes, port_coord);
-    optimize_parallel_tracks(routes, nodes);
+    let (node_idx, node_rects) = build_node_index_and_rects(nodes);
+    let ep_indices = route_endpoint_indices(routes, &node_idx);
+    let mut all_segs: Vec<Vec<Seg>> = routes.iter().map(|r| r.segments.clone()).collect();
+    let mut route_bboxes: Vec<Rect> = all_segs.iter().map(|s| segs_bbox(s)).collect();
+    let mut node_grid = GridIndex::from_rects(&node_rects);
+    let mut seg_grid = SegGrid::from_all_segs(&all_segs, &route_bboxes);
+    optimize_face_ports(
+        routes,
+        nodes,
+        &node_rects,
+        &ep_indices,
+        &mut all_segs,
+        &mut route_bboxes,
+        &mut node_grid,
+        &mut seg_grid,
+    );
+    optimize_parallel_tracks(
+        routes,
+        &node_rects,
+        &ep_indices,
+        &mut all_segs,
+        &mut route_bboxes,
+        &mut node_grid,
+        &mut seg_grid,
+    );
+}
+
+pub fn polish_deconflict_and_simplify_routes(
+    routes: &mut [EdgeRoute],
+    nodes: &[LayoutNode],
+) {
+    if routes.is_empty() || nodes.is_empty() {
+        return;
+    }
+    let mut segs_tmp = Vec::with_capacity(16);
+    let mut all_segs: Vec<Vec<Seg>> = Vec::with_capacity(routes.len());
+    for r in routes.iter_mut() {
+        r.pts = clean_points(&r.pts);
+        segments_of_into(&r.pts, &mut segs_tmp);
+        r.segments = segs_tmp.clone();
+        all_segs.push(r.segments.clone());
+    }
+    let (node_idx, node_rects) = build_node_index_and_rects(nodes);
+    let ep_indices = route_endpoint_indices(routes, &node_idx);
+    let mut route_bboxes: Vec<Rect> = all_segs.iter().map(|s| segs_bbox(s)).collect();
+    let mut node_grid = GridIndex::from_rects(&node_rects);
+    let mut seg_grid = SegGrid::from_all_segs(&all_segs, &route_bboxes);
+
+    if routes.len() >= 2 {
+        optimize_face_ports(
+            routes,
+            nodes,
+            &node_rects,
+            &ep_indices,
+            &mut all_segs,
+            &mut route_bboxes,
+            &mut node_grid,
+            &mut seg_grid,
+        );
+        optimize_parallel_tracks(
+            routes,
+            &node_rects,
+            &ep_indices,
+            &mut all_segs,
+            &mut route_bboxes,
+            &mut node_grid,
+            &mut seg_grid,
+        );
+    }
+    super::deconflict::deconflict_routes_with_state(
+        routes,
+        &node_rects,
+        &ep_indices,
+        &mut all_segs,
+        &mut route_bboxes,
+        &mut node_grid,
+        &mut seg_grid,
+    );
+    simplify_route_bends_with_state(
+        routes,
+        &node_rects,
+        &ep_indices,
+        &mut all_segs,
+        &mut route_bboxes,
+        &mut node_grid,
+        &mut seg_grid,
+    );
 }
 
 pub fn simplify_route_bends(routes: &mut [EdgeRoute], nodes: &[LayoutNode]) {
     if routes.is_empty() || nodes.is_empty() {
         return;
     }
-    let mut node_map: BTreeMap<&str, &LayoutNode> = BTreeMap::new();
-    for n in nodes {
-        node_map.insert(n.raw.id.as_str(), n);
+    let (node_idx, node_rects) = build_node_index_and_rects(nodes);
+    let ep_indices = route_endpoint_indices(routes, &node_idx);
+    let mut all_segs: Vec<Vec<Seg>> = routes
+        .iter()
+        .map(|r| {
+            let mut s = Vec::new();
+            segments_of_into(&r.pts, &mut s);
+            s
+        })
+        .collect();
+    let mut route_bboxes: Vec<Rect> = all_segs.iter().map(|s| segs_bbox(s)).collect();
+    let mut node_grid = GridIndex::from_rects(&node_rects);
+    let mut seg_grid = SegGrid::from_all_segs(&all_segs, &route_bboxes);
+
+    simplify_route_bends_with_state(
+        routes,
+        &node_rects,
+        &ep_indices,
+        &mut all_segs,
+        &mut route_bboxes,
+        &mut node_grid,
+        &mut seg_grid,
+    );
+}
+
+fn simplify_route_bends_with_state(
+    routes: &mut [EdgeRoute],
+    node_rects: &[Rect],
+    ep_indices: &[(Option<usize>, Option<usize>)],
+    all_segs: &mut [Vec<Seg>],
+    route_bboxes: &mut [Rect],
+    node_grid: &mut GridIndex,
+    seg_grid: &mut SegGrid,
+) {
+    if routes.is_empty() || node_rects.is_empty() {
+        return;
     }
-    let mut all_segs: Vec<Vec<Seg>> = routes.iter().map(|r| segments_of(&r.pts)).collect();
+
+    let mut cand_buf = Vec::with_capacity(16);
+    let mut cand_segs = Vec::with_capacity(16);
+    let mut active: Vec<bool> = vec![true; routes.len()];
+    let mut next_active: Vec<bool> = vec![false; routes.len()];
 
     for _pass in 0..3 {
         let mut any_changed = false;
+        next_active.fill(false);
         for ri in 0..routes.len() {
-            if routes[ri].ce.kind == EdgeKind::SelfLoop || routes[ri].pts.len() < 5 {
+            if !active[ri] || routes[ri].ce.kind == EdgeKind::SelfLoop || routes[ri].pts.len() < 5
+            {
                 continue;
             }
             let orig = routes[ri].pts.clone();
-            let orig_segs = &all_segs[ri];
-            let orig_cross = route_cross_count(&orig, ri, &all_segs);
-            let orig_len = wire_len(orig_segs);
-            let u_id = routes[ri].ce.u_id.clone();
-            let v_id = routes[ri].ce.v_id.clone();
+            let orig_cross = seg_grid.cross_count_segs(&all_segs[ri], ri, usize::MAX);
+            let orig_len = wire_len(&all_segs[ri]);
+            let (u_idx, v_idx) = ep_indices[ri];
 
             let mut cands: Vec<Vec<Point>> = Vec::new();
             let p0 = orig[0];
             let p_end = orig[orig.len() - 1];
-            let first_horiz = is_horiz_seg(orig_segs[0]);
-            let last_horiz = is_horiz_seg(orig_segs[orig_segs.len() - 1]);
-            let first_vert = is_vert_seg(orig_segs[0]);
-            let last_vert = is_vert_seg(orig_segs[orig_segs.len() - 1]);
+            let first_horiz = is_horiz_seg(all_segs[ri][0]);
+            let last_horiz = is_horiz_seg(all_segs[ri][all_segs[ri].len() - 1]);
+            let first_vert = is_vert_seg(all_segs[ri][0]);
+            let last_vert = is_vert_seg(all_segs[ri][all_segs[ri].len() - 1]);
 
             if first_horiz && last_horiz {
                 let mut mxs: Vec<f64> = orig.iter().map(|p| round4(p.x)).collect();
@@ -664,72 +1201,84 @@ pub fn simplify_route_bends(routes: &mut [EdgeRoute], nodes: &[LayoutNode]) {
                 }
             }
 
-            let mut best: Option<(usize, usize, f64, Vec<Point>, Vec<Seg>)> = None;
+            let mut best: Option<(usize, usize, f64, Vec<Point>, Vec<Seg>, Rect)> = None;
             for raw_cand in cands {
-                let cand = clean_points(&raw_cand);
-                if cand.len() > orig.len() {
+                clean_points_into(&raw_cand, &mut cand_buf);
+                if cand_buf.len() > orig.len() {
                     continue;
                 }
-                if !preserves_terminals(&orig, &cand, 8.0) {
+                if !preserves_terminals(&orig, &cand_buf, 8.0) {
                     continue;
                 }
-                let cand_segs = segments_of(&cand);
+                segments_of_into(&cand_buf, &mut cand_segs);
                 if !all_segs_orthogonal(&cand_segs) {
                     continue;
                 }
                 let cand_len = wire_len(&cand_segs);
-                let improves_shape = cand.len() < orig.len()
-                    || (cand.len() == orig.len() && cand_len < orig_len - 6.0);
+                let improves_shape = cand_buf.len() < orig.len()
+                    || (cand_buf.len() == orig.len() && cand_len < orig_len - 6.0);
                 if !improves_shape {
                     continue;
                 }
-                if route_pierces_any(&cand, &u_id, &v_id, nodes, 2.0) {
+                let cand_box = segs_bbox(&cand_segs);
+                if node_grid.any_pts_pierce_rect(&cand_buf, u_idx, v_idx, node_rects, 2.0) {
                     continue;
                 }
-                if let (Some(&un), Some(&vn)) =
-                    (node_map.get(u_id.as_str()), node_map.get(v_id.as_str()))
-                {
-                    if interior_pierces_endpoints(&cand, node_rect(un), node_rect(vn)) {
+                if let (Some(ui), Some(vi)) = (u_idx, v_idx) {
+                    if interior_pierces_endpoints_segs(&cand_segs, node_rects[ui], node_rects[vi]) {
                         continue;
                     }
                 }
-                if route_has_overlap(&cand, ri, &all_segs) {
+                if seg_grid.has_overlap_segs(&cand_segs, ri, usize::MAX) {
                     continue;
                 }
-                let cand_cross = route_cross_count(&cand, ri, &all_segs);
+                let cand_cross = seg_grid.cross_count_segs(&cand_segs, ri, usize::MAX);
                 if cand_cross > orig_cross {
                     continue;
                 }
-                let cand_key = (cand_cross, cand.len(), cand_len);
+                let cand_key = (cand_cross, cand_buf.len(), cand_len);
                 let take = match &best {
                     None => true,
-                    Some((bc, bp, bl, _, _)) => {
+                    Some((bc, bp, bl, _, _, _)) => {
                         cand_key.0 < *bc
                             || (cand_key.0 == *bc && cand_key.1 < *bp)
                             || (cand_key.0 == *bc && cand_key.1 == *bp && cand_key.2 < *bl - 0.5)
                     }
                 };
                 if take {
-                    best = Some((cand_key.0, cand_key.1, cand_key.2, cand, cand_segs));
+                    best = Some((
+                        cand_key.0,
+                        cand_key.1,
+                        cand_key.2,
+                        cand_buf.clone(),
+                        cand_segs.clone(),
+                        cand_box,
+                    ));
                 }
             }
 
-            if let Some((_, _, _, new_pts, new_segs)) = best {
+            if let Some((_, _, _, new_pts, new_segs, new_box)) = best {
                 routes[ri].pts = new_pts;
                 routes[ri].segments = new_segs.clone();
                 all_segs[ri] = new_segs;
+                route_bboxes[ri] = new_box;
+                seg_grid.update_route(ri, &all_segs[ri]);
+                next_active[ri] = true;
+                seg_grid.mark_routes_near_segs(&all_segs[ri], 4.0, &mut next_active, true);
                 any_changed = true;
             }
         }
         if !any_changed {
             break;
         }
+        std::mem::swap(&mut active, &mut next_active);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::editorial::geometry::segments_of;
     use crate::editorial::types::{ClassEdge, EditorialEdge, EditorialNode};
 
     fn make_node(id: &str, x: f64, y: f64, w: f64, h: f64) -> LayoutNode {
@@ -787,15 +1336,6 @@ mod tests {
                 same_rank_offset: None,
                 pair_order: None,
             },
-            edge: EditorialEdge {
-                from: u_id.to_string(),
-                to: v_id.to_string(),
-                ..Default::default()
-            },
-            short_label: None,
-            label_text: None,
-            pill_lines: None,
-            badge_list: Vec::new(),
             pts,
             path_d: String::new(),
             segments: segs,
@@ -804,7 +1344,7 @@ mod tests {
     }
 
     #[test]
-    fn polish_routes_untangles_crossing_fanout_and_syncs_port_coord() {
+    fn polish_routes_untangles_crossing_fanout() {
         let nodes = vec![
             make_node("u", 0.0, 100.0, 100.0, 80.0),
             make_node("v_top", 220.0, 40.0, 100.0, 60.0),
@@ -836,17 +1376,12 @@ mod tests {
                 ],
             ),
         ];
-        let mut port_coord = BTreeMap::new();
-        port_coord.insert("0:from".to_string(), routes[0].pts[0]);
-        port_coord.insert("1:from".to_string(), routes[1].pts[0]);
 
-        polish_routes(&mut routes, &nodes, &mut port_coord);
+        polish_routes(&mut routes, &nodes);
 
         assert_eq!(pair_cross_count(&routes[0].segments, &routes[1].segments), 0);
         assert_eq!(routes[0].pts[0].y, 124.0);
         assert_eq!(routes[1].pts[0].y, 156.0);
-        assert_eq!(port_coord["0:from"].y, 124.0);
-        assert_eq!(port_coord["1:from"].y, 156.0);
     }
 
     #[test]

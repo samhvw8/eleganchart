@@ -1,0 +1,28 @@
+swimlane LR
+  title Order Checkout & Fulfillment Workflow
+  subtitle Cross-functional handoffs across Customer, Checkout, Risk, and Warehouse
+  lane "Customer" #blue {
+    submit((Submit Cart))
+    receipt[View Confirmation]
+    retry_pay[Update Payment Method]
+  }
+  lane "Checkout API" #teal {
+    reserve[Reserve Inventory]
+    capture[Capture Payment]
+  }
+  lane "Risk & Fraud" #orange {
+    score{Risk Score < 70?}
+    manual_rev[Flag for Review]
+  }
+  lane "Fulfillment" #purple {
+    pick[Pick & Pack Order]
+    dispatch((Shipped))
+  }
+  submit --> reserve : POST /orders
+  reserve --> score : evaluate basket
+  score --> capture : approved
+  score -.-> manual_rev : high risk
+  manual_rev -.-> retry_pay : challenge
+  capture --> pick : payment settled
+  pick --> dispatch : carrier label
+  dispatch --> receipt : tracking webhook

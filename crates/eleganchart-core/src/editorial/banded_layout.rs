@@ -2,20 +2,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::profiles::{EdgeStyle, LayoutDensity, LayoutMode, MotionMode, ThemeMode, ThemeProfile};
 
-use super::deconflict::deconflict_routes;
-use super::route_polish::{polish_routes, simplify_route_bends};
+use super::route_polish::polish_deconflict_and_simplify_routes;
 use super::emit_svg::{
-    emit_section_svg, empty_finalized_section, finalize_section, BuiltSvg, BusAxis, EmitParams,
-    FinalizedSection,
+    empty_finalized_section, finalize_section, BusAxis, EmitParams, FinalizedSection,
 };
 use super::geometry::{
     assign_ranks, ceil4, compute_zone_order_with_edges, format_edge_parts, merge_parallel_edges,
-    node_size, order_ranks, partition_two_page_intervals, round4, seg_intersects_rect, segments_of,
-    text_width, zone_parts_of,
+    node_size, order_ranks, partition_two_page_intervals, round4,
+    seg_intersects_rect, segments_of, text_width, zone_parts_of,
 };
+use super::layout_util::{is_healthy_phase, node_rect, overlaps_slot, spans_overlap, GridIndex, SpanSlot};
 use super::types::{
-    ClassEdge, Direction, EdgeKind, EdgeRoute, EditorialNode, EditorialSection, EditorialTone,
-    LayoutNode, LongDir, Point, Rect, Seg, Side, ZoneFrame,
+    ClassEdge, Direction, EdgeKind, EdgeRoute, EditorialSection, LayoutNode, LongDir, Point, Rect,
+    Seg, Side, ZoneFrame,
 };
 
 #[derive(Clone, Copy)]
@@ -54,9 +53,7 @@ enum PortReqKind {
         ce_idx: usize,
         role: &'static str,
     },
-    Start {
-        node_id: String,
-    },
+    Start,
 }
 
 #[derive(Clone)]
@@ -64,21 +61,6 @@ struct PortReq {
     kind: PortReqKind,
     side: Side,
     peer_pos: f64,
-}
-
-#[derive(Clone, Copy)]
-struct SpanSlot {
-    pos: f64,
-    a: f64,
-    b: f64,
-}
-
-fn is_healthy_phase(n: &EditorialNode) -> bool {
-    n.phase_color.is_some()
-        && matches!(
-            n.tone,
-            None | Some(EditorialTone::Default) | Some(EditorialTone::Muted)
-        )
 }
 
 fn side_key(side: Side) -> &'static str {
@@ -100,25 +82,6 @@ fn set_side_count(rec: &mut [usize; 4], side: Side) {
     rec[idx] += 1;
 }
 
-fn node_rect(n: &LayoutNode) -> Rect {
-    Rect {
-        x: n.x,
-        y: n.y,
-        w: n.w,
-        h: n.h,
-    }
-}
-
-fn spans_overlap(a1: f64, b1: f64, a2: f64, b2: f64) -> bool {
-    a1.min(b1).max(a2.min(b2)) <= a1.max(b1).min(a2.max(b2)) + 6.0
-}
-
-fn overlaps_slot(slots: &[SpanSlot], cand: f64, sa: f64, sb: f64, min_sep: f64) -> bool {
-    slots
-        .iter()
-        .any(|s| (s.pos - cand).abs() < min_sep && spans_overlap(s.a, s.b, sa, sb))
-}
-
 fn build_offset_cands(val: f64, step: f64, count: usize) -> Vec<f64> {
     let mut res = Vec::with_capacity(count + 1);
     res.push(round4(val));
@@ -136,15 +99,6 @@ fn fwd_dir_y(y: f64, target_y: f64, blocked: bool, stub_idx: usize) -> f64 {
     }
     let step = 10.0 + (stub_idx as f64) * 10.0;
     round4(y + if target_y < y { -step } else { step })
-}
-
-pub fn build_banded_section_svg(
-    section: &EditorialSection,
-    section_index: usize,
-    slug_prefix: &str,
-    options: SectionLayoutOptions<'_>,
-) -> BuiltSvg {
-    emit_section_svg(layout_banded_section(section, section_index, slug_prefix, options))
 }
 
 pub fn layout_banded_section<'a>(
@@ -258,10 +212,11 @@ pub fn layout_banded_section<'a>(
         let mut remaining_nodes = total_n;
         for (ri, g) in rank_groups.iter().enumerate() {
             let remaining_ranks = rank_groups.len() - ri;
-            let remaining_stages_needed = target_stages - stages.len();
+            let remaining_stages_needed = target_stages.saturating_sub(stages.len());
             let ideal = (remaining_nodes as f64) / (remaining_stages_needed.max(1) as f64);
             let max_chunk = 6usize.max((ideal * 1.35).ceil() as usize);
             if !cur.is_empty()
+                && remaining_stages_needed > 0
                 && remaining_ranks >= remaining_stages_needed
                 && ((cur.len() as f64) >= ideal
                     || (cur.len() + g.len() > max_chunk && remaining_stages_needed > 1))
@@ -546,44 +501,137 @@ pub fn layout_banded_section<'a>(
     // Reorder nodes within each slice along its spatial axis and (for single-rank wrapped stages)
     // adjacent wrapped slices using weighted neighbor barycenters + exact crossing-reducing swaps.
     {
-        let mut adj_list: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+        let mut deg: Vec<usize> = vec![0; nodes.len()];
+        let mut raw_edges: Vec<(usize, usize)> = Vec::with_capacity(merged_edges.len());
         for edge in &merged_edges {
             if let (Some(&ui), Some(&vi)) =
                 (node_idx_by_id.get(&edge.from), node_idx_by_id.get(&edge.to))
             {
                 if ui != vi {
-                    adj_list[ui].push(vi);
-                    adj_list[vi].push(ui);
+                    raw_edges.push((ui, vi));
+                    deg[ui] += 1;
+                    deg[vi] += 1;
+                }
+            }
+        }
+        let mut adj_off: Vec<usize> = Vec::with_capacity(nodes.len() + 1);
+        let mut cur_off = 0usize;
+        adj_off.push(0);
+        for &d in &deg {
+            cur_off += d;
+            adj_off.push(cur_off);
+        }
+        let mut adj_flat: Vec<usize> = vec![0; cur_off];
+        let mut fill_off = adj_off[..nodes.len()].to_vec();
+        for &(ui, vi) in &raw_edges {
+            adj_flat[fill_off[ui]] = vi;
+            fill_off[ui] += 1;
+            adj_flat[fill_off[vi]] = ui;
+            fill_off[vi] += 1;
+        }
+        let adj_slice = |ni: usize| -> &[usize] { &adj_flat[adj_off[ni]..adj_off[ni + 1]] };
+
+        let update_slice_coords = |si: usize,
+                                   sl_idx: usize,
+                                   grid: &StageGrid,
+                                   out: &mut [(f64, f64, usize, usize)]| {
+            let num_sl = grid.slices.len().max(1) as f64;
+            let u_sl = (sl_idx as f64 + 0.5) / num_sl;
+            let slice = &grid.slices[sl_idx];
+            let m = slice.len().max(1) as f64;
+            for (p_idx, &ni) in slice.iter().enumerate() {
+                let u_p = (p_idx as f64 + 0.5) / m;
+                let (nx, ny) = if is_bands {
+                    if grid.internal_dir == Direction::TD {
+                        (u_p, (si as f64) + u_sl)
+                    } else {
+                        (u_sl, (si as f64) + u_p)
+                    }
+                } else if grid.internal_dir == Direction::TD {
+                    ((si as f64) + u_p, u_sl)
+                } else {
+                    ((si as f64) + u_sl, u_p)
+                };
+                out[ni] = (nx, ny, sl_idx, p_idx);
+            }
+        };
+        let mut coords = vec![(0.0, 0.0, 0, 0); nodes.len()];
+        for (si, grid) in stage_grids.iter().enumerate() {
+            for sl_idx in 0..grid.slices.len() {
+                update_slice_coords(si, sl_idx, grid, &mut coords);
+            }
+        }
+
+        #[inline(always)]
+        fn edge_pair_cross(
+            ax: f64,
+            ay: f64,
+            bx: f64,
+            by: f64,
+            pax: f64,
+            pay: f64,
+            psl_a: usize,
+            st_pa: usize,
+            pbx: f64,
+            pby: f64,
+            psl_b: usize,
+            st_pb: usize,
+            si: usize,
+            axis_is_x: bool,
+            is_bands: bool,
+        ) -> usize {
+            if axis_is_x {
+                let a_up = pay < ay - 1e-6;
+                let a_dn = pay > ay + 1e-6;
+                let b_up = pby < by - 1e-6;
+                let b_dn = pby > by + 1e-6;
+                if (a_up && b_up) || (a_dn && b_dn) {
+                    if pax > pbx + 1e-6 { 2 } else { 0 }
+                } else if !is_bands && st_pa != si && st_pb != si {
+                    if pax > bx + 1e-6 && pbx < ax - 1e-6 { 2 } else { 0 }
+                } else if st_pa == si && st_pb == si && psl_a == psl_b {
+                    if pax > pbx + 1e-6 { 1 } else { 0 }
+                } else {
+                    0
+                }
+            } else {
+                let a_lt = pax < ax - 1e-6;
+                let a_rt = pax > ax + 1e-6;
+                let b_lt = pbx < bx - 1e-6;
+                let b_rt = pbx > bx + 1e-6;
+                if (a_lt && b_lt) || (a_rt && b_rt) {
+                    if pay > pby + 1e-6 { 2 } else { 0 }
+                } else if is_bands && st_pa != si && st_pb != si {
+                    if pay > by + 1e-6 && pby < ay - 1e-6 { 2 } else { 0 }
+                } else if st_pa == si && st_pb == si && psl_a == psl_b {
+                    if pay > pby + 1e-6 { 1 } else { 0 }
+                } else {
+                    0
                 }
             }
         }
 
-        let compute_norm_coords = |grids: &[StageGrid]| -> Vec<(f64, f64, usize, usize)> {
-            let mut out = vec![(0.0, 0.0, 0, 0); nodes.len()];
-            for (si, grid) in grids.iter().enumerate() {
-                let num_sl = grid.slices.len().max(1) as f64;
-                for (sl_idx, slice) in grid.slices.iter().enumerate() {
-                    let m = slice.len().max(1) as f64;
-                    let u_sl = (sl_idx as f64 + 0.5) / num_sl;
-                    for (p_idx, &ni) in slice.iter().enumerate() {
-                        let u_p = (p_idx as f64 + 0.5) / m;
-                        let (nx, ny) = if is_bands {
-                            if grid.internal_dir == Direction::TD {
-                                (u_p, (si as f64) + u_sl)
-                            } else {
-                                (u_sl, (si as f64) + u_p)
-                            }
-                        } else if grid.internal_dir == Direction::TD {
-                            ((si as f64) + u_p, u_sl)
-                        } else {
-                            ((si as f64) + u_sl, u_p)
-                        };
-                        out[ni] = (nx, ny, sl_idx, p_idx);
+        let mut stage_fwd: Vec<Vec<usize>> = Vec::with_capacity(stage_grids.len());
+        let mut stage_bwd: Vec<Vec<usize>> = Vec::with_capacity(stage_grids.len());
+        for si in 0..stage_grids.len() {
+            let mut fwd = vec![0usize; nodes.len()];
+            let mut bwd = vec![0usize; nodes.len()];
+            for ni in 0..nodes.len() {
+                let mut fc = 0usize;
+                let mut bc = 0usize;
+                for &p in adj_slice(ni) {
+                    if stage_of[p] > si {
+                        fc += 1;
+                    } else if stage_of[p] < si {
+                        bc += 1;
                     }
                 }
+                fwd[ni] = fc;
+                bwd[ni] = bc;
             }
-            out
-        };
+            stage_fwd.push(fwd);
+            stage_bwd.push(bwd);
+        }
 
         let slice_pair_crossings = |a: usize,
                                     b: usize,
@@ -594,83 +642,42 @@ pub fn layout_banded_section<'a>(
             let (ax, ay, _, _) = coords[a];
             let (bx, by, _, _) = coords[b];
             let mut cross = 0usize;
-            for &pa in &adj_list[a] {
-                if pa == b {
-                    continue;
-                }
-                let (pax, pay, psl_a, _) = coords[pa];
-                for &pb in &adj_list[b] {
-                    if pb == a || pb == pa {
+            let adj_a = adj_slice(a);
+            let adj_b = adj_slice(b);
+            if !adj_a.is_empty() && !adj_b.is_empty() {
+                for &pa in adj_a {
+                    if pa == b {
                         continue;
                     }
-                    let (pbx, pby, psl_b, _) = coords[pb];
-                    if axis_is_x {
-                        let a_up = pay < ay - 1e-6;
-                        let a_dn = pay > ay + 1e-6;
-                        let b_up = pby < by - 1e-6;
-                        let b_dn = pby > by + 1e-6;
-                        if (a_up && b_dn && !is_bands) || (a_dn && b_up && !is_bands) {
-                            // Vertical crossing ignored on horizontal slice
+                    let (pax, pay, psl_a, _) = coords[pa];
+                    let st_pa = stage_of[pa];
+                    for &pb in adj_b {
+                        if pb == a || pb == pa {
+                            continue;
                         }
-                        if (a_up && b_up) || (a_dn && b_dn) {
-                            if pax > pbx + 1e-6 {
-                                cross += 2;
-                            }
-                        } else if !is_bands && stage_of[pa] != si && stage_of[pb] != si {
-                            // In columns TD stages, edges going left/right along x pass siblings:
-                            // a (on left) reaching right past b AND b (on right) reaching left past a crosses.
-                            if pax > bx + 1e-6 && pbx < ax - 1e-6 {
-                                cross += 2;
-                            }
-                        } else if stage_of[pa] == si && stage_of[pb] == si && psl_a == psl_b {
-                            if pax > pbx + 1e-6 {
-                                cross += 1;
-                            }
-                        }
-                    } else {
-                        let a_lt = pax < ax - 1e-6;
-                        let a_rt = pax > ax + 1e-6;
-                        let b_lt = pbx < bx - 1e-6;
-                        let b_rt = pbx > bx + 1e-6;
-                        if (a_lt && b_lt) || (a_rt && b_rt) {
-                            if pay > pby + 1e-6 {
-                                cross += 2;
-                            }
-                        } else if is_bands && stage_of[pa] != si && stage_of[pb] != si {
-                            if pay > by + 1e-6 && pby < ay - 1e-6 {
-                                cross += 2;
-                            }
-                        } else if stage_of[pa] == si && stage_of[pb] == si && psl_a == psl_b {
-                            if pay > pby + 1e-6 {
-                                cross += 1;
-                            }
-                        }
+                        let (pbx, pby, psl_b, _) = coords[pb];
+                        cross += edge_pair_cross(
+                            ax,
+                            ay,
+                            bx,
+                            by,
+                            pax,
+                            pay,
+                            psl_a,
+                            st_pa,
+                            pbx,
+                            pby,
+                            psl_b,
+                            stage_of[pb],
+                            si,
+                            axis_is_x,
+                            is_bands,
+                        );
                     }
                 }
             }
-            // Also check single-edge pass-through in columns TD or bands LR
-            if axis_is_x && !is_bands {
-                for &pa in &adj_list[a] {
-                    if stage_of[pa] > si {
-                        cross += 1;
-                    }
-                }
-                for &pb in &adj_list[b] {
-                    if stage_of[pb] < si {
-                        cross += 1;
-                    }
-                }
-            } else if !axis_is_x && is_bands {
-                for &pa in &adj_list[a] {
-                    if stage_of[pa] > si {
-                        cross += 1;
-                    }
-                }
-                for &pb in &adj_list[b] {
-                    if stage_of[pb] < si {
-                        cross += 1;
-                    }
-                }
+            if (axis_is_x && !is_bands) || (!axis_is_x && is_bands) {
+                cross += stage_fwd[si][a] + stage_bwd[si][b];
             }
             cross
         };
@@ -698,7 +705,7 @@ pub fn layout_banded_section<'a>(
                 // Cross-slice distance cost inside the stage + adjacent-stage delta
                 for sl_idx in 0..grid.slices.len() {
                     for &ni in &grid.slices[sl_idx] {
-                        for &peer in &adj_list[ni] {
+                        for &peer in adj_slice(ni) {
                             let (nx, ny, _, _) = coords[ni];
                             let (px, py, _, _) = coords[peer];
                             if is_bands {
@@ -722,16 +729,415 @@ pub fn layout_banded_section<'a>(
                 cost
             };
 
+        let sum_node_cross_in_slice = |a: usize,
+                                       p_a: usize,
+                                       slice: &[usize],
+                                       si: usize,
+                                       axis_is_x: bool,
+                                       coords: &[(f64, f64, usize, usize)],
+                                       budget: usize|
+         -> usize {
+            let mut sum = 0usize;
+            let (ax, ay, _, _) = coords[a];
+            let adj_a = adj_slice(a);
+            let passthrough = (axis_is_x && !is_bands) || (!axis_is_x && is_bands);
+            if adj_a.is_empty() {
+                if passthrough {
+                    for (q, &other) in slice.iter().enumerate() {
+                        if q == p_a {
+                            continue;
+                        }
+                        if p_a < q {
+                            sum += stage_fwd[si][a] + stage_bwd[si][other];
+                        } else {
+                            sum += stage_fwd[si][other] + stage_bwd[si][a];
+                        }
+                        if sum >= budget {
+                            return sum;
+                        }
+                    }
+                }
+                return sum;
+            }
+            if adj_a.len() <= 16 {
+                let mut a_buf = [(0.0_f64, 0.0_f64, 0usize, 0usize, 0usize); 16];
+                for (k, &pa) in adj_a.iter().enumerate() {
+                    let (pax, pay, psl_a, _) = coords[pa];
+                    a_buf[k] = (pax, pay, psl_a, stage_of[pa], pa);
+                }
+                let a_info = &a_buf[..adj_a.len()];
+                for (q, &other) in slice.iter().enumerate() {
+                    if q == p_a {
+                        continue;
+                    }
+                    let a_first = p_a < q;
+                    let adj_b = adj_slice(other);
+                    if !adj_b.is_empty() {
+                        let (bx, by, _, _) = coords[other];
+                        if a_first {
+                            for &(pax, pay, psl_a, st_pa, pa) in a_info {
+                                if pa == other {
+                                    continue;
+                                }
+                                for &pb in adj_b {
+                                    if pb == a || pb == pa {
+                                        continue;
+                                    }
+                                    let (pbx, pby, psl_b, _) = coords[pb];
+                                    sum += edge_pair_cross(
+                                        ax,
+                                        ay,
+                                        bx,
+                                        by,
+                                        pax,
+                                        pay,
+                                        psl_a,
+                                        st_pa,
+                                        pbx,
+                                        pby,
+                                        psl_b,
+                                        stage_of[pb],
+                                        si,
+                                        axis_is_x,
+                                        is_bands,
+                                    );
+                                }
+                            }
+                        } else {
+                            for &pb in adj_b {
+                                if pb == a {
+                                    continue;
+                                }
+                                let (pbx, pby, psl_b, _) = coords[pb];
+                                let st_pb = stage_of[pb];
+                                for &(pax, pay, psl_a, st_pa, pa) in a_info {
+                                    if pa == other || pa == pb {
+                                        continue;
+                                    }
+                                    sum += edge_pair_cross(
+                                        bx,
+                                        by,
+                                        ax,
+                                        ay,
+                                        pbx,
+                                        pby,
+                                        psl_b,
+                                        st_pb,
+                                        pax,
+                                        pay,
+                                        psl_a,
+                                        st_pa,
+                                        si,
+                                        axis_is_x,
+                                        is_bands,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if passthrough {
+                        if a_first {
+                            sum += stage_fwd[si][a] + stage_bwd[si][other];
+                        } else {
+                            sum += stage_fwd[si][other] + stage_bwd[si][a];
+                        }
+                    }
+                    if sum >= budget {
+                        return sum;
+                    }
+                }
+                return sum;
+            }
+            for (q, &other) in slice.iter().enumerate() {
+                if q == p_a {
+                    continue;
+                }
+                if p_a < q {
+                    sum += slice_pair_crossings(a, other, si, axis_is_x, coords);
+                } else {
+                    sum += slice_pair_crossings(other, a, si, axis_is_x, coords);
+                }
+                if sum >= budget {
+                    return sum;
+                }
+            }
+            sum
+        };
+
+        let mut affected_stamp: Vec<u32> = vec![0; nodes.len()];
+        let mut cur_aff_stamp: u32 = 0;
+        let mut aff_list: Vec<usize> = Vec::with_capacity(16);
+        let mut aff_na_cnt: Vec<usize> = vec![0; nodes.len()];
+        let mut aff_nb_cnt: Vec<usize> = vec![0; nodes.len()];
+        let mut slice_cross_cache: Vec<usize> = vec![usize::MAX; nodes.len()];
+
+        // Compute exact before vs after comparison for swapping na <-> nb across slices in stage si.
+        let swap_pair_improves = |si: usize,
+                                  grid: &StageGrid,
+                                  coords: &mut [(f64, f64, usize, usize)],
+                                  sl_a: usize,
+                                  p_a: usize,
+                                  sl_b: usize,
+                                  p_b: usize,
+                                  na: usize,
+                                  nb: usize,
+                                  aff_stamp: &[u32],
+                                  aff_nodes: &[usize],
+                                  aff_na_cnt: &[usize],
+                                  aff_nb_cnt: &[usize],
+                                  stamp: u32,
+                                  slice_cross_cache: &mut [usize]|
+         -> bool {
+            let axis_is_x = grid.internal_dir == Direction::TD;
+            let ca = coords[na];
+            let cb = coords[nb];
+
+            // 1. Edge distance delta (exact O(deg(na) + deg(nb)))
+            let mut before_cost: usize = 0;
+            let mut after_cost: usize = 0;
+            let dist_term = |c1: (f64, f64, usize, usize),
+                             c2: (f64, f64, usize, usize),
+                             same_stage: bool|
+             -> usize {
+                if is_bands {
+                    (((c1.0 - c2.0).abs() * 4.0) as usize)
+                        + if same_stage {
+                            ((c1.1 - c2.1).abs() * 2.0) as usize
+                        } else {
+                            0
+                        }
+                } else {
+                    (((c1.1 - c2.1).abs() * 4.0) as usize)
+                        + if same_stage {
+                            ((c1.0 - c2.0).abs() * 2.0) as usize
+                        } else {
+                            0
+                        }
+                }
+            };
+            for &peer in adj_slice(na) {
+                let same_st = stage_of[peer] == si;
+                let mult = if same_st { 2 } else { 1 };
+                let c_peer_after = if peer == nb { ca } else { coords[peer] };
+                before_cost += mult * dist_term(ca, coords[peer], same_st);
+                after_cost += mult * dist_term(cb, c_peer_after, same_st);
+            }
+            for &peer in adj_slice(nb) {
+                let same_st = stage_of[peer] == si;
+                let mult = if same_st { 2 } else { 1 };
+                let c_peer_after = if peer == na { cb } else { coords[peer] };
+                before_cost += mult * dist_term(cb, coords[peer], same_st);
+                after_cost += mult * dist_term(ca, c_peer_after, same_st);
+            }
+
+            // 2. Pairs {ax, other} where neither is na/nb and at least one is in aff_nodes \ {na, nb}:
+            // Computed BEFORE slice scans so slice scans can early-abort on exact budget.
+            if aff_nodes.len() > 2 {
+                let moved_edge_cross = |u: usize,
+                                        v: usize,
+                                        p_u: usize,
+                                        p_v: usize,
+                                        cnt_u_a: usize,
+                                        cnt_u_b: usize,
+                                        cnt_v_a: usize,
+                                        cnt_v_b: usize|
+                 -> (usize, usize) {
+                    let (ord_u, ord_v, cua, cub, cva, cvb) = if p_u < p_v {
+                        (u, v, cnt_u_a, cnt_u_b, cnt_v_a, cnt_v_b)
+                    } else {
+                        (v, u, cnt_v_a, cnt_v_b, cnt_u_a, cnt_u_b)
+                    };
+                    let (ux, uy, _, _) = coords[ord_u];
+                    let (vx, vy, _, _) = coords[ord_v];
+                    let mut b_sum = 0usize;
+                    let mut a_sum = 0usize;
+                    if cua > 0 || cub > 0 {
+                        for &pb in adj_slice(ord_v) {
+                            if pb == ord_u {
+                                continue;
+                            }
+                            let st_pb = stage_of[pb];
+                            let (pbx_b, pby_b, pslb_b, _) = coords[pb];
+                            let (pbx_a, pby_a, pslb_a, _) = if pb == na {
+                                cb
+                            } else if pb == nb {
+                                ca
+                            } else {
+                                coords[pb]
+                            };
+                            if cua > 0 && pb != na {
+                                b_sum += cua
+                                    * edge_pair_cross(
+                                        ux, uy, vx, vy, ca.0, ca.1, ca.2, si, pbx_b, pby_b, pslb_b,
+                                        st_pb, si, axis_is_x, is_bands,
+                                    );
+                                a_sum += cua
+                                    * edge_pair_cross(
+                                        ux, uy, vx, vy, cb.0, cb.1, cb.2, si, pbx_a, pby_a, pslb_a,
+                                        st_pb, si, axis_is_x, is_bands,
+                                    );
+                            }
+                            if cub > 0 && pb != nb {
+                                b_sum += cub
+                                    * edge_pair_cross(
+                                        ux, uy, vx, vy, cb.0, cb.1, cb.2, si, pbx_b, pby_b, pslb_b,
+                                        st_pb, si, axis_is_x, is_bands,
+                                    );
+                                a_sum += cub
+                                    * edge_pair_cross(
+                                        ux, uy, vx, vy, ca.0, ca.1, ca.2, si, pbx_a, pby_a, pslb_a,
+                                        st_pb, si, axis_is_x, is_bands,
+                                    );
+                            }
+                        }
+                    }
+                    if cva > 0 || cvb > 0 {
+                        for &pa in adj_slice(ord_u) {
+                            if pa == ord_v || pa == na || pa == nb {
+                                continue;
+                            }
+                            let st_pa = stage_of[pa];
+                            let (pax, pay, psla, _) = coords[pa];
+                            if cva > 0 {
+                                b_sum += cva
+                                    * edge_pair_cross(
+                                        ux, uy, vx, vy, pax, pay, psla, st_pa, ca.0, ca.1, ca.2, si,
+                                        si, axis_is_x, is_bands,
+                                    );
+                                a_sum += cva
+                                    * edge_pair_cross(
+                                        ux, uy, vx, vy, pax, pay, psla, st_pa, cb.0, cb.1, cb.2, si,
+                                        si, axis_is_x, is_bands,
+                                    );
+                            }
+                            if cvb > 0 {
+                                b_sum += cvb
+                                    * edge_pair_cross(
+                                        ux, uy, vx, vy, pax, pay, psla, st_pa, cb.0, cb.1, cb.2, si,
+                                        si, axis_is_x, is_bands,
+                                    );
+                                a_sum += cvb
+                                    * edge_pair_cross(
+                                        ux, uy, vx, vy, pax, pay, psla, st_pa, ca.0, ca.1, ca.2, si,
+                                        si, axis_is_x, is_bands,
+                                    );
+                            }
+                        }
+                    }
+                    (b_sum, a_sum)
+                };
+
+                for &ax in aff_nodes {
+                    if ax == na || ax == nb {
+                        continue;
+                    }
+                    let (_, _, sl, p_ax) = coords[ax];
+                    let slice = &grid.slices[sl];
+                    let c_ax_a = aff_na_cnt[ax];
+                    let c_ax_b = aff_nb_cnt[ax];
+                    for (q, &other) in slice.iter().enumerate() {
+                        if q == p_ax
+                            || other == na
+                            || other == nb
+                            || adj_slice(other).is_empty()
+                            || (aff_stamp[other] == stamp && q < p_ax)
+                        {
+                            continue;
+                        }
+                        let (c_ot_a, c_ot_b) = if aff_stamp[other] == stamp {
+                            (aff_na_cnt[other], aff_nb_cnt[other])
+                        } else {
+                            (0, 0)
+                        };
+                        let (db, da) =
+                            moved_edge_cross(ax, other, p_ax, q, c_ax_a, c_ax_b, c_ot_a, c_ot_b);
+                        before_cost += db;
+                        after_cost += da;
+                    }
+                }
+            }
+
+            // 3. Cached before slice crossings for na (in sl_a) and nb (in sl_b)
+            let before_na = if slice_cross_cache[na] != usize::MAX {
+                slice_cross_cache[na]
+            } else {
+                let v = sum_node_cross_in_slice(
+                    na,
+                    p_a,
+                    &grid.slices[sl_a],
+                    si,
+                    axis_is_x,
+                    coords,
+                    usize::MAX,
+                );
+                slice_cross_cache[na] = v;
+                v
+            };
+            let before_nb = if slice_cross_cache[nb] != usize::MAX {
+                slice_cross_cache[nb]
+            } else {
+                let v = sum_node_cross_in_slice(
+                    nb,
+                    p_b,
+                    &grid.slices[sl_b],
+                    si,
+                    axis_is_x,
+                    coords,
+                    usize::MAX,
+                );
+                slice_cross_cache[nb] = v;
+                v
+            };
+            before_cost += before_na + before_nb;
+            if after_cost >= before_cost {
+                return false;
+            }
+
+            // 4. After slice crossings with exact early abort
+            coords.swap(na, nb);
+            after_cost += sum_node_cross_in_slice(
+                nb,
+                p_a,
+                &grid.slices[sl_a],
+                si,
+                axis_is_x,
+                coords,
+                before_cost - after_cost,
+            );
+            if after_cost < before_cost {
+                after_cost += sum_node_cross_in_slice(
+                    na,
+                    p_b,
+                    &grid.slices[sl_b],
+                    si,
+                    axis_is_x,
+                    coords,
+                    before_cost - after_cost,
+                );
+            }
+            coords.swap(na, nb);
+
+            after_cost < before_cost
+        };
+
+        let mut stage_dirty: Vec<bool> = vec![true; stage_grids.len()];
+        let mut next_stage_dirty: Vec<bool> = vec![false; stage_grids.len()];
+
         for sweep in 0..8 {
+            let mut any_stage_changed = false;
+            next_stage_dirty.fill(false);
             let stage_order: Vec<usize> = if sweep % 2 == 0 {
                 (0..stage_grids.len()).collect()
             } else {
                 (0..stage_grids.len()).rev().collect()
             };
             for si in stage_order {
-                let coords = compute_norm_coords(&stage_grids);
+                if !stage_dirty[si] {
+                    continue;
+                }
                 let grid = &mut stage_grids[si];
                 let axis_is_x = grid.internal_dir == Direction::TD;
+                let mut slice_changed = false;
                 for sl_idx in 0..grid.slices.len() {
                     if grid.slices[sl_idx].len() < 2 {
                         continue;
@@ -745,7 +1151,7 @@ pub fn layout_banded_section<'a>(
                             let mut tot_w = 0.0_f64;
                             let (self_x, self_y, _, _) = coords[ni];
                             let self_axis = if axis_is_x { self_x } else { self_y };
-                            for &peer in &adj_list[ni] {
+                            for &peer in adj_slice(ni) {
                                 let (px, py, psl, _) = coords[peer];
                                 let peer_axis = if axis_is_x { px } else { py };
                                 let w = if stage_of[peer] != si {
@@ -768,32 +1174,35 @@ pub fn layout_banded_section<'a>(
                         .collect();
                     keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
                     let candidate: Vec<usize> = keyed.into_iter().map(|(_, _, ni)| ni).collect();
-                    let cur_cross: usize = (0..slice_len)
-                        .flat_map(|i| ((i + 1)..slice_len).map(move |j| (i, j)))
-                        .map(|(i, j)| {
-                            slice_pair_crossings(
-                                grid.slices[sl_idx][i],
-                                grid.slices[sl_idx][j],
-                                si,
-                                axis_is_x,
-                                &coords,
-                            )
-                        })
-                        .sum();
-                    let cand_cross: usize = (0..slice_len)
-                        .flat_map(|i| ((i + 1)..slice_len).map(move |j| (i, j)))
-                        .map(|(i, j)| {
-                            slice_pair_crossings(
-                                candidate[i],
-                                candidate[j],
-                                si,
-                                axis_is_x,
-                                &coords,
-                            )
-                        })
-                        .sum();
-                    if cand_cross < cur_cross {
-                        grid.slices[sl_idx] = candidate;
+                    if candidate != grid.slices[sl_idx] {
+                        let cur_cross: usize = (0..slice_len)
+                            .flat_map(|i| ((i + 1)..slice_len).map(move |j| (i, j)))
+                            .map(|(i, j)| {
+                                slice_pair_crossings(
+                                    grid.slices[sl_idx][i],
+                                    grid.slices[sl_idx][j],
+                                    si,
+                                    axis_is_x,
+                                    &coords,
+                                )
+                            })
+                            .sum();
+                        let cand_cross: usize = (0..slice_len)
+                            .flat_map(|i| ((i + 1)..slice_len).map(move |j| (i, j)))
+                            .map(|(i, j)| {
+                                slice_pair_crossings(
+                                    candidate[i],
+                                    candidate[j],
+                                    si,
+                                    axis_is_x,
+                                    &coords,
+                                )
+                            })
+                            .sum();
+                        if cand_cross < cur_cross {
+                            grid.slices[sl_idx] = candidate;
+                            slice_changed = true;
+                        }
                     }
                     // Adjacent-swap polish on strict crossing improvement
                     for _ in 0..slice_len {
@@ -806,6 +1215,7 @@ pub fn layout_banded_section<'a>(
                             if c_ba < c_ab {
                                 grid.slices[sl_idx].swap(i, i + 1);
                                 swapped = true;
+                                slice_changed = true;
                             }
                         }
                         if !swapped {
@@ -813,51 +1223,133 @@ pub fn layout_banded_section<'a>(
                         }
                     }
                 }
+                if slice_changed {
+                    any_stage_changed = true;
+                    for sl_idx in 0..stage_grids[si].slices.len() {
+                        update_slice_coords(si, sl_idx, &stage_grids[si], &mut coords);
+                    }
+                }
 
                 // For single-rank wrapped stages, allow adjacent equal-rank slices to swap
                 if single_rank_stage[si] && stage_grids[si].slices.len() >= 2 {
                     let num_sl = stage_grids[si].slices.len();
+                    let mut cur_cost = stage_cut_cost(si, &stage_grids[si], &coords);
                     for sl_idx in 0..(num_sl - 1) {
-                        let before_coords = compute_norm_coords(&stage_grids);
-                        let before_cost = stage_cut_cost(si, &stage_grids[si], &before_coords);
                         stage_grids[si].slices.swap(sl_idx, sl_idx + 1);
-                        let after_coords = compute_norm_coords(&stage_grids);
-                        let after_cost = stage_cut_cost(si, &stage_grids[si], &after_coords);
-                        if after_cost >= before_cost {
+                        update_slice_coords(si, sl_idx, &stage_grids[si], &mut coords);
+                        update_slice_coords(si, sl_idx + 1, &stage_grids[si], &mut coords);
+                        let after_cost = stage_cut_cost(si, &stage_grids[si], &coords);
+                        if after_cost < cur_cost {
+                            cur_cost = after_cost;
+                            any_stage_changed = true;
+                        } else {
                             stage_grids[si].slices.swap(sl_idx, sl_idx + 1);
+                            update_slice_coords(si, sl_idx, &stage_grids[si], &mut coords);
+                            update_slice_coords(si, sl_idx + 1, &stage_grids[si], &mut coords);
                         }
                     }
                 }
 
                 // Allow same-rank nodes inside multi-slice stages to swap across chunks
-                if stage_grids[si].slices.len() >= 2 {
-                    let num_sl = stage_grids[si].slices.len();
+                let num_sl = stage_grids[si].slices.len();
+                if num_sl >= 2 && (nodes.len() < 100 || num_sl < 4 || sweep < 2) {
+                    for sl in &stage_grids[si].slices {
+                        for &ni in sl {
+                            slice_cross_cache[ni] = usize::MAX;
+                        }
+                    }
                     for sl_a in 0..num_sl {
                         for p_a in 0..stage_grids[si].slices[sl_a].len() {
                             for sl_b in (sl_a + 1)..num_sl {
                                 for p_b in 0..stage_grids[si].slices[sl_b].len() {
                                     let na = stage_grids[si].slices[sl_a][p_a];
                                     let nb = stage_grids[si].slices[sl_b][p_b];
-                                    if nodes[na].rank != nodes[nb].rank {
+                                    if nodes[na].rank != nodes[nb].rank
+                                        || (adj_slice(na).is_empty() && adj_slice(nb).is_empty())
+                                    {
                                         continue;
                                     }
-                                    let before_coords = compute_norm_coords(&stage_grids);
-                                    let before_cost =
-                                        stage_cut_cost(si, &stage_grids[si], &before_coords);
-                                    stage_grids[si].slices[sl_a][p_a] = nb;
-                                    stage_grids[si].slices[sl_b][p_b] = na;
-                                    let after_coords = compute_norm_coords(&stage_grids);
-                                    let after_cost =
-                                        stage_cut_cost(si, &stage_grids[si], &after_coords);
-                                    if after_cost >= before_cost {
-                                        stage_grids[si].slices[sl_a][p_a] = na;
-                                        stage_grids[si].slices[sl_b][p_b] = nb;
+                                    cur_aff_stamp += 1;
+                                    let st = cur_aff_stamp;
+                                    aff_list.clear();
+                                    affected_stamp[na] = st;
+                                    aff_na_cnt[na] = 0;
+                                    aff_nb_cnt[na] = 0;
+                                    aff_list.push(na);
+                                    if na != nb {
+                                        affected_stamp[nb] = st;
+                                        aff_na_cnt[nb] = 0;
+                                        aff_nb_cnt[nb] = 0;
+                                        aff_list.push(nb);
+                                    }
+                                    for &p in adj_slice(na) {
+                                        if stage_of[p] == si {
+                                            if affected_stamp[p] != st {
+                                                affected_stamp[p] = st;
+                                                aff_na_cnt[p] = 0;
+                                                aff_nb_cnt[p] = 0;
+                                                aff_list.push(p);
+                                            }
+                                            aff_na_cnt[p] += 1;
+                                        }
+                                    }
+                                    for &p in adj_slice(nb) {
+                                        if stage_of[p] == si {
+                                            if affected_stamp[p] != st {
+                                                affected_stamp[p] = st;
+                                                aff_na_cnt[p] = 0;
+                                                aff_nb_cnt[p] = 0;
+                                                aff_list.push(p);
+                                            }
+                                            aff_nb_cnt[p] += 1;
+                                        }
+                                    }
+                                    if swap_pair_improves(
+                                        si,
+                                        &stage_grids[si],
+                                        &mut coords,
+                                        sl_a,
+                                        p_a,
+                                        sl_b,
+                                        p_b,
+                                        na,
+                                        nb,
+                                        &affected_stamp,
+                                        &aff_list,
+                                        &aff_na_cnt,
+                                        &aff_nb_cnt,
+                                        st,
+                                        &mut slice_cross_cache,
+                                    ) {
+                                        stage_grids[si].slices[sl_a][p_a] = nb;
+                                        stage_grids[si].slices[sl_b][p_b] = na;
+                                        coords.swap(na, nb);
+                                        for sl in &stage_grids[si].slices {
+                                            for &ni in sl {
+                                                slice_cross_cache[ni] = usize::MAX;
+                                            }
+                                        }
+                                        any_stage_changed = true;
+                                        slice_changed = true;
                                     }
                                 }
                             }
                         }
                     }
                 }
+                if slice_changed || (single_rank_stage[si] && any_stage_changed) {
+                    next_stage_dirty[si] = true;
+                    if si > 0 {
+                        next_stage_dirty[si - 1] = true;
+                    }
+                    if si + 1 < next_stage_dirty.len() {
+                        next_stage_dirty[si + 1] = true;
+                    }
+                }
+            }
+            std::mem::swap(&mut stage_dirty, &mut next_stage_dirty);
+            if sweep >= 1 && !any_stage_changed {
+                break;
             }
         }
     }
@@ -1569,9 +2061,7 @@ pub fn layout_banded_section<'a>(
             add_port_req(
                 ni,
                 PortReq {
-                    kind: PortReqKind::Start {
-                        node_id: n.raw.id.clone(),
-                    },
+                    kind: PortReqKind::Start,
                     side: Side::Left,
                     peer_pos: n.cy,
                 },
@@ -2098,7 +2588,8 @@ pub fn layout_banded_section<'a>(
         );
     }
 
-    let mut port_coord: BTreeMap<String, Point> = BTreeMap::new();
+    let mut edge_pc: Vec<[Option<Point>; 2]> = vec![[None, None]; merged_edges.len()];
+    let mut start_pc: Vec<Option<Point>> = vec![None; nodes.len()];
     for ((ni, side), reqs) in &mut port_groups {
         let n = &nodes[*ni];
         reqs.sort_by(|a, b| {
@@ -2142,21 +2633,25 @@ pub fn layout_banded_section<'a>(
                 },
             };
             match &req.kind {
-                PortReqKind::Start { node_id } => {
-                    port_coord.insert(format!("start:{node_id}"), coord);
+                PortReqKind::Start => {
+                    start_pc[*ni] = Some(coord);
                 }
                 PortReqKind::Edge { ce_idx, role, .. } => {
-                    port_coord.insert(format!("{ce_idx}:{role}"), coord);
+                    let r_idx = if *role == "from" { 0 } else { 1 };
+                    edge_pc[*ce_idx][r_idx] = Some(coord);
                 }
             }
         }
     }
 
+    let node_rects: Vec<Rect> = nodes.iter().map(node_rect).collect();
+
     let port_clear_on_side = |ni: usize,
                               side: Side,
-                              skip_keys: &BTreeSet<String>,
+                              skip_edges: &[(usize, usize)],
                               coord_pos: f64,
-                              port_coord_ref: &BTreeMap<String, Point>|
+                              epc: &[[Option<Point>; 2]],
+                              spc: &[Option<Point>]|
      -> bool {
         let Some(&gi) = port_group_idx.get(&(ni, side)) else {
             return true;
@@ -2164,14 +2659,17 @@ pub fn layout_banded_section<'a>(
         let reqs = &port_groups[gi].1;
         let is_horiz_side = side == Side::Top || side == Side::Bottom;
         for r in reqs {
-            let k = match &r.kind {
-                PortReqKind::Start { node_id } => format!("start:{node_id}"),
-                PortReqKind::Edge { ce_idx, role, .. } => format!("{ce_idx}:{role}"),
+            let pt_opt = match &r.kind {
+                PortReqKind::Start { .. } => spc[ni],
+                PortReqKind::Edge { ce_idx, role, .. } => {
+                    let r_idx = if *role == "from" { 0 } else { 1 };
+                    if skip_edges.iter().any(|&(sc, sr)| sc == *ce_idx && sr == r_idx) {
+                        continue;
+                    }
+                    epc[*ce_idx][r_idx]
+                }
             };
-            if skip_keys.contains(&k) {
-                continue;
-            }
-            if let Some(pt) = port_coord_ref.get(&k) {
+            if let Some(pt) = pt_opt {
                 let c = if is_horiz_side { pt.x } else { pt.y };
                 if (c - coord_pos).abs() < 14.0 {
                     return false;
@@ -2182,6 +2680,7 @@ pub fn layout_banded_section<'a>(
     };
 
     let mut straight_snapped_ids: BTreeSet<usize> = BTreeSet::new();
+    let mut node_snap_grid = GridIndex::from_rects(&node_rects);
 
     // 1. Joint bidirectional opposing-pair alignment snap
     let eligible_indices: Vec<usize> = band_edges
@@ -2195,6 +2694,14 @@ pub fn layout_banded_section<'a>(
         })
         .map(|(i, _)| i)
         .collect();
+    let mut eligible_by_pair: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    for (pos, &idx) in eligible_indices.iter().enumerate() {
+        let be = &band_edges[idx];
+        eligible_by_pair
+            .entry((be.u_idx, be.v_idx))
+            .or_default()
+            .push(pos);
+    }
 
     for i in 0..eligible_indices.len() {
         let idx1 = eligible_indices[i];
@@ -2204,10 +2711,10 @@ pub fn layout_banded_section<'a>(
         }
         let u1 = band_edges[idx1].u_idx;
         let v1 = band_edges[idx1].v_idx;
-        let found_j = (i + 1..eligible_indices.len()).find(|&j| {
-            let idx2 = eligible_indices[j];
-            let e2 = &band_edges[idx2];
-            !straight_snapped_ids.contains(&e2.ce.idx) && e2.u_idx == v1 && e2.v_idx == u1
+        let found_j = eligible_by_pair.get(&(v1, u1)).and_then(|cands| {
+            cands.iter().copied().find(|&j| {
+                j > i && !straight_snapped_ids.contains(&band_edges[eligible_indices[j]].ce.idx)
+            })
         });
         let Some(j) = found_j else {
             continue;
@@ -2221,16 +2728,16 @@ pub fn layout_banded_section<'a>(
         let Some(&(fs2, ts2)) = edge_ports.get(&e2_ce_idx) else {
             continue;
         };
-        let Some(&pf1) = port_coord.get(&format!("{e1_ce_idx}:from")) else {
+        let Some(pf1) = edge_pc[e1_ce_idx][0] else {
             continue;
         };
-        let Some(&pt1) = port_coord.get(&format!("{e1_ce_idx}:to")) else {
+        let Some(pt1) = edge_pc[e1_ce_idx][1] else {
             continue;
         };
-        let Some(&pf2) = port_coord.get(&format!("{e2_ce_idx}:from")) else {
+        let Some(pf2) = edge_pc[e2_ce_idx][0] else {
             continue;
         };
-        let Some(&pt2) = port_coord.get(&format!("{e2_ce_idx}:to")) else {
+        let Some(pt2) = edge_pc[e2_ce_idx][1] else {
             continue;
         };
 
@@ -2258,18 +2765,8 @@ pub fn layout_banded_section<'a>(
             if ov_max - ov_min >= 24.0 {
                 let mid = (ov_min + ov_max) / 2.0;
                 let gap = 28.0_f64.min(20.0_f64.max(round4((ov_max - ov_min) * 0.4)));
-                let skip_u: BTreeSet<String> = [
-                    format!("{e1_ce_idx}:from"),
-                    format!("{e2_ce_idx}:to"),
-                ]
-                .into_iter()
-                .collect();
-                let skip_v: BTreeSet<String> = [
-                    format!("{e1_ce_idx}:to"),
-                    format!("{e2_ce_idx}:from"),
-                ]
-                .into_iter()
-                .collect();
+                let skip_u = [(e1_ce_idx, 0usize), (e2_ce_idx, 1usize)];
+                let skip_v = [(e1_ce_idx, 1usize), (e2_ce_idx, 0usize)];
                 let e1_left = pf1.x + pt1.x <= pf2.x + pt2.x;
                 for shift in [0.0, -12.0, 12.0, -24.0, 24.0] {
                     let c_left = round4(mid + shift - gap / 2.0);
@@ -2291,22 +2788,18 @@ pub fn layout_banded_section<'a>(
                         x2: c2,
                         y2: pt2.y,
                     };
-                    let clear_nodes = !nodes.iter().enumerate().any(|(k, n)| {
-                        k != u1
-                            && k != v1
-                            && (seg_intersects_rect(s1, node_rect(n), 6.0)
-                                || seg_intersects_rect(s2, node_rect(n), 6.0))
-                    });
+                    let clear_nodes = !node_snap_grid.any_seg_pierces_rect(s1, Some(u1), Some(v1), &node_rects, 6.0)
+                        && !node_snap_grid.any_seg_pierces_rect(s2, Some(u1), Some(v1), &node_rects, 6.0);
                     if clear_nodes
-                        && port_clear_on_side(u1, fs1, &skip_u, c1, &port_coord)
-                        && port_clear_on_side(u1, ts2, &skip_u, c2, &port_coord)
-                        && port_clear_on_side(v1, ts1, &skip_v, c1, &port_coord)
-                        && port_clear_on_side(v1, fs2, &skip_v, c2, &port_coord)
+                        && port_clear_on_side(u1, fs1, &skip_u, c1, &edge_pc, &start_pc)
+                        && port_clear_on_side(u1, ts2, &skip_u, c2, &edge_pc, &start_pc)
+                        && port_clear_on_side(v1, ts1, &skip_v, c1, &edge_pc, &start_pc)
+                        && port_clear_on_side(v1, fs2, &skip_v, c2, &edge_pc, &start_pc)
                     {
-                        port_coord.get_mut(&format!("{e1_ce_idx}:from")).unwrap().x = c1;
-                        port_coord.get_mut(&format!("{e1_ce_idx}:to")).unwrap().x = c1;
-                        port_coord.get_mut(&format!("{e2_ce_idx}:from")).unwrap().x = c2;
-                        port_coord.get_mut(&format!("{e2_ce_idx}:to")).unwrap().x = c2;
+                        edge_pc[e1_ce_idx][0].as_mut().unwrap().x = c1;
+                        edge_pc[e1_ce_idx][1].as_mut().unwrap().x = c1;
+                        edge_pc[e2_ce_idx][0].as_mut().unwrap().x = c2;
+                        edge_pc[e2_ce_idx][1].as_mut().unwrap().x = c2;
                         straight_snapped_ids.insert(e1_ce_idx);
                         straight_snapped_ids.insert(e2_ce_idx);
                         break;
@@ -2319,18 +2812,8 @@ pub fn layout_banded_section<'a>(
             if ov_max - ov_min >= 24.0 {
                 let mid = (ov_min + ov_max) / 2.0;
                 let gap = 26.0_f64.min(18.0_f64.max(round4((ov_max - ov_min) * 0.4)));
-                let skip_u: BTreeSet<String> = [
-                    format!("{e1_ce_idx}:from"),
-                    format!("{e2_ce_idx}:to"),
-                ]
-                .into_iter()
-                .collect();
-                let skip_v: BTreeSet<String> = [
-                    format!("{e1_ce_idx}:to"),
-                    format!("{e2_ce_idx}:from"),
-                ]
-                .into_iter()
-                .collect();
+                let skip_u = [(e1_ce_idx, 0usize), (e2_ce_idx, 1usize)];
+                let skip_v = [(e1_ce_idx, 1usize), (e2_ce_idx, 0usize)];
                 let e1_top = pf1.y + pt1.y <= pf2.y + pt2.y;
                 for shift in [0.0, -10.0, 10.0, -20.0, 20.0] {
                     let c_top = round4(mid + shift - gap / 2.0);
@@ -2352,22 +2835,18 @@ pub fn layout_banded_section<'a>(
                         x2: pt2.x,
                         y2: c2,
                     };
-                    let clear_nodes = !nodes.iter().enumerate().any(|(k, n)| {
-                        k != u1
-                            && k != v1
-                            && (seg_intersects_rect(s1, node_rect(n), 6.0)
-                                || seg_intersects_rect(s2, node_rect(n), 6.0))
-                    });
+                    let clear_nodes = !node_snap_grid.any_seg_pierces_rect(s1, Some(u1), Some(v1), &node_rects, 6.0)
+                        && !node_snap_grid.any_seg_pierces_rect(s2, Some(u1), Some(v1), &node_rects, 6.0);
                     if clear_nodes
-                        && port_clear_on_side(u1, fs1, &skip_u, c1, &port_coord)
-                        && port_clear_on_side(u1, ts2, &skip_u, c2, &port_coord)
-                        && port_clear_on_side(v1, ts1, &skip_v, c1, &port_coord)
-                        && port_clear_on_side(v1, fs2, &skip_v, c2, &port_coord)
+                        && port_clear_on_side(u1, fs1, &skip_u, c1, &edge_pc, &start_pc)
+                        && port_clear_on_side(u1, ts2, &skip_u, c2, &edge_pc, &start_pc)
+                        && port_clear_on_side(v1, ts1, &skip_v, c1, &edge_pc, &start_pc)
+                        && port_clear_on_side(v1, fs2, &skip_v, c2, &edge_pc, &start_pc)
                     {
-                        port_coord.get_mut(&format!("{e1_ce_idx}:from")).unwrap().y = c1;
-                        port_coord.get_mut(&format!("{e1_ce_idx}:to")).unwrap().y = c1;
-                        port_coord.get_mut(&format!("{e2_ce_idx}:from")).unwrap().y = c2;
-                        port_coord.get_mut(&format!("{e2_ce_idx}:to")).unwrap().y = c2;
+                        edge_pc[e1_ce_idx][0].as_mut().unwrap().y = c1;
+                        edge_pc[e1_ce_idx][1].as_mut().unwrap().y = c1;
+                        edge_pc[e2_ce_idx][0].as_mut().unwrap().y = c2;
+                        edge_pc[e2_ce_idx][1].as_mut().unwrap().y = c2;
                         straight_snapped_ids.insert(e1_ce_idx);
                         straight_snapped_ids.insert(e2_ce_idx);
                         break;
@@ -2384,10 +2863,7 @@ pub fn layout_banded_section<'a>(
         .filter(|&bi| !straight_snapped_ids.contains(&band_edges[bi].ce.idx))
         .map(|bi| {
             let idx = band_edges[bi].ce.idx;
-            let delta = match (
-                port_coord.get(&format!("{idx}:from")),
-                port_coord.get(&format!("{idx}:to")),
-            ) {
+            let delta = match (edge_pc[idx][0], edge_pc[idx][1]) {
                 (Some(pf), Some(pt)) => (pf.x - pt.x).hypot(pf.y - pt.y),
                 _ => 9999.0,
             };
@@ -2403,10 +2879,10 @@ pub fn layout_banded_section<'a>(
         let Some(&(from_side, to_side)) = edge_ports.get(&ce_idx) else {
             continue;
         };
-        let Some(&p_from) = port_coord.get(&format!("{ce_idx}:from")) else {
+        let Some(p_from) = edge_pc[ce_idx][0] else {
             continue;
         };
-        let Some(&p_to) = port_coord.get(&format!("{ce_idx}:to")) else {
+        let Some(p_to) = edge_pc[ce_idx][1] else {
             continue;
         };
         let vert_opp = matches!(
@@ -2417,8 +2893,8 @@ pub fn layout_banded_section<'a>(
             (from_side, to_side),
             (Side::Right, Side::Left) | (Side::Left, Side::Right)
         );
-        let skip_from: BTreeSet<String> = [format!("{ce_idx}:from")].into_iter().collect();
-        let skip_to: BTreeSet<String> = [format!("{ce_idx}:to")].into_iter().collect();
+        let skip_from = [(ce_idx, 0usize)];
+        let skip_to = [(ce_idx, 1usize)];
         let nu = &nodes[ui];
         let nv = &nodes[vi];
 
@@ -2451,15 +2927,13 @@ pub fn layout_banded_section<'a>(
                         x2: snap_x,
                         y2: p_to.y,
                     };
-                    let clear_nodes = !nodes.iter().enumerate().any(|(k, n)| {
-                        k != ui && k != vi && seg_intersects_rect(straight_seg, node_rect(n), 6.0)
-                    });
+                    let clear_nodes = !node_snap_grid.any_seg_pierces_rect(straight_seg, Some(ui), Some(vi), &node_rects, 6.0);
                     if clear_nodes
-                        && port_clear_on_side(ui, from_side, &skip_from, snap_x, &port_coord)
-                        && port_clear_on_side(vi, to_side, &skip_to, snap_x, &port_coord)
+                        && port_clear_on_side(ui, from_side, &skip_from, snap_x, &edge_pc, &start_pc)
+                        && port_clear_on_side(vi, to_side, &skip_to, snap_x, &edge_pc, &start_pc)
                     {
-                        port_coord.get_mut(&format!("{ce_idx}:from")).unwrap().x = snap_x;
-                        port_coord.get_mut(&format!("{ce_idx}:to")).unwrap().x = snap_x;
+                        edge_pc[ce_idx][0].as_mut().unwrap().x = snap_x;
+                        edge_pc[ce_idx][1].as_mut().unwrap().x = snap_x;
                         straight_snapped_ids.insert(ce_idx);
                         break;
                     }
@@ -2494,15 +2968,13 @@ pub fn layout_banded_section<'a>(
                         x2: p_to.x,
                         y2: snap_y,
                     };
-                    let clear_nodes = !nodes.iter().enumerate().any(|(k, n)| {
-                        k != ui && k != vi && seg_intersects_rect(straight_seg, node_rect(n), 6.0)
-                    });
+                    let clear_nodes = !node_snap_grid.any_seg_pierces_rect(straight_seg, Some(ui), Some(vi), &node_rects, 6.0);
                     if clear_nodes
-                        && port_clear_on_side(ui, from_side, &skip_from, snap_y, &port_coord)
-                        && port_clear_on_side(vi, to_side, &skip_to, snap_y, &port_coord)
+                        && port_clear_on_side(ui, from_side, &skip_from, snap_y, &edge_pc, &start_pc)
+                        && port_clear_on_side(vi, to_side, &skip_to, snap_y, &edge_pc, &start_pc)
                     {
-                        port_coord.get_mut(&format!("{ce_idx}:from")).unwrap().y = snap_y;
-                        port_coord.get_mut(&format!("{ce_idx}:to")).unwrap().y = snap_y;
+                        edge_pc[ce_idx][0].as_mut().unwrap().y = snap_y;
+                        edge_pc[ce_idx][1].as_mut().unwrap().y = snap_y;
                         straight_snapped_ids.insert(ce_idx);
                         break;
                     }
@@ -2547,8 +3019,8 @@ pub fn layout_banded_section<'a>(
             .iter()
             .map(|&bi| {
                 let idx = band_edges[bi].ce.idx;
-                let pf = port_coord[&format!("{idx}:from")];
-                let pt = port_coord[&format!("{idx}:to")];
+                let pf = edge_pc[idx][0].unwrap();
+                let pt = edge_pc[idx][1].unwrap();
                 let (fs, ts) = edge_ports[&idx];
                 let cf = if horiz_gutter { pf.x } else { pf.y };
                 let ct = if horiz_gutter { pt.x } else { pt.y };
@@ -2758,11 +3230,6 @@ pub fn layout_banded_section<'a>(
         for (&k, &v) in &intra_gutter_tracks {
             track_lookup.insert(k, v);
         }
-        let ce_to_band: BTreeMap<usize, usize> = band_edges
-            .iter()
-            .enumerate()
-            .map(|(bi, be)| (be.ce.idx, bi))
-            .collect();
         for ((_, side), reqs) in &port_groups {
             let is_horiz_side = *side == Side::Top || *side == Side::Bottom;
             let mut items: Vec<(usize, &'static str, f64, f64, f64)> = Vec::new();
@@ -2774,12 +3241,12 @@ pub fn layout_banded_section<'a>(
                     let Some(&tk) = track_lookup.get(&ce_idx) else {
                         continue;
                     };
-                    let other_role = if role == "from" { "to" } else { "from" };
-                    let p_self = port_coord[&format!("{ce_idx}:{role}")];
-                    let p_other = port_coord[&format!("{ce_idx}:{other_role}")];
+                    let self_idx = if role == "from" { 0 } else { 1 };
+                    let other_idx = 1 - self_idx;
+                    let p_self = edge_pc[ce_idx][self_idx].unwrap();
+                    let p_other = edge_pc[ce_idx][other_idx].unwrap();
                     let cur_pos = if is_horiz_side { p_self.x } else { p_self.y };
                     let other_pos = if is_horiz_side { p_other.x } else { p_other.y };
-                    let _ = ce_to_band.get(&ce_idx);
                     items.push((ce_idx, role, cur_pos, other_pos, tk));
                 }
             }
@@ -2835,7 +3302,8 @@ pub fn layout_banded_section<'a>(
             }
             for (slot_idx, &item_idx) in perm.iter().enumerate() {
                 let (ce_idx, role, _, _, _) = items[item_idx];
-                if let Some(pt) = port_coord.get_mut(&format!("{ce_idx}:{role}")) {
+                let r_idx = if role == "from" { 0 } else { 1 };
+                if let Some(pt) = edge_pc[ce_idx][r_idx].as_mut() {
                     if is_horiz_side {
                         pt.x = slots[slot_idx];
                     } else {
@@ -2931,8 +3399,8 @@ pub fn layout_banded_section<'a>(
     for be in &band_edges {
         if let Some(&gp) = intra_gutter_tracks.get(&be.ce.idx) {
             let si = stage_of[be.u_idx];
-            let pf = port_coord[&format!("{}:from", be.ce.idx)];
-            let pt = port_coord[&format!("{}:to", be.ce.idx)];
+            let pf = edge_pc[be.ce.idx][0].unwrap();
+            let pt = edge_pc[be.ce.idx][1].unwrap();
             let horiz = stage_grids[si].internal_dir == Direction::TD;
             let is_gap_coord = if is_bands { horiz } else { !horiz };
             let (pa, pb) = if horiz { (pf.x, pt.x) } else { (pf.y, pt.y) };
@@ -2951,7 +3419,7 @@ pub fn layout_banded_section<'a>(
             be.ce.kind,
             EdgeKind::Adjacent | EdgeKind::Bus | EdgeKind::SameRankNonAdjacent
         ) {
-            if let Some(pf) = port_coord.get(&format!("{}:from", be.ce.idx)) {
+            if let Some(pf) = edge_pc[be.ce.idx][0] {
                 let su = stage_of[be.u_idx];
                 let sr_u = stage_rects[su];
                 used_detour_lanes[su].push(SpanSlot {
@@ -2964,7 +3432,7 @@ pub fn layout_banded_section<'a>(
                     },
                 });
             }
-            if let Some(pt) = port_coord.get(&format!("{}:to", be.ce.idx)) {
+            if let Some(pt) = edge_pc[be.ce.idx][1] {
                 let sv = stage_of[be.v_idx];
                 let sr_v = stage_rects[sv];
                 used_detour_lanes[sv].push(SpanSlot {
@@ -2987,11 +3455,7 @@ pub fn layout_banded_section<'a>(
                                 target_cross: Option<f64>|
      -> (Vec<Point>, f64) {
         let node = &nodes[node_idx];
-        let siblings: Vec<&LayoutNode> = stages[stage_idx]
-            .iter()
-            .filter(|&&s| s != node_idx)
-            .map(|&s| &nodes[s])
-            .collect();
+        let stage_members = &stages[stage_idx];
         let grid = &stage_grids[stage_idx];
         let sl_idx = sub_slice_of[node_idx];
 
@@ -3002,10 +3466,11 @@ pub fn layout_banded_section<'a>(
                 x2: p_start.x,
                 y2: toward_end,
             };
-            let blockers: Vec<&LayoutNode> = siblings
+            let blockers: Vec<&LayoutNode> = stage_members
                 .iter()
                 .copied()
-                .filter(|s| seg_intersects_rect(seg, node_rect(s), 6.0))
+                .filter(|&s| s != node_idx && seg_intersects_rect(seg, node_rects[s], 6.0))
+                .map(|s| &nodes[s])
                 .collect();
             if blockers.is_empty() {
                 return (Vec::new(), p_start.x);
@@ -3050,17 +3515,18 @@ pub fn layout_banded_section<'a>(
                     } else {
                         gy <= p_start.y - 4.0
                     }))
-                    && !siblings.iter().any(|s| {
-                        seg_intersects_rect(
-                            Seg {
-                                x1: p_start.x,
-                                y1: p_start.y,
-                                x2: p_start.x,
-                                y2: gy,
-                            },
-                            node_rect(s),
-                            4.0,
-                        )
+                    && !stage_members.iter().any(|&s| {
+                        s != node_idx
+                            && seg_intersects_rect(
+                                Seg {
+                                    x1: p_start.x,
+                                    y1: p_start.y,
+                                    x2: p_start.x,
+                                    y2: gy,
+                                },
+                                node_rects[s],
+                                4.0,
+                            )
                     })
             };
             let sr = stage_rects[stage_idx];
@@ -3072,10 +3538,13 @@ pub fn layout_banded_section<'a>(
             }
             let min_y = p_start.y.min(toward_end);
             let max_y = p_start.y.max(toward_end);
-            let mut sorted_blockers: Vec<&LayoutNode> = siblings
+            let mut sorted_blockers: Vec<&LayoutNode> = stage_members
                 .iter()
                 .copied()
-                .filter(|s| (s.y + s.h).min(max_y) > s.y.max(min_y))
+                .filter(|&s| {
+                    s != node_idx && (nodes[s].y + nodes[s].h).min(max_y) > nodes[s].y.max(min_y)
+                })
+                .map(|s| &nodes[s])
                 .collect();
             sorted_blockers.sort_by(|a, b| a.x.total_cmp(&b.x));
             for bi in 0..sorted_blockers.len().saturating_sub(1) {
@@ -3098,26 +3567,27 @@ pub fn layout_banded_section<'a>(
                 da.total_cmp(&db)
             });
             let valid_best_x_at = |gy: f64, cx: f64| -> bool {
-                !siblings.iter().any(|s| {
-                    seg_intersects_rect(
-                        Seg {
-                            x1: p_start.x,
-                            y1: gy,
-                            x2: cx,
-                            y2: gy,
-                        },
-                        node_rect(s),
-                        4.0,
-                    ) || seg_intersects_rect(
-                        Seg {
-                            x1: cx,
-                            y1: gy,
-                            x2: cx,
-                            y2: toward_end,
-                        },
-                        node_rect(s),
-                        4.0,
-                    )
+                !stage_members.iter().any(|&s| {
+                    s != node_idx
+                        && (seg_intersects_rect(
+                            Seg {
+                                x1: p_start.x,
+                                y1: gy,
+                                x2: cx,
+                                y2: gy,
+                            },
+                            node_rects[s],
+                            4.0,
+                        ) || seg_intersects_rect(
+                            Seg {
+                                x1: cx,
+                                y1: gy,
+                                x2: cx,
+                                y2: toward_end,
+                            },
+                            node_rects[s],
+                            4.0,
+                        ))
                 })
             };
 
@@ -3218,10 +3688,11 @@ pub fn layout_banded_section<'a>(
             x2: toward_end,
             y2: p_start.y,
         };
-        let blockers: Vec<&LayoutNode> = siblings
+        let blockers: Vec<&LayoutNode> = stage_members
             .iter()
             .copied()
-            .filter(|s| seg_intersects_rect(seg, node_rect(s), 6.0))
+            .filter(|&s| s != node_idx && seg_intersects_rect(seg, node_rects[s], 6.0))
+            .map(|s| &nodes[s])
             .collect();
         if blockers.is_empty() {
             return (Vec::new(), p_start.y);
@@ -3266,17 +3737,18 @@ pub fn layout_banded_section<'a>(
                 } else {
                     gx <= p_start.x - 4.0
                 }))
-                && !siblings.iter().any(|s| {
-                    seg_intersects_rect(
-                        Seg {
-                            x1: p_start.x,
-                            y1: p_start.y,
-                            x2: gx,
-                            y2: p_start.y,
-                        },
-                        node_rect(s),
-                        4.0,
-                    )
+                && !stage_members.iter().any(|&s| {
+                    s != node_idx
+                        && seg_intersects_rect(
+                            Seg {
+                                x1: p_start.x,
+                                y1: p_start.y,
+                                x2: gx,
+                                y2: p_start.y,
+                            },
+                            node_rects[s],
+                            4.0,
+                        )
                 })
         };
         let sr = stage_rects[stage_idx];
@@ -3291,10 +3763,13 @@ pub fn layout_banded_section<'a>(
         }
         let min_x = p_start.x.min(toward_end);
         let max_x = p_start.x.max(toward_end);
-        let mut sorted_blockers: Vec<&LayoutNode> = siblings
+        let mut sorted_blockers: Vec<&LayoutNode> = stage_members
             .iter()
             .copied()
-            .filter(|s| (s.x + s.w).min(max_x) > s.x.max(min_x))
+            .filter(|&s| {
+                s != node_idx && (nodes[s].x + nodes[s].w).min(max_x) > nodes[s].x.max(min_x)
+            })
+            .map(|s| &nodes[s])
             .collect();
         sorted_blockers.sort_by(|a, b| a.y.total_cmp(&b.y));
         for bi in 0..sorted_blockers.len().saturating_sub(1) {
@@ -3316,26 +3791,27 @@ pub fn layout_banded_section<'a>(
             da.total_cmp(&db)
         });
         let valid_best_y_at = |gx: f64, cy: f64| -> bool {
-            !siblings.iter().any(|s| {
-                seg_intersects_rect(
-                    Seg {
-                        x1: gx,
-                        y1: p_start.y,
-                        x2: gx,
-                        y2: cy,
-                    },
-                    node_rect(s),
-                    4.0,
-                ) || seg_intersects_rect(
-                    Seg {
-                        x1: gx,
-                        y1: cy,
-                        x2: toward_end,
-                        y2: cy,
-                    },
-                    node_rect(s),
-                    4.0,
-                )
+            !stage_members.iter().any(|&s| {
+                s != node_idx
+                    && (seg_intersects_rect(
+                        Seg {
+                            x1: gx,
+                            y1: p_start.y,
+                            x2: gx,
+                            y2: cy,
+                        },
+                        node_rects[s],
+                        4.0,
+                    ) || seg_intersects_rect(
+                        Seg {
+                            x1: gx,
+                            y1: cy,
+                            x2: toward_end,
+                            y2: cy,
+                        },
+                        node_rects[s],
+                        4.0,
+                    ))
             })
         };
 
@@ -3446,7 +3922,7 @@ pub fn layout_banded_section<'a>(
             let bus_track = be.ce.bus_track.unwrap_or(0);
             let bus_x = bus_coord_map[&be.ce.idx];
             if !be.ce.bus_direct_from {
-                let p_from = port_coord[&format!("{}:from", be.ce.idx)];
+                let p_from = edge_pc[be.ce.idx][0].unwrap();
                 let (strip_id, base_y, dir_sign) = if su == 0 {
                     (-1, stage_rects[0].y - 12.0, -1.0)
                 } else if su + 1 == stages.len() {
@@ -3470,7 +3946,7 @@ pub fn layout_banded_section<'a>(
                     });
             }
             if !be.ce.bus_direct_to {
-                let p_to = port_coord[&format!("{}:to", be.ce.idx)];
+                let p_to = edge_pc[be.ce.idx][1].unwrap();
                 let (strip_id, base_y, dir_sign) = if sv == 0 {
                     (-1, stage_rects[0].y - 12.0, -1.0)
                 } else if sv + 1 == stages.len() {
@@ -3555,7 +4031,7 @@ pub fn layout_banded_section<'a>(
             let bus_track = be.ce.bus_track.unwrap_or(0);
             let bus_y = bus_coord_map[&be.ce.idx];
             if !be.ce.bus_direct_from {
-                let p_from = port_coord[&format!("{}:from", be.ce.idx)];
+                let p_from = edge_pc[be.ce.idx][0].unwrap();
                 let wall = col_bus_exit_wall
                     .get(&(be.ce.idx, "out"))
                     .copied()
@@ -3579,7 +4055,7 @@ pub fn layout_banded_section<'a>(
                     });
             }
             if !be.ce.bus_direct_to {
-                let p_to = port_coord[&format!("{}:to", be.ce.idx)];
+                let p_to = edge_pc[be.ce.idx][1].unwrap();
                 let wall = col_bus_exit_wall
                     .get(&(be.ce.idx, "in"))
                     .copied()
@@ -3658,8 +4134,24 @@ pub fn layout_banded_section<'a>(
     let mut intra_skip_top_counter: Vec<usize> = vec![0; stages.len()];
     let mut intra_skip_left_counter: Vec<usize> = vec![0; stages.len()];
     let mut intra_skip_right_counter: Vec<usize> = vec![0; stages.len()];
+    let stage_bounds: Vec<(f64, f64, f64, f64)> = stages
+        .iter()
+        .map(|st| {
+            let mut min_l = f64::INFINITY;
+            let mut min_t = f64::INFINITY;
+            let mut max_r = f64::NEG_INFINITY;
+            let mut max_b = f64::NEG_INFINITY;
+            for &ni in st {
+                let r = node_rects[ni];
+                min_l = min_l.min(r.x);
+                min_t = min_t.min(r.y);
+                max_r = max_r.max(r.x + r.w);
+                max_b = max_b.max(r.y + r.h);
+            }
+            (min_l, min_t, max_r, max_b)
+        })
+        .collect();
     let mut routes: Vec<EdgeRoute> = Vec::with_capacity(band_edges.len());
-    let empty_skip: BTreeSet<String> = BTreeSet::new();
 
     for be in band_edges {
         let ce = be.ce;
@@ -3674,7 +4166,7 @@ pub fn layout_banded_section<'a>(
             let sx = sx_cands
                 .iter()
                 .copied()
-                .find(|&cx| port_clear_on_side(ui, Side::Top, &empty_skip, cx, &port_coord))
+                .find(|&cx| port_clear_on_side(ui, Side::Top, &[], cx, &edge_pc, &start_pc))
                 .unwrap_or(sx_cands[0]);
             let ry_cands: Vec<f64> = [12.0, 20.0, 28.0, n.h - 12.0]
                 .into_iter()
@@ -3683,7 +4175,7 @@ pub fn layout_banded_section<'a>(
             let ry = ry_cands
                 .iter()
                 .copied()
-                .find(|&cy| port_clear_on_side(ui, Side::Right, &empty_skip, cy, &port_coord))
+                .find(|&cy| port_clear_on_side(ui, Side::Right, &[], cy, &edge_pc, &start_pc))
                 .unwrap_or(ry_cands[0]);
             let tx = round4(n.x + n.w * 0.88);
             let top_y = round4(n.y - 22.0);
@@ -3704,8 +4196,8 @@ pub fn layout_banded_section<'a>(
                 },
             ]
         } else {
-            let p_from = port_coord[&format!("{}:from", ce.idx)];
-            let p_to = port_coord[&format!("{}:to", ce.idx)];
+            let p_from = edge_pc[ce.idx][0].unwrap();
+            let p_to = edge_pc[ce.idx][1].unwrap();
             let su = stage_of[ui];
             let sv = stage_of[vi];
 
@@ -3786,23 +4278,8 @@ pub fn layout_banded_section<'a>(
                 }
                 EdgeKind::SameRankNonAdjacent => {
                     let sr = stage_rects[su];
-                    let stage_max_bottom = stages[su]
-                        .iter()
-                        .map(|&ni| nodes[ni].y + nodes[ni].h)
-                        .fold(f64::NEG_INFINITY, f64::max);
-                    let stage_max_right = stages[su]
-                        .iter()
-                        .map(|&ni| nodes[ni].x + nodes[ni].w)
-                        .fold(f64::NEG_INFINITY, f64::max);
-                    let stage_min_left = stages[su]
-                        .iter()
-                        .map(|&ni| nodes[ni].x)
-                        .fold(f64::INFINITY, f64::min);
-
-                    let stage_min_top = stages[su]
-                        .iter()
-                        .map(|&ni| nodes[ni].y)
-                        .fold(f64::INFINITY, f64::min);
+                    let (stage_min_left, stage_min_top, stage_max_right, stage_max_bottom) =
+                        stage_bounds[su];
 
                     if is_bands {
                         let skip_side = same_rank_skip_side
@@ -4087,7 +4564,7 @@ pub fn layout_banded_section<'a>(
                                     x2: p_from.x,
                                     y2: bus_coord,
                                 },
-                                node_rect(&nodes[s]),
+                                node_rects[s],
                                 6.0,
                             )
                         });
@@ -4099,7 +4576,7 @@ pub fn layout_banded_section<'a>(
                                     x2: p_to.x,
                                     y2: bus_coord,
                                 },
-                                node_rect(&nodes[s]),
+                                node_rects[s],
                                 6.0,
                             )
                         });
@@ -4197,18 +4674,8 @@ pub fn layout_banded_section<'a>(
         };
 
         let segs = segments_of(&pts);
-        let short_label = ce.short_label.clone();
-        let label_text = ce.label_text.clone();
-        let pill_lines = ce.pill_lines.clone();
-        let badge_list = ce.badge_list.clone();
-        let edge = ce.edge.clone();
         routes.push(EdgeRoute {
             ce,
-            edge,
-            short_label,
-            label_text,
-            pill_lines,
-            badge_list,
             pts,
             path_d: String::new(),
             segments: segs,
@@ -4217,9 +4684,7 @@ pub fn layout_banded_section<'a>(
     }
 
     routes.sort_by_key(|r| r.ce.idx);
-    polish_routes(&mut routes, &nodes, &mut port_coord);
-    deconflict_routes(&mut routes, &nodes);
-    simplify_route_bends(&mut routes, &nodes);
+    polish_deconflict_and_simplify_routes(&mut routes, &nodes);
     for r in &mut routes {
         let path_len: f64 = r
             .segments
@@ -4227,7 +4692,7 @@ pub fn layout_banded_section<'a>(
             .map(|seg| (seg.x2 - seg.x1).hypot(seg.y2 - seg.y1))
             .sum();
         r.ce.is_long_edge = r.ce.kind == EdgeKind::Bus && path_len >= 380.0;
-        if r.ce.is_long_edge && r.short_label.is_some() && r.badge_list.is_empty() {
+        if r.ce.is_long_edge && r.ce.short_label.is_some() && r.ce.badge_list.is_empty() {
             r.ce.pill_w = ceil4(r.ce.pill_w + 12.0);
         }
     }
@@ -4248,7 +4713,7 @@ pub fn layout_banded_section<'a>(
         zone_frames,
         max_zone_depth: 0,
         routes,
-        port_coord,
+        start_pc,
         margin_x,
         margin_top,
     })

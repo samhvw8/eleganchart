@@ -40,7 +40,9 @@ fn cli_presets_json_works() {
 #[test]
 fn cli_render_svg_and_html() {
     let root = repo_root();
-    let tmp = scratch_dir();
+    let tmp = scratch_dir().join("render_basic");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
 
     let svg_out = tmp.join("checkout.svg");
     let st = Command::new(bin_path())
@@ -184,6 +186,206 @@ fn cli_render_svg_and_html() {
     let mm_svg = fs::read_to_string(&mm_out).unwrap();
     assert!(mm_svg.contains("clipPath"));
     assert!(mm_svg.contains("API Gateway"));
+
+    // Explicit --format drafftink export
+    let df_out = tmp.join("checkout.json");
+    let st9 = Command::new(bin_path())
+        .args([
+            "render",
+            root.join("examples/checkout.mmd").to_str().unwrap(),
+            "--format",
+            "drafftink",
+            "--out",
+            df_out.to_str().unwrap(),
+        ])
+        .status()
+        .expect("Failed running checkout drafftink render");
+    assert!(st9.success());
+    let df_doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&df_out).unwrap()).unwrap();
+    assert_eq!(df_doc["format"], "drafftink");
+    assert_eq!(df_doc["version"], 1);
+    assert!(!df_doc["elements"].as_array().unwrap().is_empty());
+
+    // Extension auto-detection from .drafftink output path
+    let df_auto = tmp.join("auto.drafftink");
+    let st10 = Command::new(bin_path())
+        .args([
+            "render",
+            root.join("examples/checkout.mmd").to_str().unwrap(),
+            "--out",
+            df_auto.to_str().unwrap(),
+        ])
+        .status()
+        .expect("Failed running auto .drafftink render");
+    assert!(st10.success());
+    let df_auto_doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&df_auto).unwrap()).unwrap();
+    assert_eq!(df_auto_doc["format"], "drafftink");
+    assert_eq!(df_auto_doc["version"], 1);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_renders_all_families_svg_html_and_excalidraw() {
+    let root = repo_root();
+    let tmp = scratch_dir().join("all_families");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let fixtures = [
+        ("seq", "examples/extreme/microservices-saga-sequence.mmd", "c4"),
+        ("er", "examples/extreme/enterprise-erp-er.mmd", "c4"),
+        ("class", "examples/shapes-class.mmd", "report"),
+        ("timeline", "examples/complex/platform-roadmap-timeline.mmd", "executive"),
+        ("layers", "examples/complex/cloud-platform-layers.json", "neon"),
+        ("gantt", "examples/complex/release-gantt.mmd", "executive"),
+        ("sankey", "examples/complex/traffic-funnel-sankey.mmd", "c4"),
+        ("quadrant", "examples/complex/architecture-quadrant.mmd", "report"),
+        ("gitgraph", "examples/complex/release-gitgraph.mmd", "c4"),
+    ];
+
+    for (tag, rel, preset) in fixtures {
+        let input = root.join(rel);
+        let in_str = input.to_str().unwrap();
+
+        let svg_out = tmp.join(format!("{tag}.svg"));
+        let st = Command::new(bin_path())
+            .args(["render", in_str, "--preset", preset, "--out", svg_out.to_str().unwrap()])
+            .status()
+            .unwrap();
+        assert!(st.success(), "{tag} SVG render failed");
+        let svg = fs::read_to_string(&svg_out).unwrap();
+        let trimmed = svg.trim();
+        assert!(
+            (trimmed.starts_with("<svg") || trimmed.starts_with("<?xml"))
+                && trimmed.ends_with("</svg>"),
+            "{tag}: incomplete SVG"
+        );
+        assert!(!trimmed.contains("NaN") && !trimmed.contains("Infinity"), "{tag}: NaN/Inf in SVG");
+
+        let html_out = tmp.join(format!("{tag}.html"));
+        let st_html = Command::new(bin_path())
+            .args(["render", in_str, "--preset", preset, "--format", "html", "--out", html_out.to_str().unwrap()])
+            .status()
+            .unwrap();
+        assert!(st_html.success(), "{tag} HTML render failed");
+        let html = fs::read_to_string(&html_out).unwrap();
+        assert!(html.to_ascii_lowercase().contains("<!doctype html>"), "{tag}: missing doctype");
+        assert!(html.contains("<svg"), "{tag}: missing embedded SVG");
+
+        let exc_out = tmp.join(format!("{tag}.excalidraw"));
+        let st_exc = Command::new(bin_path())
+            .args(["render", in_str, "--preset", preset, "--format", "excalidraw", "--out", exc_out.to_str().unwrap()])
+            .status()
+            .unwrap();
+        assert!(st_exc.success(), "{tag} Excalidraw render failed");
+        let exc_raw = fs::read_to_string(&exc_out).unwrap();
+        assert!(!exc_raw.contains("var(--"), "{tag}: unresolved CSS var in Excalidraw JSON");
+        let exc: serde_json::Value = serde_json::from_str(&exc_raw).unwrap();
+        assert_eq!(exc["type"], "excalidraw");
+        assert_eq!(exc["version"], 2);
+        assert!(!exc["elements"].as_array().unwrap().is_empty(), "{tag}: empty Excalidraw scene");
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_recommend_and_compare_work() {
+    let root = repo_root();
+    let tmp = scratch_dir().join("rec_cmp");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let mega = root.join("examples/extreme/c4-fintech-mega.mmd");
+    let rec_out = Command::new(bin_path())
+        .args(["recommend", mega.to_str().unwrap(), "--target", "report", "--json"])
+        .output()
+        .unwrap();
+    assert!(rec_out.status.success());
+    let rec_json: serde_json::Value = serde_json::from_slice(&rec_out.stdout).unwrap();
+    assert_eq!(rec_json["family"], "graph");
+    assert_eq!(rec_json["target"], "report");
+    assert!(!rec_json["candidates"].as_array().unwrap().is_empty());
+
+    let cmp_html = tmp.join("compare.html");
+    let cmp_st = Command::new(bin_path())
+        .args(["compare", mega.to_str().unwrap(), "--target", "report", "--out", cmp_html.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(cmp_st.success());
+    let html = fs::read_to_string(&cmp_html).unwrap();
+    assert!(html.to_ascii_lowercase().contains("<!doctype html>"));
+    assert!(html.contains("All Variants"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_formal_tla_and_lean_work() {
+    let root = repo_root();
+    let tmp = scratch_dir().join("formal_e2e");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let tla_traffic_out = tmp.join("traffic");
+    let st_t = Command::new(bin_path())
+        .args([
+            "tla",
+            root.join("examples/formal/TrafficLight.tla").to_str().unwrap(),
+            "--config",
+            root.join("examples/formal/TrafficLight.cfg").to_str().unwrap(),
+            "--view",
+            root.join("examples/formal/traffic-view.json").to_str().unwrap(),
+            "--out",
+            tla_traffic_out.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(st_t.success(), "tla TrafficLight JSON view failed");
+    assert!(tla_traffic_out.join("chart.svg").exists());
+    assert!(tla_traffic_out.join("chart.html").exists());
+    assert!(tla_traffic_out.join("report.md").exists());
+
+    let tla_lock_out = tmp.join("lock");
+    let st_l = Command::new(bin_path())
+        .args([
+            "tla",
+            root.join("examples/formal/DistributedLock.tla").to_str().unwrap(),
+            "--config",
+            root.join("examples/formal/DistributedLock.cfg").to_str().unwrap(),
+            "--view",
+            root.join("examples/formal/lock-view.json").to_str().unwrap(),
+            "--out",
+            tla_lock_out.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(st_l.success(), "tla DistributedLock JSON view failed");
+    assert!(tla_lock_out.join("chart.svg").exists());
+
+    let lean_out = tmp.join("lean_proof");
+    let st_lean = Command::new(bin_path())
+        .args([
+            "lean",
+            root.join("examples/formal/lean-demo/Proof.lean").to_str().unwrap(),
+            "EleganchartDemo.add_zero_roundtrip",
+            "--profile",
+            "blueprint",
+            "--theme",
+            "dark",
+            "--out",
+            lean_out.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(st_lean.success(), "lean Proof.lean failed");
+    assert!(lean_out.join("proof.svg").exists());
+    assert!(lean_out.join("lemmas.svg").exists());
+    assert!(lean_out.join("proof.html").exists());
+    assert!(lean_out.join("report.md").exists());
 
     let _ = fs::remove_dir_all(&tmp);
 }

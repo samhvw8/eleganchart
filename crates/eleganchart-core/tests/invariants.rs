@@ -5,8 +5,7 @@ use std::path::Path;
 use eleganchart_core::{
     parse_json_input, parse_mermaid_any, render_editorial_excalidraw, render_editorial_html,
     render_editorial_svg, Direction, EditorialEdge, EditorialNode, EditorialNodeShape, EditorialPage,
-    EditorialPhaseColor, EditorialSection, EditorialTone, ParsedJsonInput, ParsedMermaidDiagram,
-    RenderOptions,
+    EditorialPhaseColor, EditorialSection, EditorialTone, DiagramDocument, RenderOptions,
 };
 use serde::Deserialize;
 
@@ -38,25 +37,29 @@ fn render_fixture(file_rel: &str, opts: &RenderOptions) -> (usize, usize, String
         .unwrap_or_else(|e| panic!("Failed reading fixture {}: {e}", abs.display()));
 
     if file_rel.ends_with(".mmd") {
-        let ParsedMermaidDiagram::Graph(section) =
-            parse_mermaid_any(&raw, None).expect("Failed parsing mermaid fixture");
+        let DiagramDocument::Section(section) =
+            parse_mermaid_any(&raw, None).expect("Failed parsing mermaid fixture")
+        else {
+            panic!("Expected graph fixture for {file_rel}");
+        };
         let built = render_editorial_svg(&[section.clone()], &section.id, Some(opts))
             .expect("Failed rendering mermaid fixture");
         (section.nodes.len(), section.edges.len(), built.svg, built.width, built.height)
     } else {
         match parse_json_input(&raw).expect("Failed parsing json fixture") {
-            ParsedJsonInput::Section(section) => {
+            DiagramDocument::Section(section) => {
                 let built = render_editorial_svg(&[section.clone()], &section.id, Some(opts))
                     .expect("Failed rendering json section");
                 (section.nodes.len(), section.edges.len(), built.svg, built.width, built.height)
             }
-            ParsedJsonInput::Page(page) => {
+            DiagramDocument::Page(page) => {
                 let n_cnt: usize = page.sections.iter().map(|s| s.nodes.len()).sum();
                 let e_cnt: usize = page.sections.iter().map(|s| s.edges.len()).sum();
                 let built = render_editorial_svg(&page.sections, "eleganchart", Some(opts))
                     .expect("Failed rendering json page");
                 (n_cnt, e_cnt, built.svg, built.width, built.height)
             }
+            _ => panic!("Expected graph JSON fixture for {file_rel}"),
         }
     }
 }
@@ -579,11 +582,14 @@ fn excalidraw_export_invariants() {
         let raw = fs::read_to_string(repo_root().join(rel_path)).unwrap();
         let sections = if rel_path.ends_with(".json") {
             match parse_json_input(&raw).unwrap() {
-                ParsedJsonInput::Section(s) => vec![s],
-                ParsedJsonInput::Page(p) => p.sections,
+                DiagramDocument::Section(s) => vec![s],
+                DiagramDocument::Page(p) => p.sections,
+                _ => panic!("Expected graph JSON fixture for {rel_path}"),
             }
         } else {
-            let ParsedMermaidDiagram::Graph(s) = parse_mermaid_any(&raw, None).unwrap();
+            let DiagramDocument::Section(s) = parse_mermaid_any(&raw, None).unwrap() else {
+                panic!("Expected graph mermaid fixture for {rel_path}");
+            };
             vec![s]
         };
 
@@ -639,7 +645,9 @@ fn excalidraw_export_invariants() {
 #[test]
 fn svg_motion_live_preset_and_svg_only_invariants() {
     let raw = fs::read_to_string(repo_root().join("examples/checkout.mmd")).unwrap();
-    let ParsedMermaidDiagram::Graph(section) = parse_mermaid_any(&raw, None).unwrap();
+    let DiagramDocument::Section(section) = parse_mermaid_any(&raw, None).unwrap() else {
+        panic!("Expected graph");
+    };
 
     let off_svg = render_editorial_svg(
         &[section.clone()],
@@ -912,12 +920,16 @@ fn property_fuzz_40_seeded_graphs() {
 fn mindmap_and_patternmap_graph_invariants() {
     // 1. Official Mermaid mindmap + YAML frontmatter + graph cross-links
     let mm_fm = "---\nconfig:\n  mindmap:\n    colorBy: depth\n---\nmindmap\n  root((Central))\n    Branch A --> TargetX\n      Child 1\n    Branch B\n      TargetX[Shared Target] <--> Child 1\n";
-    let ParsedMermaidDiagram::Graph(sec_fm) = parse_mermaid_any(mm_fm, None).unwrap();
+    let DiagramDocument::Section(sec_fm) = parse_mermaid_any(mm_fm, None).unwrap() else {
+        panic!("Expected graph");
+    };
     assert!(sec_fm.nodes.len() >= 5);
     assert!(sec_fm.edges.iter().any(|e| e.bidirectional == Some(true)));
 
     let mm_raw = fs::read_to_string(repo_root().join("examples/mindmap-architecture.mmd")).unwrap();
-    let ParsedMermaidDiagram::Graph(mm_sec) = parse_mermaid_any(&mm_raw, None).unwrap();
+    let DiagramDocument::Section(mm_sec) = parse_mermaid_any(&mm_raw, None).unwrap() else {
+        panic!("Expected graph");
+    };
     let mm_svg = render_editorial_svg(
         &[mm_sec.clone()],
         "mm",
@@ -936,7 +948,9 @@ fn mindmap_and_patternmap_graph_invariants() {
     // 2. Alexander pattern semi-lattice (Concept Atlas + Organic Ink)
     assert_eq!(eleganchart_core::builtin_presets().len(), 15);
     let alex_raw = fs::read_to_string(repo_root().join("examples/pattern-alexander.mmd")).unwrap();
-    let ParsedMermaidDiagram::Graph(alex_sec) = parse_mermaid_any(&alex_raw, None).unwrap();
+    let DiagramDocument::Section(alex_sec) = parse_mermaid_any(&alex_raw, None).unwrap() else {
+        panic!("Expected graph");
+    };
     assert_eq!(alex_sec.nodes.len(), 18);
     assert!(alex_sec.nodes.iter().any(|n| n.id == "p119" && n.label == "Arcade"));
     assert!(alex_sec.nodes.iter().any(|n| n.id == "p48" && n.label == "Housing in Between"));
@@ -1032,7 +1046,9 @@ fn mindmap_and_patternmap_graph_invariants() {
 
     // 3. Stratified web pattern language (Verify apostrophe fix preserves 46 distinct nodes)
     let web_raw = fs::read_to_string(repo_root().join("examples/pattern-web-strata.mmd")).unwrap();
-    let ParsedMermaidDiagram::Graph(web_sec) = parse_mermaid_any(&web_raw, None).unwrap();
+    let DiagramDocument::Section(web_sec) = parse_mermaid_any(&web_raw, None).unwrap() else {
+        panic!("Expected graph");
+    };
     assert_eq!(web_sec.nodes.len(), 46);
     assert!(web_sec.nodes.iter().any(|n| n.label == "What's new"));
     assert!(web_sec.nodes.iter().any(|n| n.label == "Sitemap"));
@@ -1106,7 +1122,9 @@ fn mindmap_and_patternmap_graph_invariants() {
 
     // 4. Flowchart `<-->` and `&` fan-out with `&` preserved inside node labels
     let flow_txt = "flowchart LR\n  A[Client & Edge] & B --> C[API & Core] <--> D[Store]\n";
-    let ParsedMermaidDiagram::Graph(flow_sec) = parse_mermaid_any(flow_txt, None).unwrap();
+    let DiagramDocument::Section(flow_sec) = parse_mermaid_any(flow_txt, None).unwrap() else {
+        panic!("Expected graph");
+    };
     assert_eq!(flow_sec.nodes.len(), 4);
     assert_eq!(flow_sec.edges.len(), 3);
     assert_eq!(flow_sec.edges[2].bidirectional, Some(true));

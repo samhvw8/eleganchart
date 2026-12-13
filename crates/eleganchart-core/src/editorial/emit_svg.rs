@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use crate::profiles::{EdgeStyle, LayoutDensity, MotionMode, ThemeMode, ThemeProfile};
 
 use super::geometry::{
-    ceil4, esc_xml, fmt_num, format_edge_path, rects_overlap, round4, seg_intersects_rect,
-    segments_of, text_width, wrap_text, FONT_MONO, FONT_SANS,
+    ceil4, format_edge_path, push_num, rects_overlap, round4, segments_of, text_width, wrap_text,
+    FONT_MONO, FONT_SANS,
 };
+use super::layout_util::{is_healthy_phase, seg_len, segs_bbox, GridIndex};
 use super::theme::{
     resolve_legend_palette, resolve_node_palette, svg_motion_css, svg_theme_style, tone_palette,
 };
@@ -35,7 +37,7 @@ pub struct EmitParams<'a> {
     pub zone_frames: Vec<ZoneFrame>,
     pub max_zone_depth: usize,
     pub routes: Vec<EdgeRoute>,
-    pub port_coord: BTreeMap<String, Point>,
+    pub start_pc: Vec<Option<Point>>,
     pub margin_x: f64,
     pub margin_top: f64,
 }
@@ -55,7 +57,7 @@ pub struct FinalizedSection<'a> {
     pub zone_frames: Vec<ZoneFrame>,
     pub max_zone_depth: usize,
     pub routes: Vec<EdgeRoute>,
-    pub port_coord: BTreeMap<String, Point>,
+    pub start_pc: Vec<Option<Point>>,
     pub shift_x: f64,
     pub shift_y: f64,
     pub svg_w: f64,
@@ -90,7 +92,7 @@ pub fn empty_finalized_section<'a>(
         zone_frames: Vec::new(),
         max_zone_depth: 0,
         routes: Vec::new(),
-        port_coord: BTreeMap::new(),
+        start_pc: Vec::new(),
         shift_x: 0.0,
         shift_y: 0.0,
         svg_w: 600.0,
@@ -263,10 +265,6 @@ fn dist_point_to_seg(px: f64, py: f64, s: Seg) -> f64 {
     (px - (s.x1 + t * dx)).hypot(py - (s.y1 + t * dy))
 }
 
-pub fn finalize_and_emit_section_svg(params: EmitParams<'_>) -> BuiltSvg {
-    emit_section_svg(finalize_section(params))
-}
-
 pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
     let section = params.section;
     let section_index = params.section_index;
@@ -279,7 +277,7 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
     let mut zone_frames = params.zone_frames;
     let max_zone_depth = params.max_zone_depth;
     let mut routes = params.routes;
-    let port_coord = params.port_coord;
+    let start_pc = params.start_pc;
     let margin_x = params.margin_x;
     let margin_top = params.margin_top;
 
@@ -328,6 +326,29 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
         })
         .collect();
 
+    let route_bboxes: Vec<Rect> = routes.iter().map(|r| segs_bbox(&r.segments)).collect();
+    let mut g_min_x = box_min_x;
+    let mut g_min_y = box_min_y;
+    let mut g_max_x = box_max_x;
+    let mut g_max_y = box_max_y;
+    for &rb in &route_bboxes {
+        if rb.w >= 0.0 {
+            g_min_x = g_min_x.min(rb.x);
+            g_min_y = g_min_y.min(rb.y);
+            g_max_x = g_max_x.max(rb.x + rb.w);
+            g_max_y = g_max_y.max(rb.y + rb.h);
+        }
+    }
+    let mut node_grid = GridIndex::new(g_min_x, g_min_y, g_max_x, g_max_y, all_node_rects.len());
+    for (ni, &nr) in all_node_rects.iter().enumerate() {
+        node_grid.insert(ni, nr);
+    }
+    let mut route_grid = GridIndex::new(g_min_x, g_min_y, g_max_x, g_max_y, routes.len());
+    for (ri, &rb) in route_bboxes.iter().enumerate() {
+        route_grid.insert(ri, rb);
+    }
+    let mut placed_grid = GridIndex::new(g_min_x, g_min_y, g_max_x, g_max_y, routes.len());
+
     let is_inside_zone = |r: Rect, frames: &[ZoneFrame]| -> bool {
         frames.iter().any(|z| {
             r.x >= z.rect.x
@@ -356,7 +377,7 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
     });
 
     for ri in label_order {
-        if routes[ri].short_label.is_none() {
+        if routes[ri].ce.short_label.is_none() {
             continue;
         }
         let mw = routes[ri].ce.pill_w;
@@ -378,7 +399,7 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
             .enumerate()
             .map(|(seg_idx, &seg)| {
                 let is_horiz = seg.y1 == seg.y2;
-                let len = (seg.x2 - seg.x1).hypot(seg.y2 - seg.y1);
+                let len = seg_len(seg);
                 let is_bus_highway = kind == EdgeKind::Bus
                     && bus_axis_coord.is_some_and(|coord| match bus_axis {
                         BusAxis::Y => seg.y1 == seg.y2 && (seg.y1 - coord).abs() < 1.0,
@@ -440,7 +461,7 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
                         w: mw,
                         h: mh,
                     };
-                    if all_node_rects.iter().any(|&nr| rects_overlap(cand, nr, 10.0)) {
+                    if node_grid.any_rect_overlap(cand, 10.0, &all_node_rects) {
                         continue;
                     }
                     if zone_header_rects
@@ -449,27 +470,16 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
                     {
                         continue;
                     }
-                    if placed_masks.iter().any(|&pm| rects_overlap(cand, pm, 6.0)) {
+                    if placed_grid.any_rect_overlap(cand, 6.0, &placed_masks) {
                         continue;
                     }
-                    let near_penalty = if all_node_rects.iter().any(|&nr| rects_overlap(cand, nr, 14.0)) {
+                    let near_penalty = if node_grid.any_rect_overlap(cand, 14.0, &all_node_rects) {
                         1
                     } else {
                         0
                     };
-                    let mut other_edge_hits = 0usize;
-                    for (oi, other) in routes.iter().enumerate() {
-                        if oi == ri {
-                            continue;
-                        }
-                        if other
-                            .segments
-                            .iter()
-                            .any(|&os| seg_intersects_rect(os, cand, 3.0))
-                        {
-                            other_edge_hits += 1;
-                        }
-                    }
+                    let other_edge_hits =
+                        route_grid.count_route_hits(cand, 3.0, ri, &route_bboxes, &routes);
                     if other_edge_hits == 0
                         && (!item.is_horiz || item.len >= mw + 8.0 || kind == EdgeKind::SelfLoop)
                     {
@@ -491,21 +501,13 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
         if chosen.is_none() {
             let half_w8 = round4(mw / 2.0 + 8.0);
             let half_w14 = round4(mw / 2.0 + 14.0);
-            let tiers: [(f64, &[f64], Vec<f64>, Vec<f64>); 2] = [
-                (
-                    8.0,
-                    &[0.5, 0.4, 0.6, 0.3, 0.7],
-                    vec![-14.0, 14.0, -20.0, 20.0],
-                    vec![-half_w8, half_w8, -14.0, 14.0, -22.0, 22.0],
-                ),
-                (
-                    5.0,
-                    &[0.5, 0.4, 0.6, 0.3, 0.7, 0.22, 0.78],
-                    vec![-14.0, 14.0, -20.0, 20.0, -28.0, 28.0, -36.0, 36.0],
-                    vec![
-                        -half_w8, half_w8, -14.0, 14.0, -22.0, 22.0, -half_w14, half_w14,
-                    ],
-                ),
+            let horiz_p0 = [-14.0, 14.0, -20.0, 20.0];
+            let horiz_p1 = [-14.0, 14.0, -20.0, 20.0, -28.0, 28.0, -36.0, 36.0];
+            let vert_p0 = [-half_w8, half_w8, -14.0, 14.0, -22.0, 22.0];
+            let vert_p1 = [-half_w8, half_w8, -14.0, 14.0, -22.0, 22.0, -half_w14, half_w14];
+            let tiers: [(f64, &[f64], &[f64], &[f64]); 2] = [
+                (8.0, &[0.5, 0.4, 0.6, 0.3, 0.7], &horiz_p0, &vert_p0),
+                (5.0, &[0.5, 0.4, 0.6, 0.3, 0.7, 0.22, 0.78], &horiz_p1, &vert_p1),
             ];
             'perp_tiers: for (node_pad, t_cands, horiz_perps, vert_perps) in &tiers {
                 for item in &sorted_segs {
@@ -513,9 +515,9 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
                         continue;
                     }
                     let perps = if item.is_horiz {
-                        horiz_perps
+                        *horiz_perps
                     } else {
-                        vert_perps
+                        *vert_perps
                     };
                     for &t in *t_cands {
                         let bx = item.seg.x1 + (item.seg.x2 - item.seg.x1) * t;
@@ -529,10 +531,7 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
                                 w: mw,
                                 h: mh,
                             };
-                            if all_node_rects
-                                .iter()
-                                .any(|&nr| rects_overlap(cand, nr, *node_pad))
-                            {
+                            if node_grid.any_rect_overlap(cand, *node_pad, &all_node_rects) {
                                 continue;
                             }
                             if zone_header_rects
@@ -541,17 +540,10 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
                             {
                                 continue;
                             }
-                            if placed_masks.iter().any(|&pm| rects_overlap(cand, pm, 5.0)) {
+                            if placed_grid.any_rect_overlap(cand, 5.0, &placed_masks) {
                                 continue;
                             }
-                            let hits_other = routes.iter().enumerate().any(|(oi, other)| {
-                                oi != ri
-                                    && other
-                                        .segments
-                                        .iter()
-                                        .any(|&os| seg_intersects_rect(os, cand, 3.0))
-                            });
-                            if hits_other {
+                            if route_grid.any_route_hit(cand, 3.0, ri, &route_bboxes, &routes) {
                                 continue;
                             }
                             let mut tick: Option<TickLine> = None;
@@ -569,14 +561,13 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
                                     w: (tick_seg.x2 - tick_seg.x1).abs() + 2.0,
                                     h: 4.0,
                                 };
-                                let tick_blocked = routes.iter().enumerate().any(|(oi, other)| {
-                                    oi != ri
-                                        && other
-                                            .segments
-                                            .iter()
-                                            .any(|&os| seg_intersects_rect(os, tick_rect, 1.0))
-                                });
-                                if tick_blocked {
+                                if route_grid.any_route_hit(
+                                    tick_rect,
+                                    1.0,
+                                    ri,
+                                    &route_bboxes,
+                                    &routes,
+                                ) {
                                     continue;
                                 }
                                 tick = Some(tick_seg);
@@ -594,14 +585,13 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
                                     w: 4.0,
                                     h: (tick_seg.y2 - tick_seg.y1).abs() + 2.0,
                                 };
-                                let tick_blocked = routes.iter().enumerate().any(|(oi, other)| {
-                                    oi != ri
-                                        && other
-                                            .segments
-                                            .iter()
-                                            .any(|&os| seg_intersects_rect(os, tick_rect, 1.0))
-                                });
-                                if tick_blocked {
+                                if route_grid.any_route_hit(
+                                    tick_rect,
+                                    1.0,
+                                    ri,
+                                    &route_bboxes,
+                                    &routes,
+                                ) {
                                     continue;
                                 }
                                 tick = Some(tick_seg);
@@ -639,18 +629,12 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
                         w: mw,
                         h: mh,
                     };
-                    if !all_node_rects.iter().any(|&nr| rects_overlap(cand, nr, 4.0))
+                    if !node_grid.any_rect_overlap(cand, 4.0, &all_node_rects)
                         && !zone_header_rects
                             .iter()
                             .any(|&zh| rects_overlap(cand, zh, 2.0))
-                        && !placed_masks.iter().any(|&pm| rects_overlap(cand, pm, 4.0))
-                        && !routes.iter().enumerate().any(|(oi, other)| {
-                            oi != ri
-                                && other
-                                    .segments
-                                    .iter()
-                                    .any(|&os| seg_intersects_rect(os, cand, 3.0))
-                        })
+                        && !placed_grid.any_rect_overlap(cand, 4.0, &placed_masks)
+                        && !route_grid.any_route_hit(cand, 3.0, ri, &route_bboxes, &routes)
                     {
                         chosen = Some(cand);
                         break 'fallback_outer_clean;
@@ -666,11 +650,11 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
                             w: mw,
                             h: mh,
                         };
-                        if !all_node_rects.iter().any(|&nr| rects_overlap(cand, nr, 4.0))
+                        if !node_grid.any_rect_overlap(cand, 4.0, &all_node_rects)
                             && !zone_header_rects
                                 .iter()
                                 .any(|&zh| rects_overlap(cand, zh, 2.0))
-                            && !placed_masks.iter().any(|&pm| rects_overlap(cand, pm, 4.0))
+                            && !placed_grid.any_rect_overlap(cand, 4.0, &placed_masks)
                         {
                             chosen = Some(cand);
                             break 'fallback_outer;
@@ -694,8 +678,8 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
                             w: mw,
                             h: mh,
                         };
-                        if !all_node_rects.iter().any(|&nr| rects_overlap(cand, nr, 1.5))
-                            && !placed_masks.iter().any(|&pm| rects_overlap(cand, pm, 1.5))
+                        if !node_grid.any_rect_overlap(cand, 1.5, &all_node_rects)
+                            && !placed_grid.any_rect_overlap(cand, 1.5, &placed_masks)
                         {
                             chosen = Some(cand);
                             break 'fallback_relaxed;
@@ -714,7 +698,9 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
         }
 
         if let Some(ch) = chosen {
+            let idx = placed_masks.len();
             placed_masks.push(ch);
+            placed_grid.insert(idx, ch);
             let in_zone = is_inside_zone(ch, &zone_frames);
             routes[ri].label_box = Some(LabelBox {
                 x: ch.x,
@@ -867,7 +853,7 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
         zone_frames,
         max_zone_depth,
         routes,
-        port_coord,
+        start_pc,
         shift_x,
         shift_y,
         svg_w,
@@ -875,6 +861,83 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
         content_bottom,
         legend_rows,
         is_empty: false,
+    }
+}
+
+#[inline]
+fn push_esc_xml(out: &mut String, s: &str) {
+    let bytes = s.as_bytes();
+    let mut last = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        let repl = match b {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            b'\'' => "&#39;",
+            _ => continue,
+        };
+        if i > last {
+            out.push_str(&s[last..i]);
+        }
+        out.push_str(repl);
+        last = i + 1;
+    }
+    if last < s.len() {
+        out.push_str(&s[last..]);
+    }
+}
+
+#[inline]
+fn push_esc_joined(out: &mut String, items: &[String], sep: &str) {
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            out.push_str(sep);
+        }
+        push_esc_xml(out, item);
+    }
+}
+
+#[inline]
+fn push_box_attrs(out: &mut String, n: &LayoutNode) {
+    out.push_str("data-x=\"");
+    push_num(out, n.x);
+    out.push_str("\" data-y=\"");
+    push_num(out, n.y);
+    out.push_str("\" data-w=\"");
+    push_num(out, n.w);
+    out.push_str("\" data-h=\"");
+    push_num(out, n.h);
+    out.push('"');
+}
+
+#[inline]
+fn push_tone_stroke(out: &mut String, tone: EditorialTone, use_bus_hue: bool, bus_idx: Option<usize>, is_back_edge: bool) {
+    match tone {
+        EditorialTone::Focal => out.push_str("var(--sc-tone-focal-stroke)"),
+        EditorialTone::Link => out.push_str("var(--sc-tone-link-stroke)"),
+        EditorialTone::Warn => out.push_str("var(--sc-tone-warn-stroke)"),
+        _ if use_bus_hue => {
+            let _ = write!(out, "var(--sc-bus-{})", bus_idx.unwrap());
+        }
+        _ if is_back_edge => out.push_str("var(--sc-edge-back)"),
+        _ => out.push_str("var(--sc-edge)"),
+    }
+}
+
+#[inline]
+fn push_marker_id(out: &mut String, m_prefix: &str, kind: &str, tone: EditorialTone, use_bus_hue: bool, bus_idx: Option<usize>, is_back_edge: bool) {
+    out.push_str(m_prefix);
+    out.push_str(kind);
+    match tone {
+        EditorialTone::Focal => out.push_str("-focal"),
+        EditorialTone::Link => out.push_str("-link"),
+        EditorialTone::Warn => out.push_str("-warn"),
+        _ if use_bus_hue => {
+            let _ = write!(out, "-bus-{}", bus_idx.unwrap());
+        }
+        _ if is_back_edge => out.push_str("-back"),
+        _ => {}
     }
 }
 
@@ -897,7 +960,7 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
     let zone_frames = fin.zone_frames;
     let max_zone_depth = fin.max_zone_depth;
     let routes = fin.routes;
-    let port_coord = fin.port_coord;
+    let start_pc = fin.start_pc;
     let shift_x = fin.shift_x;
     let shift_y = fin.shift_y;
     let svg_w = fin.svg_w;
@@ -914,70 +977,80 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
     let title_id = format!("{slug_prefix}-{section_index}-title");
     let desc_id = format!("{slug_prefix}-{section_index}-desc");
     let m_prefix = format!("{slug_prefix}-{section_index}-");
-    let theme_attr = match fin.theme {
-        ThemeMode::Light => " data-theme=\"light\"",
-        ThemeMode::Dark => " data-theme=\"dark\"",
-        ThemeMode::Auto => "",
-    };
+    let theme_attr = fin.theme.data_theme_attr();
 
-    let mut out: Vec<String> = Vec::new();
-    out.push(format!(
-        "<svg id=\"{root_id}\"{theme_attr} viewBox=\"0 0 {} {}\" width=\"{}\" height=\"{}\" style=\"min-width:min(100%,{}px)\" xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" aria-labelledby=\"{title_id} {desc_id}\">",
-        fmt_num(svg_w),
-        fmt_num(svg_h),
-        fmt_num(svg_w),
-        fmt_num(svg_h),
-        fmt_num(svg_w),
-    ));
-    out.push(format!(
-        "<title id=\"{title_id}\">{}</title>",
-        esc_xml(section.title.as_deref().unwrap_or("Statechart diagram"))
-    ));
-    out.push(format!(
-        "<desc id=\"{desc_id}\">{}</desc>",
-        esc_xml(
-            section
-                .subtitle
-                .as_deref()
-                .unwrap_or("Orthogonal editorial diagram generated directly from the verified IR.")
-        )
-    ));
-    out.push("<defs>".to_string());
+    let est_cap = all_nodes.len() * 768 + routes.len() * 640 + zone_frames.len() * 512 + 8192;
+    let mut svg = String::with_capacity(est_cap);
+
+    svg.push_str("<svg id=\"");
+    svg.push_str(&root_id);
+    svg.push('"');
+    svg.push_str(theme_attr);
+    svg.push_str(" viewBox=\"0 0 ");
+    push_num(&mut svg, svg_w);
+    svg.push(' ');
+    push_num(&mut svg, svg_h);
+    svg.push_str("\" width=\"");
+    push_num(&mut svg, svg_w);
+    svg.push_str("\" height=\"");
+    push_num(&mut svg, svg_h);
+    svg.push_str("\" style=\"min-width:min(100%,");
+    push_num(&mut svg, svg_w);
+    svg.push_str("px)\" xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" aria-labelledby=\"");
+    svg.push_str(&title_id);
+    svg.push(' ');
+    svg.push_str(&desc_id);
+    svg.push_str("\">\n<title id=\"");
+    svg.push_str(&title_id);
+    svg.push_str("\">");
+    push_esc_xml(&mut svg, section.title.as_deref().unwrap_or("Statechart diagram"));
+    svg.push_str("</title>\n<desc id=\"");
+    svg.push_str(&desc_id);
+    svg.push_str("\">");
+    push_esc_xml(
+        &mut svg,
+        section
+            .subtitle
+            .as_deref()
+            .unwrap_or("Orthogonal editorial diagram generated directly from the verified IR."),
+    );
+    svg.push_str("</desc>\n<defs>\n  <style>");
     let base_css = svg_theme_style(&root_id, fin.profile);
-    let motion_css = svg_motion_css(&root_id, fin.motion, &all_nodes, &routes);
-    let style_body = if motion_css.is_empty() {
-        base_css
-    } else {
-        format!("{base_css}\n{motion_css}")
-    };
-    out.push(format!("  <style>{style_body}</style>"));
-    out.push(format!(
-        "  <pattern id=\"{m_prefix}grid\" width=\"20\" height=\"20\" patternUnits=\"userSpaceOnUse\"><circle cx=\"1\" cy=\"1\" r=\"0.85\" fill=\"var(--sc-grid)\" opacity=\"0.45\"/></pattern>"
-    ));
-    out.push(format!(
-        "  <filter id=\"{m_prefix}shadow\" x=\"-6%\" y=\"-8%\" width=\"112%\" height=\"122%\"><feDropShadow dx=\"0\" dy=\"1.5\" stdDeviation=\"2.2\" flood-color=\"#000000\" flood-opacity=\"0.10\"/></filter>"
-    ));
-    out.push(format!(
-        "  <marker id=\"{m_prefix}arrow\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-arrow)\"/></marker>"
-    ));
-    out.push(format!(
-        "  <marker id=\"{m_prefix}arrow-back\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-arrow-back)\"/></marker>"
-    ));
-    out.push(format!(
-        "  <marker id=\"{m_prefix}arrow-focal\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-tone-focal-stroke)\"/></marker>"
-    ));
-    out.push(format!(
-        "  <marker id=\"{m_prefix}arrow-link\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-tone-link-stroke)\"/></marker>"
-    ));
-    out.push(format!(
-        "  <marker id=\"{m_prefix}arrow-warn\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-tone-warn-stroke)\"/></marker>"
-    ));
-    for bi in 0..6 {
-        out.push(format!(
-            "  <marker id=\"{m_prefix}arrow-bus-{bi}\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-bus-{bi})\"/></marker>"
-        ));
+    let motion_css = svg_motion_css(
+        &root_id,
+        fin.motion,
+        all_nodes.iter().map(|n| n.raw.id.as_str()),
+        routes
+            .iter()
+            .map(|r| (r.ce.edge.from.as_str(), r.ce.edge.to.as_str())),
+    );
+    svg.push_str(&base_css);
+    if !motion_css.is_empty() {
+        svg.push('\n');
+        svg.push_str(&motion_css);
     }
-    if routes.iter().any(|r| r.edge.bidirectional == Some(true)) {
+    svg.push_str("</style>\n  <pattern id=\"");
+    svg.push_str(&m_prefix);
+    svg.push_str("grid\" width=\"20\" height=\"20\" patternUnits=\"userSpaceOnUse\"><circle cx=\"1\" cy=\"1\" r=\"0.85\" fill=\"var(--sc-grid)\" opacity=\"0.45\"/></pattern>\n  <filter id=\"");
+    svg.push_str(&m_prefix);
+    svg.push_str("shadow\" x=\"-6%\" y=\"-8%\" width=\"112%\" height=\"122%\"><feDropShadow dx=\"0\" dy=\"1.5\" stdDeviation=\"2.2\" flood-color=\"#000000\" flood-opacity=\"0.10\"/></filter>\n  <marker id=\"");
+    svg.push_str(&m_prefix);
+    svg.push_str("arrow\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-arrow)\"/></marker>\n  <marker id=\"");
+    svg.push_str(&m_prefix);
+    svg.push_str("arrow-back\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-arrow-back)\"/></marker>\n  <marker id=\"");
+    svg.push_str(&m_prefix);
+    svg.push_str("arrow-focal\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-tone-focal-stroke)\"/></marker>\n  <marker id=\"");
+    svg.push_str(&m_prefix);
+    svg.push_str("arrow-link\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-tone-link-stroke)\"/></marker>\n  <marker id=\"");
+    svg.push_str(&m_prefix);
+    svg.push_str("arrow-warn\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-tone-warn-stroke)\"/></marker>");
+    for bi in 0..6 {
+        let _ = write!(
+            svg,
+            "\n  <marker id=\"{m_prefix}arrow-bus-{bi}\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-bus-{bi})\"/></marker>"
+        );
+    }
+    if routes.iter().any(|r| r.ce.edge.bidirectional == Some(true)) {
         for (suffix, fill) in [
             ("", "var(--sc-arrow)"),
             ("-back", "var(--sc-arrow-back)"),
@@ -985,33 +1058,36 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
             ("-link", "var(--sc-tone-link-stroke)"),
             ("-warn", "var(--sc-tone-warn-stroke)"),
         ] {
-            out.push(format!(
-                "  <marker id=\"{m_prefix}arrow-start{suffix}\" markerWidth=\"9\" markerHeight=\"7\" refX=\"1.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"8.5 0.5, 0 3.5, 8.5 6.5, 6.5 3.5\" fill=\"{fill}\"/></marker>"
-            ));
+            let _ = write!(
+                svg,
+                "\n  <marker id=\"{m_prefix}arrow-start{suffix}\" markerWidth=\"9\" markerHeight=\"7\" refX=\"1.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"8.5 0.5, 0 3.5, 8.5 6.5, 6.5 3.5\" fill=\"{fill}\"/></marker>"
+            );
         }
         for bi in 0..6 {
-            out.push(format!(
-                "  <marker id=\"{m_prefix}arrow-start-bus-{bi}\" markerWidth=\"9\" markerHeight=\"7\" refX=\"1.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"8.5 0.5, 0 3.5, 8.5 6.5, 6.5 3.5\" fill=\"var(--sc-bus-{bi})\"/></marker>"
-            ));
+            let _ = write!(
+                svg,
+                "\n  <marker id=\"{m_prefix}arrow-start-bus-{bi}\" markerWidth=\"9\" markerHeight=\"7\" refX=\"1.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"8.5 0.5, 0 3.5, 8.5 6.5, 6.5 3.5\" fill=\"var(--sc-bus-{bi})\"/></marker>"
+            );
         }
     }
     for (ni, n) in all_nodes.iter().enumerate() {
-        out.push(format!(
-            "  <clipPath id=\"{m_prefix}clip-{ni}\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"10\"/></clipPath>",
-            fmt_num(n.x),
-            fmt_num(n.y),
-            fmt_num(n.w),
-            fmt_num(n.h),
-        ));
+        let _ = write!(svg, "\n  <clipPath id=\"{m_prefix}clip-{ni}\"><rect x=\"");
+        push_num(&mut svg, n.x);
+        svg.push_str("\" y=\"");
+        push_num(&mut svg, n.y);
+        svg.push_str("\" width=\"");
+        push_num(&mut svg, n.w);
+        svg.push_str("\" height=\"");
+        push_num(&mut svg, n.h);
+        svg.push_str("\" rx=\"10\"/></clipPath>");
     }
-    out.push("</defs>".to_string());
-
-    out.push("<rect class=\"svg-paper\" width=\"100%\" height=\"100%\" rx=\"10\" fill=\"var(--sc-paper)\" stroke=\"var(--sc-paper-border)\" stroke-width=\"1\"/>".to_string());
-    out.push(format!(
-        "<rect width=\"{}\" height=\"{}\" fill=\"url(#{m_prefix}grid)\"/>",
-        fmt_num(svg_w),
-        fmt_num(content_bottom),
-    ));
+    svg.push_str("\n</defs>\n<rect class=\"svg-paper\" width=\"100%\" height=\"100%\" rx=\"10\" fill=\"var(--sc-paper)\" stroke=\"var(--sc-paper-border)\" stroke-width=\"1\"/>\n<rect width=\"");
+    push_num(&mut svg, svg_w);
+    svg.push_str("\" height=\"");
+    push_num(&mut svg, content_bottom);
+    svg.push_str("\" fill=\"url(#");
+    svg.push_str(&m_prefix);
+    svg.push_str("grid)\"/>");
 
     // Zone frames
     for z in &zone_frames {
@@ -1023,72 +1099,85 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
             "2,2"
         };
         let z_sw = if z.depth == 0 { "1.25" } else { "1.05" };
-        out.push(format!(
-            "<g class=\"zone-frame\" data-depth=\"{}\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"12\" fill=\"var(--sc-zone-fill)\" stroke=\"var(--sc-zone-stroke)\" stroke-width=\"{z_sw}\" stroke-dasharray=\"{z_dash}\"/></g>",
-            z.depth,
-            fmt_num(z.rect.x),
-            fmt_num(z.rect.y),
-            fmt_num(z.rect.w),
-            fmt_num(z.rect.h),
-        ));
+        let _ = write!(svg, "\n<g class=\"zone-frame\" data-depth=\"{}\"><rect x=\"", z.depth);
+        push_num(&mut svg, z.rect.x);
+        svg.push_str("\" y=\"");
+        push_num(&mut svg, z.rect.y);
+        svg.push_str("\" width=\"");
+        push_num(&mut svg, z.rect.w);
+        svg.push_str("\" height=\"");
+        push_num(&mut svg, z.rect.h);
+        let _ = write!(
+            svg,
+            "\" rx=\"12\" fill=\"var(--sc-zone-fill)\" stroke=\"var(--sc-zone-stroke)\" stroke-width=\"{z_sw}\" stroke-dasharray=\"{z_dash}\"/></g>"
+        );
     }
 
     // Start dots
-    for n in &all_nodes {
+    for (ni, n) in all_nodes.iter().enumerate() {
         if n.raw.start != Some(true) {
             continue;
         }
-        let pt = port_coord.get(&format!("start:{}", n.raw.id));
+        let pt = start_pc.get(ni).copied().flatten();
         if dir == Direction::LR {
             let sy = pt.map(|p| p.y + shift_y).unwrap_or(n.cy);
             let tx = pt.map(|p| p.x + shift_x).unwrap_or(n.x);
             let sx = n.x - 28.0;
-            out.push(format!(
-                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"var(--sc-arrow)\" stroke-width=\"1.5\" marker-end=\"url(#{m_prefix}arrow)\"/>",
-                fmt_num(sx + 6.0),
-                fmt_num(sy),
-                fmt_num(tx - 1.0),
-                fmt_num(sy),
-            ));
-            out.push(format!(
-                "<circle cx=\"{}\" cy=\"{}\" r=\"8.5\" fill=\"var(--sc-start-ring)\"/>",
-                fmt_num(sx),
-                fmt_num(sy),
-            ));
-            out.push(format!(
-                "<circle cx=\"{}\" cy=\"{}\" r=\"5\" fill=\"var(--sc-start)\"/>",
-                fmt_num(sx),
-                fmt_num(sy),
-            ));
+            svg.push_str("\n<line x1=\"");
+            push_num(&mut svg, sx + 6.0);
+            svg.push_str("\" y1=\"");
+            push_num(&mut svg, sy);
+            svg.push_str("\" x2=\"");
+            push_num(&mut svg, tx - 1.0);
+            svg.push_str("\" y2=\"");
+            push_num(&mut svg, sy);
+            let _ = write!(svg, "\" stroke=\"var(--sc-arrow)\" stroke-width=\"1.5\" marker-end=\"url(#{m_prefix}arrow)\"/>");
+            svg.push_str("\n<circle cx=\"");
+            push_num(&mut svg, sx);
+            svg.push_str("\" cy=\"");
+            push_num(&mut svg, sy);
+            svg.push_str("\" r=\"8.5\" fill=\"var(--sc-start-ring)\"/>\n<circle cx=\"");
+            push_num(&mut svg, sx);
+            svg.push_str("\" cy=\"");
+            push_num(&mut svg, sy);
+            svg.push_str("\" r=\"5\" fill=\"var(--sc-start)\"/>");
         } else {
             let sx = pt.map(|p| p.x + shift_x).unwrap_or(n.cx);
             let ty = pt.map(|p| p.y + shift_y).unwrap_or(n.y);
             let sy = n.y - 24.0;
-            out.push(format!(
-                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"var(--sc-arrow)\" stroke-width=\"1.5\" marker-end=\"url(#{m_prefix}arrow)\"/>",
-                fmt_num(sx),
-                fmt_num(sy + 6.0),
-                fmt_num(sx),
-                fmt_num(ty - 1.0),
-            ));
-            out.push(format!(
-                "<circle cx=\"{}\" cy=\"{}\" r=\"8.5\" fill=\"var(--sc-start-ring)\"/>",
-                fmt_num(sx),
-                fmt_num(sy),
-            ));
-            out.push(format!(
-                "<circle cx=\"{}\" cy=\"{}\" r=\"5\" fill=\"var(--sc-start)\"/>",
-                fmt_num(sx),
-                fmt_num(sy),
-            ));
+            svg.push_str("\n<line x1=\"");
+            push_num(&mut svg, sx);
+            svg.push_str("\" y1=\"");
+            push_num(&mut svg, sy + 6.0);
+            svg.push_str("\" x2=\"");
+            push_num(&mut svg, sx);
+            svg.push_str("\" y2=\"");
+            push_num(&mut svg, ty - 1.0);
+            let _ = write!(svg, "\" stroke=\"var(--sc-arrow)\" stroke-width=\"1.5\" marker-end=\"url(#{m_prefix}arrow)\"/>");
+            svg.push_str("\n<circle cx=\"");
+            push_num(&mut svg, sx);
+            svg.push_str("\" cy=\"");
+            push_num(&mut svg, sy);
+            svg.push_str("\" r=\"8.5\" fill=\"var(--sc-start-ring)\"/>\n<circle cx=\"");
+            push_num(&mut svg, sx);
+            svg.push_str("\" cy=\"");
+            push_num(&mut svg, sy);
+            svg.push_str("\" r=\"5\" fill=\"var(--sc-start)\"/>");
         }
     }
 
+    let has_long_edge = routes.iter().any(|r| r.ce.is_long_edge);
+    let route_bboxes: Vec<Rect> = if has_long_edge {
+        routes.iter().map(|r| segs_bbox(&r.segments)).collect()
+    } else {
+        Vec::new()
+    };
+
     // Connectors with priority Z-order
     let edge_draw_prio = |r: &EdgeRoute| -> usize {
-        let tone = r.edge.tone.unwrap_or(EditorialTone::Muted);
+        let tone = r.ce.edge.tone.unwrap_or(EditorialTone::Muted);
         if matches!(tone, EditorialTone::Link | EditorialTone::Focal | EditorialTone::Warn)
-            || r.edge.thick == Some(true)
+            || r.ce.edge.thick == Some(true)
         {
             2
         } else if r.ce.bus_color_idx.is_some() {
@@ -1106,31 +1195,15 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
 
     for &ri in &draw_order {
         let r = &routes[ri];
-        let tone = r.edge.tone.unwrap_or(EditorialTone::Muted);
+        let tone = r.ce.edge.tone.unwrap_or(EditorialTone::Muted);
         let u_rank = node_rank.get(r.ce.u_id.as_str()).copied().unwrap_or(0);
         let v_rank = node_rank.get(r.ce.v_id.as_str()).copied().unwrap_or(0);
         let is_back_edge = v_rank < u_rank && tone == EditorialTone::Muted;
         let use_bus_hue = r.ce.bus_color_idx.is_some() && tone == EditorialTone::Muted;
-        let stroke = match tone {
-            EditorialTone::Focal => "var(--sc-tone-focal-stroke)".to_string(),
-            EditorialTone::Link => "var(--sc-tone-link-stroke)".to_string(),
-            EditorialTone::Warn => "var(--sc-tone-warn-stroke)".to_string(),
-            _ if use_bus_hue => format!("var(--sc-bus-{})", r.ce.bus_color_idx.unwrap()),
-            _ if is_back_edge => "var(--sc-edge-back)".to_string(),
-            _ => "var(--sc-edge)".to_string(),
-        };
-        let marker = match tone {
-            EditorialTone::Focal => format!("{m_prefix}arrow-focal"),
-            EditorialTone::Link => format!("{m_prefix}arrow-link"),
-            EditorialTone::Warn => format!("{m_prefix}arrow-warn"),
-            _ if use_bus_hue => format!("{m_prefix}arrow-bus-{}", r.ce.bus_color_idx.unwrap()),
-            _ if is_back_edge => format!("{m_prefix}arrow-back"),
-            _ => format!("{m_prefix}arrow"),
-        };
-        let sw_val: f64 = if r.edge.thick == Some(true) {
+        let sw_val: f64 = if r.ce.edge.thick == Some(true) {
             2.2
         } else if r.ce.is_long_edge {
-            if is_back_edge || r.edge.dashed == Some(true) {
+            if is_back_edge || r.ce.edge.dashed == Some(true) {
                 1.55
             } else {
                 1.75
@@ -1155,9 +1228,9 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
         } else {
             "1.5"
         };
-        let dash = if r.edge.dotted == Some(true) {
+        let dash = if r.ce.edge.dotted == Some(true) {
             " stroke-dasharray=\"3,3\""
-        } else if r.edge.dashed == Some(true) {
+        } else if r.ce.edge.dashed == Some(true) {
             if r.ce.is_long_edge {
                 " stroke-dasharray=\"7,4\""
             } else {
@@ -1172,40 +1245,88 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
         } else {
             ""
         };
-        let rules_attr = r
-            .edge
-            .rules
-            .as_ref()
-            .filter(|v| !v.is_empty())
-            .map(|v| format!(" data-rules=\"{}\"", esc_xml(&v.join(","))))
-            .unwrap_or_default();
-        let badges_attr = if !r.badge_list.is_empty() {
-            format!(" data-badges=\"{}\"", esc_xml(&r.badge_list.join(",")))
-        } else {
-            String::new()
-        };
-        let tip = r
-            .edge
-            .label
-            .as_deref()
-            .filter(|l| !l.is_empty())
-            .map(|l| format!("<title>{}</title>", esc_xml(l)))
-            .unwrap_or_default();
-        let halo_w = format!("{:.1}", sw_val + if r.ce.is_long_edge { 5.5 } else { 4.5 });
         let back_cls = if is_back_edge { " edge-back" } else { "" };
         let long_cls = if r.ce.is_long_edge { " edge-long" } else { "" };
 
-        let mut origin_svg = String::new();
-        let mut chevron_svg = String::new();
+        svg.push_str("\n<g class=\"edge ");
+        svg.push_str(tone_palette(tone).css_class);
+        svg.push_str(back_cls);
+        svg.push_str(long_cls);
+        svg.push_str("\" data-from=\"");
+        push_esc_xml(&mut svg, &r.ce.edge.from);
+        svg.push_str("\" data-to=\"");
+        push_esc_xml(&mut svg, &r.ce.edge.to);
+        svg.push('"');
+        if let Some(ref rules) = r.ce.edge.rules {
+            if !rules.is_empty() {
+                svg.push_str(" data-rules=\"");
+                push_esc_joined(&mut svg, rules, ",");
+                svg.push('"');
+            }
+        }
+        if !r.ce.badge_list.is_empty() {
+            svg.push_str(" data-badges=\"");
+            push_esc_joined(&mut svg, &r.ce.badge_list, ",");
+            svg.push('"');
+        }
+        svg.push('>');
+        if let Some(ref l) = r.ce.edge.label {
+            if !l.is_empty() {
+                svg.push_str("<title>");
+                push_esc_xml(&mut svg, l);
+                svg.push_str("</title>");
+            }
+        }
+        svg.push_str("<path d=\"");
+        svg.push_str(&r.path_d);
+        let _ = write!(
+            svg,
+            "\" fill=\"none\" stroke=\"var(--sc-paper)\" stroke-width=\"{:.1}\" stroke-linecap=\"round\"/><path d=\"",
+            sw_val + if r.ce.is_long_edge { 5.5 } else { 4.5 }
+        );
+        svg.push_str(&r.path_d);
+        svg.push_str("\" class=\"edge-stroke\" fill=\"none\" stroke=\"");
+        push_tone_stroke(&mut svg, tone, use_bus_hue, r.ce.bus_color_idx, is_back_edge);
+        svg.push_str("\" stroke-width=\"");
+        svg.push_str(sw);
+        svg.push_str("\" stroke-linecap=\"round\"");
+        svg.push_str(dash);
+        if r.ce.edge.bidirectional == Some(true) {
+            svg.push_str(" marker-start=\"url(#");
+            push_marker_id(
+                &mut svg,
+                &m_prefix,
+                "arrow-start",
+                tone,
+                use_bus_hue,
+                r.ce.bus_color_idx,
+                is_back_edge,
+            );
+            svg.push_str(")\"");
+        }
+        svg.push_str(" marker-end=\"url(#");
+        push_marker_id(
+            &mut svg,
+            &m_prefix,
+            "arrow",
+            tone,
+            use_bus_hue,
+            r.ce.bus_color_idx,
+            is_back_edge,
+        );
+        svg.push_str(")\"/>");
+
         if r.ce.is_long_edge && !r.pts.is_empty() {
             let p0 = r.pts[0];
-            origin_svg = format!(
-                "<circle class=\"edge-origin\" cx=\"{}\" cy=\"{}\" r=\"3.2\" fill=\"{stroke}\" stroke=\"var(--sc-paper)\" stroke-width=\"1.3\"/>",
-                fmt_num(p0.x),
-                fmt_num(p0.y),
-            );
+            svg.push_str("<circle class=\"edge-origin\" cx=\"");
+            push_num(&mut svg, p0.x);
+            svg.push_str("\" cy=\"");
+            push_num(&mut svg, p0.y);
+            svg.push_str("\" r=\"3.2\" fill=\"");
+            push_tone_stroke(&mut svg, tone, use_bus_hue, r.ce.bus_color_idx, is_back_edge);
+            svg.push_str("\" stroke=\"var(--sc-paper)\" stroke-width=\"1.3\"/>");
             for &seg in &r.segments {
-                let len = (seg.x2 - seg.x1).hypot(seg.y2 - seg.y1);
+                let len = seg_len(seg);
                 if len < 750.0 {
                     continue;
                 }
@@ -1226,7 +1347,15 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
                         }
                     }
                     let near_other = routes.iter().enumerate().any(|(oi, other)| {
-                        oi != ri
+                        if oi == ri {
+                            return false;
+                        }
+                        let rb = route_bboxes[oi];
+                        rb.w >= 0.0
+                            && px >= rb.x - 14.0
+                            && px <= rb.x + rb.w + 14.0
+                            && py >= rb.y - 14.0
+                            && py <= rb.y + rb.h + 14.0
                             && other
                                 .segments
                                 .iter()
@@ -1235,54 +1364,30 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
                     if near_other {
                         continue;
                     }
-                    let tip_pt = format!("{},{}", fmt_num(round4(px + ux * 3.0)), fmt_num(round4(py + uy * 3.0)));
-                    let w1 = format!(
-                        "{},{}",
-                        fmt_num(round4(px - ux * 2.5 + nx * 3.5)),
-                        fmt_num(round4(py - uy * 2.5 + ny * 3.5))
-                    );
-                    let w2 = format!(
-                        "{},{}",
-                        fmt_num(round4(px - ux * 2.5 - nx * 3.5)),
-                        fmt_num(round4(py - uy * 2.5 - ny * 3.5))
-                    );
-                    chevron_svg.push_str(&format!(
-                        "<polyline class=\"edge-mid-chevron\" points=\"{w1} {tip_pt} {w2}\" fill=\"none\" stroke=\"{stroke}\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"
-                    ));
+                    svg.push_str("<polyline class=\"edge-mid-chevron\" points=\"");
+                    push_num(&mut svg, round4(px - ux * 2.5 + nx * 3.5));
+                    svg.push(',');
+                    push_num(&mut svg, round4(py - uy * 2.5 + ny * 3.5));
+                    svg.push(' ');
+                    push_num(&mut svg, round4(px + ux * 3.0));
+                    svg.push(',');
+                    push_num(&mut svg, round4(py + uy * 3.0));
+                    svg.push(' ');
+                    push_num(&mut svg, round4(px - ux * 2.5 - nx * 3.5));
+                    svg.push(',');
+                    push_num(&mut svg, round4(py - uy * 2.5 - ny * 3.5));
+                    svg.push_str("\" fill=\"none\" stroke=\"");
+                    push_tone_stroke(&mut svg, tone, use_bus_hue, r.ce.bus_color_idx, is_back_edge);
+                    svg.push_str("\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>");
                 }
             }
         }
-
-        let start_marker_attr = if r.edge.bidirectional == Some(true) {
-            let sm = match tone {
-                EditorialTone::Focal => format!("{m_prefix}arrow-start-focal"),
-                EditorialTone::Link => format!("{m_prefix}arrow-start-link"),
-                EditorialTone::Warn => format!("{m_prefix}arrow-start-warn"),
-                _ if use_bus_hue => {
-                    format!("{m_prefix}arrow-start-bus-{}", r.ce.bus_color_idx.unwrap())
-                }
-                _ if is_back_edge => format!("{m_prefix}arrow-start-back"),
-                _ => format!("{m_prefix}arrow-start"),
-            };
-            format!(" marker-start=\"url(#{sm})\"")
-        } else {
-            String::new()
-        };
-
-        out.push(format!(
-            "<g class=\"edge {}{back_cls}{long_cls}\" data-from=\"{}\" data-to=\"{}\"{rules_attr}{badges_attr}>{tip}<path d=\"{}\" fill=\"none\" stroke=\"var(--sc-paper)\" stroke-width=\"{halo_w}\" stroke-linecap=\"round\"/><path d=\"{}\" class=\"edge-stroke\" fill=\"none\" stroke=\"{stroke}\" stroke-width=\"{sw}\" stroke-linecap=\"round\"{dash}{start_marker_attr} marker-end=\"url(#{marker})\"/>{origin_svg}{chevron_svg}</g>",
-            tone_palette(tone).css_class,
-            esc_xml(&r.edge.from),
-            esc_xml(&r.edge.to),
-            r.path_d,
-            r.path_d,
-        ));
+        svg.push_str("</g>");
     }
 
     // Opaque stage & zone header chips above edge strokes
     for z in &zone_frames {
         let meta = build_zone_header_meta(z, max_zone_depth);
-        let mut parts: Vec<String> = Vec::new();
         match meta {
             HeaderMeta::Stage {
                 badge,
@@ -1293,48 +1398,64 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
                 chip_w,
                 chip_h,
             } => {
-                parts.push(format!("<g class=\"zone-header\" data-depth=\"{}\">", z.depth));
-                parts.push(format!(
-                    "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"6\" fill=\"var(--sc-paper)\" stroke=\"var(--sc-zone-stroke)\" stroke-width=\"0.85\"/>",
-                    fmt_num(chip_x),
-                    fmt_num(chip_y),
-                    fmt_num(chip_w),
-                    fmt_num(chip_h),
-                ));
-                parts.push(format!(
-                    "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"4\" fill=\"var(--sc-pill-zone-bg)\"/>",
-                    fmt_num(chip_x + 3.0),
-                    fmt_num(chip_y + 3.0),
-                    fmt_num(badge_w),
-                    fmt_num(chip_h - 6.0),
-                ));
-                parts.push(format!(
-                    "<text x=\"{}\" y=\"{}\" fill=\"var(--sc-ink)\" font-size=\"8.5\" font-weight=\"700\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\" letter-spacing=\"0.06em\">{}</text>",
-                    fmt_num(chip_x + 3.0 + round4(badge_w / 2.0)),
-                    fmt_num(chip_y + round4(chip_h / 2.0)),
-                    esc_xml(&badge),
-                ));
+                let _ = write!(svg, "\n<g class=\"zone-header\" data-depth=\"{}\"><rect x=\"", z.depth);
+                push_num(&mut svg, chip_x);
+                svg.push_str("\" y=\"");
+                push_num(&mut svg, chip_y);
+                svg.push_str("\" width=\"");
+                push_num(&mut svg, chip_w);
+                svg.push_str("\" height=\"");
+                push_num(&mut svg, chip_h);
+                svg.push_str("\" rx=\"6\" fill=\"var(--sc-paper)\" stroke=\"var(--sc-zone-stroke)\" stroke-width=\"0.85\"/><rect x=\"");
+                push_num(&mut svg, chip_x + 3.0);
+                svg.push_str("\" y=\"");
+                push_num(&mut svg, chip_y + 3.0);
+                svg.push_str("\" width=\"");
+                push_num(&mut svg, badge_w);
+                svg.push_str("\" height=\"");
+                push_num(&mut svg, chip_h - 6.0);
+                svg.push_str("\" rx=\"4\" fill=\"var(--sc-pill-zone-bg)\"/><text x=\"");
+                push_num(&mut svg, chip_x + 3.0 + round4(badge_w / 2.0));
+                svg.push_str("\" y=\"");
+                push_num(&mut svg, chip_y + round4(chip_h / 2.0));
+                let _ = write!(
+                    svg,
+                    "\" fill=\"var(--sc-ink)\" font-size=\"8.5\" font-weight=\"700\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\" letter-spacing=\"0.06em\">"
+                );
+                push_esc_xml(&mut svg, &badge);
+                svg.push_str("</text>");
                 let rest_x = chip_x + badge_w + 10.0;
                 if rest_lines.len() == 1 {
-                    parts.push(format!(
-                        "<text x=\"{}\" y=\"{}\" fill=\"var(--sc-muted)\" font-size=\"8.5\" font-weight=\"700\" font-family=\"{FONT_MONO}\" dominant-baseline=\"central\" letter-spacing=\"0.09em\">{}</text>",
-                        fmt_num(rest_x),
-                        fmt_num(chip_y + round4(chip_h / 2.0)),
-                        esc_xml(&rest_lines[0]),
-                    ));
+                    svg.push_str("<text x=\"");
+                    push_num(&mut svg, rest_x);
+                    svg.push_str("\" y=\"");
+                    push_num(&mut svg, chip_y + round4(chip_h / 2.0));
+                    let _ = write!(
+                        svg,
+                        "\" fill=\"var(--sc-muted)\" font-size=\"8.5\" font-weight=\"700\" font-family=\"{FONT_MONO}\" dominant-baseline=\"central\" letter-spacing=\"0.09em\">"
+                    );
+                    push_esc_xml(&mut svg, &rest_lines[0]);
+                    svg.push_str("</text>");
                 } else if rest_lines.len() > 1 {
-                    parts.push(format!(
-                        "<text x=\"{}\" y=\"{}\" fill=\"var(--sc-muted)\" font-size=\"8\" font-weight=\"700\" font-family=\"{FONT_MONO}\" dominant-baseline=\"central\" letter-spacing=\"0.08em\">{}</text>",
-                        fmt_num(rest_x),
-                        fmt_num(chip_y + 8.0),
-                        esc_xml(&rest_lines[0]),
-                    ));
-                    parts.push(format!(
-                        "<text x=\"{}\" y=\"{}\" fill=\"var(--sc-muted)\" font-size=\"8\" font-weight=\"700\" font-family=\"{FONT_MONO}\" dominant-baseline=\"central\" letter-spacing=\"0.08em\">{}</text>",
-                        fmt_num(rest_x),
-                        fmt_num(chip_y + 18.0),
-                        esc_xml(&rest_lines[1]),
-                    ));
+                    svg.push_str("<text x=\"");
+                    push_num(&mut svg, rest_x);
+                    svg.push_str("\" y=\"");
+                    push_num(&mut svg, chip_y + 8.0);
+                    let _ = write!(
+                        svg,
+                        "\" fill=\"var(--sc-muted)\" font-size=\"8\" font-weight=\"700\" font-family=\"{FONT_MONO}\" dominant-baseline=\"central\" letter-spacing=\"0.08em\">"
+                    );
+                    push_esc_xml(&mut svg, &rest_lines[0]);
+                    svg.push_str("</text><text x=\"");
+                    push_num(&mut svg, rest_x);
+                    svg.push_str("\" y=\"");
+                    push_num(&mut svg, chip_y + 18.0);
+                    let _ = write!(
+                        svg,
+                        "\" fill=\"var(--sc-muted)\" font-size=\"8\" font-weight=\"700\" font-family=\"{FONT_MONO}\" dominant-baseline=\"central\" letter-spacing=\"0.08em\">"
+                    );
+                    push_esc_xml(&mut svg, &rest_lines[1]);
+                    svg.push_str("</text>");
                 }
             }
             HeaderMeta::Zone {
@@ -1344,77 +1465,84 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
                 chip_w,
                 chip_h,
             } => {
-                parts.push(format!("<g class=\"zone-header\" data-depth=\"{}\">", z.depth));
-                parts.push(format!(
-                    "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"6\" fill=\"var(--sc-paper)\" stroke=\"var(--sc-zone-stroke)\" stroke-width=\"0.85\"/>",
-                    fmt_num(chip_x),
-                    fmt_num(chip_y),
-                    fmt_num(chip_w),
-                    fmt_num(chip_h),
-                ));
+                let _ = write!(svg, "\n<g class=\"zone-header\" data-depth=\"{}\"><rect x=\"", z.depth);
+                push_num(&mut svg, chip_x);
+                svg.push_str("\" y=\"");
+                push_num(&mut svg, chip_y);
+                svg.push_str("\" width=\"");
+                push_num(&mut svg, chip_w);
+                svg.push_str("\" height=\"");
+                push_num(&mut svg, chip_h);
+                svg.push_str("\" rx=\"6\" fill=\"var(--sc-paper)\" stroke=\"var(--sc-zone-stroke)\" stroke-width=\"0.85\"/>");
                 if max_zone_depth >= 2 {
-                    parts.push(format!(
-                        "<rect x=\"{}\" y=\"{}\" width=\"22\" height=\"14\" rx=\"4\" fill=\"var(--sc-pill-bg)\" stroke=\"var(--sc-zone-stroke)\" stroke-width=\"0.9\"/>",
-                        fmt_num(chip_x + 4.0),
-                        fmt_num(chip_y + 3.0),
-                    ));
-                    parts.push(format!(
-                        "<text x=\"{}\" y=\"{}\" fill=\"var(--sc-muted)\" font-size=\"8\" font-weight=\"700\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\">L{}</text>",
-                        fmt_num(chip_x + 15.0),
-                        fmt_num(chip_y + 10.0),
-                        z.depth + 1,
-                    ));
+                    svg.push_str("<rect x=\"");
+                    push_num(&mut svg, chip_x + 4.0);
+                    svg.push_str("\" y=\"");
+                    push_num(&mut svg, chip_y + 3.0);
+                    svg.push_str("\" width=\"22\" height=\"14\" rx=\"4\" fill=\"var(--sc-pill-bg)\" stroke=\"var(--sc-zone-stroke)\" stroke-width=\"0.9\"/><text x=\"");
+                    push_num(&mut svg, chip_x + 15.0);
+                    svg.push_str("\" y=\"");
+                    push_num(&mut svg, chip_y + 10.0);
+                    let _ = write!(
+                        svg,
+                        "\" fill=\"var(--sc-muted)\" font-size=\"8\" font-weight=\"700\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\">L{}</text>",
+                        z.depth + 1
+                    );
                 }
                 let title_x = chip_x + if max_zone_depth >= 2 { 32.0 } else { 9.0 };
                 if lines.len() > 1 {
-                    parts.push(format!(
-                        "<text x=\"{}\" y=\"{}\" fill=\"var(--sc-muted)\" font-size=\"8\" font-weight=\"700\" font-family=\"{FONT_MONO}\" dominant-baseline=\"central\" letter-spacing=\"0.08em\">{}</text>",
-                        fmt_num(title_x),
-                        fmt_num(chip_y + 8.0),
-                        esc_xml(&lines[0]),
-                    ));
-                    parts.push(format!(
-                        "<text x=\"{}\" y=\"{}\" fill=\"var(--sc-muted)\" font-size=\"8\" font-weight=\"700\" font-family=\"{FONT_MONO}\" dominant-baseline=\"central\" letter-spacing=\"0.08em\">{}</text>",
-                        fmt_num(title_x),
-                        fmt_num(chip_y + 18.0),
-                        esc_xml(&lines[1]),
-                    ));
+                    svg.push_str("<text x=\"");
+                    push_num(&mut svg, title_x);
+                    svg.push_str("\" y=\"");
+                    push_num(&mut svg, chip_y + 8.0);
+                    let _ = write!(
+                        svg,
+                        "\" fill=\"var(--sc-muted)\" font-size=\"8\" font-weight=\"700\" font-family=\"{FONT_MONO}\" dominant-baseline=\"central\" letter-spacing=\"0.08em\">"
+                    );
+                    push_esc_xml(&mut svg, &lines[0]);
+                    svg.push_str("</text><text x=\"");
+                    push_num(&mut svg, title_x);
+                    svg.push_str("\" y=\"");
+                    push_num(&mut svg, chip_y + 18.0);
+                    let _ = write!(
+                        svg,
+                        "\" fill=\"var(--sc-muted)\" font-size=\"8\" font-weight=\"700\" font-family=\"{FONT_MONO}\" dominant-baseline=\"central\" letter-spacing=\"0.08em\">"
+                    );
+                    push_esc_xml(&mut svg, &lines[1]);
+                    svg.push_str("</text>");
                 } else {
-                    parts.push(format!(
-                        "<text x=\"{}\" y=\"{}\" fill=\"var(--sc-muted)\" font-size=\"9\" font-weight=\"700\" font-family=\"{FONT_MONO}\" dominant-baseline=\"central\" letter-spacing=\"0.09em\">{}</text>",
-                        fmt_num(title_x),
-                        fmt_num(chip_y + round4(chip_h / 2.0)),
-                        esc_xml(&lines[0]),
-                    ));
+                    svg.push_str("<text x=\"");
+                    push_num(&mut svg, title_x);
+                    svg.push_str("\" y=\"");
+                    push_num(&mut svg, chip_y + round4(chip_h / 2.0));
+                    let _ = write!(
+                        svg,
+                        "\" fill=\"var(--sc-muted)\" font-size=\"9\" font-weight=\"700\" font-family=\"{FONT_MONO}\" dominant-baseline=\"central\" letter-spacing=\"0.09em\">"
+                    );
+                    push_esc_xml(&mut svg, &lines[0]);
+                    svg.push_str("</text>");
                 }
             }
         }
-        parts.push("</g>".to_string());
-        out.push(parts.join(""));
+        svg.push_str("</g>");
     }
 
     // Edge label pills
     for r in &routes {
-        let Some(ref short_lbl) = r.short_label else {
+        let Some(ref short_lbl) = r.ce.short_label else {
             continue;
         };
         let Some(ref lb) = r.label_box else {
             continue;
         };
-        let tone = r.edge.tone.unwrap_or(EditorialTone::Muted);
+        let tone = r.ce.edge.tone.unwrap_or(EditorialTone::Muted);
         let u_rank = node_rank.get(r.ce.u_id.as_str()).copied().unwrap_or(0);
         let v_rank = node_rank.get(r.ce.v_id.as_str()).copied().unwrap_or(0);
         let is_back_edge = v_rank < u_rank && tone == EditorialTone::Muted;
-        let use_bus_hue = r.ce.is_long_edge && r.ce.bus_color_idx.is_some() && tone == EditorialTone::Muted;
-        let pill_stroke = match tone {
-            EditorialTone::Focal => "var(--sc-tone-focal-tag)".to_string(),
-            EditorialTone::Link => "var(--sc-tone-link-tag)".to_string(),
-            EditorialTone::Warn => "var(--sc-tone-warn-tag)".to_string(),
-            _ if use_bus_hue => format!("var(--sc-bus-{})", r.ce.bus_color_idx.unwrap()),
-            _ => "var(--sc-pill-border)".to_string(),
-        };
+        let use_bus_hue =
+            r.ce.is_long_edge && r.ce.bus_color_idx.is_some() && tone == EditorialTone::Muted;
         let pill_sw = if use_bus_hue { "1.2" } else { "1" };
-        let pill_dash = if (r.edge.dashed == Some(true) || is_back_edge)
+        let pill_dash = if (r.ce.edge.dashed == Some(true) || is_back_edge)
             && tone == EditorialTone::Muted
             && !use_bus_hue
         {
@@ -1433,91 +1561,124 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
         } else {
             "500"
         };
-        let rules_attr = r
-            .edge
-            .rules
-            .as_ref()
-            .filter(|v| !v.is_empty())
-            .map(|v| format!(" data-rules=\"{}\"", esc_xml(&v.join(","))))
-            .unwrap_or_default();
-        let badges_attr = if !r.badge_list.is_empty() {
-            format!(" data-badges=\"{}\"", esc_xml(&r.badge_list.join(",")))
-        } else {
-            String::new()
-        };
-        let tick_svg = lb
-            .tick
-            .map(|t| {
-                format!(
-                    "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{pill_stroke}\" stroke-width=\"1\" opacity=\"0.65\"{pill_dash}/>",
-                    fmt_num(t.x1),
-                    fmt_num(t.y1),
-                    fmt_num(t.x2),
-                    fmt_num(t.y2),
-                )
-            })
-            .unwrap_or_default();
         let rx = if lb.h > 24.0 { 9 } else { 11 };
-        let mut parts = vec![
-            format!(
-                "<g class=\"edge-label\" data-from=\"{}\" data-to=\"{}\"{rules_attr}{badges_attr}>",
-                esc_xml(&r.edge.from),
-                esc_xml(&r.edge.to),
-            ),
-            format!(
-                "<rect class=\"pill-bg\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{rx}\" fill=\"{}\" stroke=\"{pill_stroke}\" stroke-width=\"{pill_sw}\"{pill_dash}/>",
-                fmt_num(lb.x),
-                fmt_num(lb.y),
-                fmt_num(lb.w),
-                fmt_num(lb.h),
-                lb.bg,
-            ),
-            tick_svg,
-        ];
-        if !r.badge_list.is_empty() {
+
+        svg.push_str("\n<g class=\"edge-label\" data-from=\"");
+        push_esc_xml(&mut svg, &r.ce.edge.from);
+        svg.push_str("\" data-to=\"");
+        push_esc_xml(&mut svg, &r.ce.edge.to);
+        svg.push('"');
+        if let Some(ref rules) = r.ce.edge.rules {
+            if !rules.is_empty() {
+                svg.push_str(" data-rules=\"");
+                push_esc_joined(&mut svg, rules, ",");
+                svg.push('"');
+            }
+        }
+        if !r.ce.badge_list.is_empty() {
+            svg.push_str(" data-badges=\"");
+            push_esc_joined(&mut svg, &r.ce.badge_list, ",");
+            svg.push('"');
+        }
+        svg.push_str("><rect class=\"pill-bg\" x=\"");
+        push_num(&mut svg, lb.x);
+        svg.push_str("\" y=\"");
+        push_num(&mut svg, lb.y);
+        svg.push_str("\" width=\"");
+        push_num(&mut svg, lb.w);
+        svg.push_str("\" height=\"");
+        push_num(&mut svg, lb.h);
+        let _ = write!(svg, "\" rx=\"{rx}\" fill=\"{}\" stroke=\"", lb.bg);
+        match tone {
+            EditorialTone::Focal => svg.push_str("var(--sc-tone-focal-tag)"),
+            EditorialTone::Link => svg.push_str("var(--sc-tone-link-tag)"),
+            EditorialTone::Warn => svg.push_str("var(--sc-tone-warn-tag)"),
+            _ if use_bus_hue => {
+                let _ = write!(svg, "var(--sc-bus-{})", r.ce.bus_color_idx.unwrap());
+            }
+            _ => svg.push_str("var(--sc-pill-border)"),
+        }
+        let _ = write!(svg, "\" stroke-width=\"{pill_sw}\"{pill_dash}/>");
+        if let Some(t) = lb.tick {
+            svg.push_str("<line x1=\"");
+            push_num(&mut svg, t.x1);
+            svg.push_str("\" y1=\"");
+            push_num(&mut svg, t.y1);
+            svg.push_str("\" x2=\"");
+            push_num(&mut svg, t.x2);
+            svg.push_str("\" y2=\"");
+            push_num(&mut svg, t.y2);
+            svg.push_str("\" stroke=\"");
+            match tone {
+                EditorialTone::Focal => svg.push_str("var(--sc-tone-focal-tag)"),
+                EditorialTone::Link => svg.push_str("var(--sc-tone-link-tag)"),
+                EditorialTone::Warn => svg.push_str("var(--sc-tone-warn-tag)"),
+                _ if use_bus_hue => {
+                    let _ = write!(svg, "var(--sc-bus-{})", r.ce.bus_color_idx.unwrap());
+                }
+                _ => svg.push_str("var(--sc-pill-border)"),
+            }
+            let _ = write!(svg, "\" stroke-width=\"1\" opacity=\"0.65\"{pill_dash}/>");
+        }
+        if !r.ce.badge_list.is_empty() {
             let mut cx = lb.x + 8.0;
-            for b in &r.badge_list {
+            for b in &r.ce.badge_list {
                 let bw = ceil4(text_width(b, 7.5, true, 0.06) + 9.0).max(20.0);
                 let by = lb.y + 4.0;
-                parts.push(format!(
-                    "<rect class=\"edge-badge-bg\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"14\" rx=\"4\" fill=\"var(--sc-badge-fill)\" stroke=\"var(--sc-badge-stroke)\" stroke-width=\"0.9\"/>",
-                    fmt_num(cx),
-                    fmt_num(by),
-                    fmt_num(bw),
-                ));
-                parts.push(format!(
-                    "<text class=\"edge-badge-text\" x=\"{}\" y=\"{}\" fill=\"var(--sc-badge-text)\" font-size=\"7.5\" font-weight=\"600\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\" letter-spacing=\"0.04em\">{}</text>",
-                    fmt_num(cx + round4(bw / 2.0)),
-                    fmt_num(by + 7.0),
-                    esc_xml(b),
-                ));
+                svg.push_str("<rect class=\"edge-badge-bg\" x=\"");
+                push_num(&mut svg, cx);
+                svg.push_str("\" y=\"");
+                push_num(&mut svg, by);
+                svg.push_str("\" width=\"");
+                push_num(&mut svg, bw);
+                svg.push_str("\" height=\"14\" rx=\"4\" fill=\"var(--sc-badge-fill)\" stroke=\"var(--sc-badge-stroke)\" stroke-width=\"0.9\"/><text class=\"edge-badge-text\" x=\"");
+                push_num(&mut svg, cx + round4(bw / 2.0));
+                svg.push_str("\" y=\"");
+                push_num(&mut svg, by + 7.0);
+                let _ = write!(
+                    svg,
+                    "\" fill=\"var(--sc-badge-text)\" font-size=\"7.5\" font-weight=\"600\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\" letter-spacing=\"0.04em\">"
+                );
+                push_esc_xml(&mut svg, b);
+                svg.push_str("</text>");
                 cx += bw + 3.0;
             }
-            if let Some(ref lt) = r.label_text {
+            if let Some(ref lt) = r.ce.label_text {
                 if !lt.is_empty() {
                     let text_x = cx + 3.0;
-                    parts.push(format!(
-                        "<text class=\"edge-label-text\" x=\"{}\" y=\"{}\" fill=\"{text_fill}\" font-size=\"10.5\" font-weight=\"{font_weight}\" font-family=\"{FONT_SANS}\" text-anchor=\"start\" dominant-baseline=\"central\">{}</text>",
-                        fmt_num(text_x),
-                        fmt_num(lb.y + 11.0),
-                        esc_xml(lt),
-                    ));
+                    svg.push_str("<text class=\"edge-label-text\" x=\"");
+                    push_num(&mut svg, text_x);
+                    svg.push_str("\" y=\"");
+                    push_num(&mut svg, lb.y + 11.0);
+                    let _ = write!(
+                        svg,
+                        "\" fill=\"{text_fill}\" font-size=\"10.5\" font-weight=\"{font_weight}\" font-family=\"{FONT_SANS}\" text-anchor=\"start\" dominant-baseline=\"central\">"
+                    );
+                    push_esc_xml(&mut svg, lt);
+                    svg.push_str("</text>");
                 }
             }
-        } else if let Some(ref pl) = r.pill_lines {
+        } else if let Some(ref pl) = r.ce.pill_lines {
             if pl.len() > 1 {
-                parts.push(format!(
-                    "<text class=\"edge-label-text\" x=\"{}\" y=\"{}\" fill=\"{text_fill}\" font-size=\"10\" font-weight=\"{font_weight}\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
-                    fmt_num(lb.tx),
-                    fmt_num(lb.y + 9.5),
-                    esc_xml(&pl[0]),
-                ));
-                parts.push(format!(
-                    "<text class=\"edge-label-text\" x=\"{}\" y=\"{}\" fill=\"{text_fill}\" font-size=\"10\" font-weight=\"{font_weight}\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
-                    fmt_num(lb.tx),
-                    fmt_num(lb.y + 20.5),
-                    esc_xml(&pl[1]),
-                ));
+                svg.push_str("<text class=\"edge-label-text\" x=\"");
+                push_num(&mut svg, lb.tx);
+                svg.push_str("\" y=\"");
+                push_num(&mut svg, lb.y + 9.5);
+                let _ = write!(
+                    svg,
+                    "\" fill=\"{text_fill}\" font-size=\"10\" font-weight=\"{font_weight}\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">"
+                );
+                push_esc_xml(&mut svg, &pl[0]);
+                svg.push_str("</text><text class=\"edge-label-text\" x=\"");
+                push_num(&mut svg, lb.tx);
+                svg.push_str("\" y=\"");
+                push_num(&mut svg, lb.y + 20.5);
+                let _ = write!(
+                    svg,
+                    "\" fill=\"{text_fill}\" font-size=\"10\" font-weight=\"{font_weight}\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">"
+                );
+                push_esc_xml(&mut svg, &pl[1]);
+                svg.push_str("</text>");
             }
         } else if r.ce.is_long_edge {
             let pill_dir = r.ce.long_dir.unwrap_or_else(|| match dir {
@@ -1544,70 +1705,94 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
                 lb.x + 10.0
             };
             let cy = lb.y + 11.0;
-            let dir_pts = match pill_dir {
-                LongDir::Right => format!(
-                    "{},{} {},{} {},{}",
-                    fmt_num(cx - 2.0),
-                    fmt_num(cy - 3.0),
-                    fmt_num(cx + 2.0),
-                    fmt_num(cy),
-                    fmt_num(cx - 2.0),
-                    fmt_num(cy + 3.0)
-                ),
-                LongDir::Left => format!(
-                    "{},{} {},{} {},{}",
-                    fmt_num(cx + 2.0),
-                    fmt_num(cy - 3.0),
-                    fmt_num(cx - 2.0),
-                    fmt_num(cy),
-                    fmt_num(cx + 2.0),
-                    fmt_num(cy + 3.0)
-                ),
-                LongDir::Down => format!(
-                    "{},{} {},{} {},{}",
-                    fmt_num(cx - 3.0),
-                    fmt_num(cy - 2.0),
-                    fmt_num(cx),
-                    fmt_num(cy + 2.0),
-                    fmt_num(cx + 3.0),
-                    fmt_num(cy - 2.0)
-                ),
-                LongDir::Up => format!(
-                    "{},{} {},{} {},{}",
-                    fmt_num(cx - 3.0),
-                    fmt_num(cy + 2.0),
-                    fmt_num(cx),
-                    fmt_num(cy - 2.0),
-                    fmt_num(cx + 3.0),
-                    fmt_num(cy + 2.0)
-                ),
-            };
-            let dir_color = match tone {
-                EditorialTone::Focal => "var(--sc-tone-focal-stroke)".to_string(),
-                EditorialTone::Link => "var(--sc-tone-link-stroke)".to_string(),
-                EditorialTone::Warn => "var(--sc-tone-warn-stroke)".to_string(),
-                _ if use_bus_hue => format!("var(--sc-bus-{})", r.ce.bus_color_idx.unwrap()),
-                _ => "var(--sc-muted)".to_string(),
-            };
-            parts.push(format!(
-                "<text class=\"edge-label-text\" x=\"{}\" y=\"{}\" fill=\"{text_fill}\" font-size=\"10.5\" font-weight=\"{font_weight}\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
-                fmt_num(text_x),
-                fmt_num(cy),
-                esc_xml(r.label_text.as_deref().unwrap_or(short_lbl)),
-            ));
-            parts.push(format!(
-                "<polyline class=\"pill-dir\" points=\"{dir_pts}\" fill=\"none\" stroke=\"{dir_color}\" stroke-width=\"1.45\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"
-            ));
+            svg.push_str("<text class=\"edge-label-text\" x=\"");
+            push_num(&mut svg, text_x);
+            svg.push_str("\" y=\"");
+            push_num(&mut svg, cy);
+            let _ = write!(
+                svg,
+                "\" fill=\"{text_fill}\" font-size=\"10.5\" font-weight=\"{font_weight}\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">"
+            );
+            push_esc_xml(&mut svg, r.ce.label_text.as_deref().unwrap_or(short_lbl));
+            svg.push_str("</text><polyline class=\"pill-dir\" points=\"");
+            match pill_dir {
+                LongDir::Right => {
+                    push_num(&mut svg, cx - 2.0);
+                    svg.push(',');
+                    push_num(&mut svg, cy - 3.0);
+                    svg.push(' ');
+                    push_num(&mut svg, cx + 2.0);
+                    svg.push(',');
+                    push_num(&mut svg, cy);
+                    svg.push(' ');
+                    push_num(&mut svg, cx - 2.0);
+                    svg.push(',');
+                    push_num(&mut svg, cy + 3.0);
+                }
+                LongDir::Left => {
+                    push_num(&mut svg, cx + 2.0);
+                    svg.push(',');
+                    push_num(&mut svg, cy - 3.0);
+                    svg.push(' ');
+                    push_num(&mut svg, cx - 2.0);
+                    svg.push(',');
+                    push_num(&mut svg, cy);
+                    svg.push(' ');
+                    push_num(&mut svg, cx + 2.0);
+                    svg.push(',');
+                    push_num(&mut svg, cy + 3.0);
+                }
+                LongDir::Down => {
+                    push_num(&mut svg, cx - 3.0);
+                    svg.push(',');
+                    push_num(&mut svg, cy - 2.0);
+                    svg.push(' ');
+                    push_num(&mut svg, cx);
+                    svg.push(',');
+                    push_num(&mut svg, cy + 2.0);
+                    svg.push(' ');
+                    push_num(&mut svg, cx + 3.0);
+                    svg.push(',');
+                    push_num(&mut svg, cy - 2.0);
+                }
+                LongDir::Up => {
+                    push_num(&mut svg, cx - 3.0);
+                    svg.push(',');
+                    push_num(&mut svg, cy + 2.0);
+                    svg.push(' ');
+                    push_num(&mut svg, cx);
+                    svg.push(',');
+                    push_num(&mut svg, cy - 2.0);
+                    svg.push(' ');
+                    push_num(&mut svg, cx + 3.0);
+                    svg.push(',');
+                    push_num(&mut svg, cy + 2.0);
+                }
+            }
+            svg.push_str("\" fill=\"none\" stroke=\"");
+            match tone {
+                EditorialTone::Focal => svg.push_str("var(--sc-tone-focal-stroke)"),
+                EditorialTone::Link => svg.push_str("var(--sc-tone-link-stroke)"),
+                EditorialTone::Warn => svg.push_str("var(--sc-tone-warn-stroke)"),
+                _ if use_bus_hue => {
+                    let _ = write!(svg, "var(--sc-bus-{})", r.ce.bus_color_idx.unwrap());
+                }
+                _ => svg.push_str("var(--sc-muted)"),
+            }
+            svg.push_str("\" stroke-width=\"1.45\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>");
         } else {
-            parts.push(format!(
-                "<text class=\"edge-label-text\" x=\"{}\" y=\"{}\" fill=\"{text_fill}\" font-size=\"10.5\" font-weight=\"{font_weight}\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
-                fmt_num(lb.tx),
-                fmt_num(lb.y + 11.0),
-                esc_xml(r.label_text.as_deref().unwrap_or(short_lbl)),
-            ));
+            svg.push_str("<text class=\"edge-label-text\" x=\"");
+            push_num(&mut svg, lb.tx);
+            svg.push_str("\" y=\"");
+            push_num(&mut svg, lb.y + 11.0);
+            let _ = write!(
+                svg,
+                "\" fill=\"{text_fill}\" font-size=\"10.5\" font-weight=\"{font_weight}\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">"
+            );
+            push_esc_xml(&mut svg, r.ce.label_text.as_deref().unwrap_or(short_lbl));
+            svg.push_str("</text>");
         }
-        parts.push("</g>".to_string());
-        out.push(parts.join(""));
+        svg.push_str("</g>");
     }
 
     // Nodes
@@ -1617,7 +1802,8 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
         let shape = n.raw.shape.unwrap_or_default();
         let dash = if n.raw.dotted == Some(true) {
             " stroke-dasharray=\"3,3\""
-        } else if n.raw.dashed == Some(true) || shape == super::types::EditorialNodeShape::External {
+        } else if n.raw.dashed == Some(true) || shape == super::types::EditorialNodeShape::External
+        {
             " stroke-dasharray=\"5,3.5\""
         } else {
             ""
@@ -1627,45 +1813,40 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
         } else {
             "1.2"
         };
-        let rules_attr = n
-            .raw
-            .rules
-            .as_ref()
-            .filter(|v| !v.is_empty())
-            .map(|v| format!(" data-rules=\"{}\"", esc_xml(&v.join(","))))
-            .unwrap_or_default();
-        let badges_attr = n
-            .raw
-            .badges
-            .as_ref()
-            .filter(|v| !v.is_empty())
-            .map(|v| format!(" data-badges=\"{}\"", esc_xml(&v.join(","))))
-            .unwrap_or_default();
-        let is_healthy_phase = n.raw.phase_color.is_some()
-            && matches!(
-                n.raw.tone,
-                None | Some(EditorialTone::Default) | Some(EditorialTone::Muted)
-            );
-        let box_attrs = format!(
-            "data-x=\"{}\" data-y=\"{}\" data-w=\"{}\" data-h=\"{}\"",
-            fmt_num(n.x),
-            fmt_num(n.y),
-            fmt_num(n.w),
-            fmt_num(n.h),
-        );
+        let healthy_phase = is_healthy_phase(&n.raw);
 
-        out.push(format!(
-            "<g class=\"node {}\" data-id=\"{}\" data-shape=\"{}\"{rules_attr}{badges_attr}>",
-            p.css_class,
-            esc_xml(&n.raw.id),
-            shape.as_str(),
-        ));
+        svg.push_str("\n<g class=\"node ");
+        svg.push_str(p.css_class);
+        svg.push_str("\" data-id=\"");
+        push_esc_xml(&mut svg, &n.raw.id);
+        svg.push_str("\" data-shape=\"");
+        svg.push_str(shape.as_str());
+        svg.push('"');
+        if let Some(ref rules) = n.raw.rules {
+            if !rules.is_empty() {
+                svg.push_str(" data-rules=\"");
+                push_esc_joined(&mut svg, rules, ",");
+                svg.push('"');
+            }
+        }
+        if let Some(ref badges) = n.raw.badges {
+            if !badges.is_empty() {
+                svg.push_str(" data-badges=\"");
+                push_esc_joined(&mut svg, badges, ",");
+                svg.push('"');
+            }
+        }
+        svg.push('>');
         if n.raw.detail.is_some() || !n.raw.label.is_empty() {
-            let tip = match n.raw.detail {
-                Some(ref det) if !det.is_empty() => format!("{} — {det}", n.raw.label),
-                _ => n.raw.label.clone(),
-            };
-            out.push(format!("  <title>{}</title>", esc_xml(&tip)));
+            svg.push_str("\n  <title>");
+            push_esc_xml(&mut svg, &n.raw.label);
+            if let Some(ref det) = n.raw.detail {
+                if !det.is_empty() {
+                    svg.push_str(" — ");
+                    push_esc_xml(&mut svg, det);
+                }
+            }
+            svg.push_str("</title>");
         }
 
         use super::types::EditorialNodeShape as S;
@@ -1675,119 +1856,178 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
                 let top_y = n.y + ry;
                 let bot_y = n.y + n.h - ry;
                 let rx = round4(n.w / 2.0);
-                let d_body = format!(
-                    "M {} {} A {} {} 0 0 1 {} {} L {} {} A {} {} 0 0 1 {} {} Z",
-                    fmt_num(n.x),
-                    fmt_num(top_y),
-                    fmt_num(rx),
-                    fmt_num(ry),
-                    fmt_num(n.x + n.w),
-                    fmt_num(top_y),
-                    fmt_num(n.x + n.w),
-                    fmt_num(bot_y),
-                    fmt_num(rx),
-                    fmt_num(ry),
-                    fmt_num(n.x),
-                    fmt_num(bot_y),
+                svg.push_str("\n  <path class=\"node-bg\" ");
+                push_box_attrs(&mut svg, n);
+                svg.push_str(" d=\"M ");
+                push_num(&mut svg, n.x);
+                svg.push(' ');
+                push_num(&mut svg, top_y);
+                svg.push_str(" A ");
+                push_num(&mut svg, rx);
+                svg.push(' ');
+                push_num(&mut svg, ry);
+                svg.push_str(" 0 0 1 ");
+                push_num(&mut svg, n.x + n.w);
+                svg.push(' ');
+                push_num(&mut svg, top_y);
+                svg.push_str(" L ");
+                push_num(&mut svg, n.x + n.w);
+                svg.push(' ');
+                push_num(&mut svg, bot_y);
+                svg.push_str(" A ");
+                push_num(&mut svg, rx);
+                svg.push(' ');
+                push_num(&mut svg, ry);
+                svg.push_str(" 0 0 1 ");
+                push_num(&mut svg, n.x);
+                svg.push(' ');
+                push_num(&mut svg, bot_y);
+                let _ = write!(
+                    svg,
+                    " Z\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{sw}\"{dash} filter=\"url(#{m_prefix}shadow)\"/>\n  <path d=\"M ",
+                    p.fill, p.stroke
                 );
-                out.push(format!(
-                    "  <path class=\"node-bg\" {box_attrs} d=\"{d_body}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{sw}\"{dash} filter=\"url(#{m_prefix}shadow)\"/>",
-                    p.fill, p.stroke,
-                ));
-                out.push(format!(
-                    "  <path d=\"M {} {} A {} {} 0 0 0 {} {}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{sw}\" stroke-opacity=\"0.72\"/>",
-                    fmt_num(n.x),
-                    fmt_num(top_y),
-                    fmt_num(rx),
-                    fmt_num(ry),
-                    fmt_num(n.x + n.w),
-                    fmt_num(top_y),
-                    p.stroke,
-                ));
+                push_num(&mut svg, n.x);
+                svg.push(' ');
+                push_num(&mut svg, top_y);
+                svg.push_str(" A ");
+                push_num(&mut svg, rx);
+                svg.push(' ');
+                push_num(&mut svg, ry);
+                svg.push_str(" 0 0 0 ");
+                push_num(&mut svg, n.x + n.w);
+                svg.push(' ');
+                push_num(&mut svg, top_y);
+                let _ = write!(
+                    svg,
+                    "\" fill=\"none\" stroke=\"{}\" stroke-width=\"{sw}\" stroke-opacity=\"0.72\"/>",
+                    p.stroke
+                );
             }
             S::Queue => {
                 let rx = 8.0;
                 let left_x = n.x + rx;
                 let right_x = n.x + n.w - rx;
                 let ry = round4(n.h / 2.0);
-                let d_queue = format!(
-                    "M {} {} L {} {} A {} {} 0 0 1 {} {} L {} {} A {} {} 0 0 1 {} {} Z",
-                    fmt_num(left_x),
-                    fmt_num(n.y),
-                    fmt_num(right_x),
-                    fmt_num(n.y),
-                    fmt_num(rx),
-                    fmt_num(ry),
-                    fmt_num(right_x),
-                    fmt_num(n.y + n.h),
-                    fmt_num(left_x),
-                    fmt_num(n.y + n.h),
-                    fmt_num(rx),
-                    fmt_num(ry),
-                    fmt_num(left_x),
-                    fmt_num(n.y),
+                svg.push_str("\n  <path class=\"node-bg\" ");
+                push_box_attrs(&mut svg, n);
+                svg.push_str(" d=\"M ");
+                push_num(&mut svg, left_x);
+                svg.push(' ');
+                push_num(&mut svg, n.y);
+                svg.push_str(" L ");
+                push_num(&mut svg, right_x);
+                svg.push(' ');
+                push_num(&mut svg, n.y);
+                svg.push_str(" A ");
+                push_num(&mut svg, rx);
+                svg.push(' ');
+                push_num(&mut svg, ry);
+                svg.push_str(" 0 0 1 ");
+                push_num(&mut svg, right_x);
+                svg.push(' ');
+                push_num(&mut svg, n.y + n.h);
+                svg.push_str(" L ");
+                push_num(&mut svg, left_x);
+                svg.push(' ');
+                push_num(&mut svg, n.y + n.h);
+                svg.push_str(" A ");
+                push_num(&mut svg, rx);
+                svg.push(' ');
+                push_num(&mut svg, ry);
+                svg.push_str(" 0 0 1 ");
+                push_num(&mut svg, left_x);
+                svg.push(' ');
+                push_num(&mut svg, n.y);
+                let _ = write!(
+                    svg,
+                    " Z\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{sw}\"{dash} filter=\"url(#{m_prefix}shadow)\"/>\n  <ellipse cx=\"",
+                    p.fill, p.stroke
                 );
-                out.push(format!(
-                    "  <path class=\"node-bg\" {box_attrs} d=\"{d_queue}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{sw}\"{dash} filter=\"url(#{m_prefix}shadow)\"/>",
-                    p.fill, p.stroke,
-                ));
-                out.push(format!(
-                    "  <ellipse cx=\"{}\" cy=\"{}\" rx=\"{}\" ry=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{sw}\" stroke-opacity=\"0.82\"/>",
-                    fmt_num(right_x),
-                    fmt_num(n.cy),
-                    fmt_num(rx),
-                    fmt_num(ry),
-                    p.pill_fill,
-                    p.stroke,
-                ));
+                push_num(&mut svg, right_x);
+                svg.push_str("\" cy=\"");
+                push_num(&mut svg, n.cy);
+                svg.push_str("\" rx=\"");
+                push_num(&mut svg, rx);
+                svg.push_str("\" ry=\"");
+                push_num(&mut svg, ry);
+                let _ = write!(
+                    svg,
+                    "\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{sw}\" stroke-opacity=\"0.82\"/>",
+                    p.pill_fill, p.stroke
+                );
             }
             S::Diamond => {
-                let pts = format!(
-                    "{},{} {},{} {},{} {},{}",
-                    fmt_num(n.cx),
-                    fmt_num(n.y),
-                    fmt_num(n.x + n.w),
-                    fmt_num(n.cy),
-                    fmt_num(n.cx),
-                    fmt_num(n.y + n.h),
-                    fmt_num(n.x),
-                    fmt_num(n.cy),
+                svg.push_str("\n  <polygon class=\"node-bg\" ");
+                push_box_attrs(&mut svg, n);
+                svg.push_str(" points=\"");
+                push_num(&mut svg, n.cx);
+                svg.push(',');
+                push_num(&mut svg, n.y);
+                svg.push(' ');
+                push_num(&mut svg, n.x + n.w);
+                svg.push(',');
+                push_num(&mut svg, n.cy);
+                svg.push(' ');
+                push_num(&mut svg, n.cx);
+                svg.push(',');
+                push_num(&mut svg, n.y + n.h);
+                svg.push(' ');
+                push_num(&mut svg, n.x);
+                svg.push(',');
+                push_num(&mut svg, n.cy);
+                let _ = write!(
+                    svg,
+                    "\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{sw}\" stroke-linejoin=\"round\"{dash} filter=\"url(#{m_prefix}shadow)\"/>",
+                    p.fill, p.stroke
                 );
-                out.push(format!(
-                    "  <polygon class=\"node-bg\" {box_attrs} points=\"{pts}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{sw}\" stroke-linejoin=\"round\"{dash} filter=\"url(#{m_prefix}shadow)\"/>",
-                    p.fill, p.stroke,
-                ));
             }
             S::Hexagon => {
                 let cut = 14.0;
-                let pts = format!(
-                    "{},{} {},{} {},{} {},{} {},{} {},{}",
-                    fmt_num(n.x + cut),
-                    fmt_num(n.y),
-                    fmt_num(n.x + n.w - cut),
-                    fmt_num(n.y),
-                    fmt_num(n.x + n.w),
-                    fmt_num(n.cy),
-                    fmt_num(n.x + n.w - cut),
-                    fmt_num(n.y + n.h),
-                    fmt_num(n.x + cut),
-                    fmt_num(n.y + n.h),
-                    fmt_num(n.x),
-                    fmt_num(n.cy),
+                svg.push_str("\n  <polygon class=\"node-bg\" ");
+                push_box_attrs(&mut svg, n);
+                svg.push_str(" points=\"");
+                push_num(&mut svg, n.x + cut);
+                svg.push(',');
+                push_num(&mut svg, n.y);
+                svg.push(' ');
+                push_num(&mut svg, n.x + n.w - cut);
+                svg.push(',');
+                push_num(&mut svg, n.y);
+                svg.push(' ');
+                push_num(&mut svg, n.x + n.w);
+                svg.push(',');
+                push_num(&mut svg, n.cy);
+                svg.push(' ');
+                push_num(&mut svg, n.x + n.w - cut);
+                svg.push(',');
+                push_num(&mut svg, n.y + n.h);
+                svg.push(' ');
+                push_num(&mut svg, n.x + cut);
+                svg.push(',');
+                push_num(&mut svg, n.y + n.h);
+                svg.push(' ');
+                push_num(&mut svg, n.x);
+                svg.push(',');
+                push_num(&mut svg, n.cy);
+                let _ = write!(
+                    svg,
+                    "\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{sw}\" stroke-linejoin=\"round\"{dash} filter=\"url(#{m_prefix}shadow)\"/>",
+                    p.fill, p.stroke
                 );
-                out.push(format!(
-                    "  <polygon class=\"node-bg\" {box_attrs} points=\"{pts}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{sw}\" stroke-linejoin=\"round\"{dash} filter=\"url(#{m_prefix}shadow)\"/>",
-                    p.fill, p.stroke,
-                ));
             }
             S::Plain => {
-                out.push(format!(
-                    "  <rect class=\"node-bg\" {box_attrs} x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"6\" fill=\"var(--sc-paper)\" fill-opacity=\"0.92\" stroke=\"none\"/>",
-                    fmt_num(n.x),
-                    fmt_num(n.y),
-                    fmt_num(n.w),
-                    fmt_num(n.h),
-                ));
+                svg.push_str("\n  <rect class=\"node-bg\" ");
+                push_box_attrs(&mut svg, n);
+                svg.push_str(" x=\"");
+                push_num(&mut svg, n.x);
+                svg.push_str("\" y=\"");
+                push_num(&mut svg, n.y);
+                svg.push_str("\" width=\"");
+                push_num(&mut svg, n.w);
+                svg.push_str("\" height=\"");
+                push_num(&mut svg, n.h);
+                svg.push_str("\" rx=\"6\" fill=\"var(--sc-paper)\" fill-opacity=\"0.92\" stroke=\"none\"/>");
             }
             _ => {
                 let rx = if shape == S::Circle {
@@ -1795,48 +2035,61 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
                 } else {
                     10.0
                 };
-                out.push(format!(
-                    "  <rect class=\"node-bg\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{sw}\"{dash} filter=\"url(#{m_prefix}shadow)\"/>",
-                    fmt_num(n.x),
-                    fmt_num(n.y),
-                    fmt_num(n.w),
-                    fmt_num(n.h),
-                    fmt_num(rx),
-                    p.fill,
-                    p.stroke,
-                ));
+                svg.push_str("\n  <rect class=\"node-bg\" x=\"");
+                push_num(&mut svg, n.x);
+                svg.push_str("\" y=\"");
+                push_num(&mut svg, n.y);
+                svg.push_str("\" width=\"");
+                push_num(&mut svg, n.w);
+                svg.push_str("\" height=\"");
+                push_num(&mut svg, n.h);
+                svg.push_str("\" rx=\"");
+                push_num(&mut svg, rx);
+                let _ = write!(
+                    svg,
+                    "\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{sw}\"{dash} filter=\"url(#{m_prefix}shadow)\"/>",
+                    p.fill, p.stroke
+                );
                 if shape == S::Subroutine {
-                    out.push(format!(
-                        "  <line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"1.15\" stroke-opacity=\"0.72\"/>",
-                        fmt_num(n.x + 11.0),
-                        fmt_num(n.y + 4.0),
-                        fmt_num(n.x + 11.0),
-                        fmt_num(n.y + n.h - 4.0),
-                        p.stroke,
-                    ));
-                    out.push(format!(
-                        "  <line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"1.15\" stroke-opacity=\"0.72\"/>",
-                        fmt_num(n.x + n.w - 11.0),
-                        fmt_num(n.y + 4.0),
-                        fmt_num(n.x + n.w - 11.0),
-                        fmt_num(n.y + n.h - 4.0),
-                        p.stroke,
-                    ));
+                    svg.push_str("\n  <line x1=\"");
+                    push_num(&mut svg, n.x + 11.0);
+                    svg.push_str("\" y1=\"");
+                    push_num(&mut svg, n.y + 4.0);
+                    svg.push_str("\" x2=\"");
+                    push_num(&mut svg, n.x + 11.0);
+                    svg.push_str("\" y2=\"");
+                    push_num(&mut svg, n.y + n.h - 4.0);
+                    let _ = write!(svg, "\" stroke=\"{}\" stroke-width=\"1.15\" stroke-opacity=\"0.72\"/>\n  <line x1=\"", p.stroke);
+                    push_num(&mut svg, n.x + n.w - 11.0);
+                    svg.push_str("\" y1=\"");
+                    push_num(&mut svg, n.y + 4.0);
+                    svg.push_str("\" x2=\"");
+                    push_num(&mut svg, n.x + n.w - 11.0);
+                    svg.push_str("\" y2=\"");
+                    push_num(&mut svg, n.y + n.h - 4.0);
+                    let _ = write!(svg, "\" stroke=\"{}\" stroke-width=\"1.15\" stroke-opacity=\"0.72\"/>", p.stroke);
                 } else if matches!(shape, S::Box | S::Person) {
-                    out.push(format!(
-                        "  <rect x=\"{}\" y=\"{}\" width=\"4.5\" height=\"{}\" fill=\"{}\" clip-path=\"url(#{m_prefix}clip-{ni})\"/>",
-                        fmt_num(n.x),
-                        fmt_num(n.y),
-                        fmt_num(n.h),
-                        p.accent,
-                    ));
+                    svg.push_str("\n  <rect x=\"");
+                    push_num(&mut svg, n.x);
+                    svg.push_str("\" y=\"");
+                    push_num(&mut svg, n.y);
+                    svg.push_str("\" width=\"4.5\" height=\"");
+                    push_num(&mut svg, n.h);
+                    let _ = write!(
+                        svg,
+                        "\" fill=\"{}\" clip-path=\"url(#{m_prefix}clip-{ni})\"/>",
+                        p.accent
+                    );
                 } else if shape == S::External && n.raw.end != Some(true) {
-                    out.push(format!(
-                        "  <text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"10.5\" font-weight=\"700\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\">↗</text>",
-                        fmt_num(n.x + n.w - 12.0),
-                        fmt_num(n.y + 14.0),
-                        p.sub_text,
-                    ));
+                    svg.push_str("\n  <text x=\"");
+                    push_num(&mut svg, n.x + n.w - 12.0);
+                    svg.push_str("\" y=\"");
+                    push_num(&mut svg, n.y + 14.0);
+                    let _ = write!(
+                        svg,
+                        "\" fill=\"{}\" font-size=\"10.5\" font-weight=\"700\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\">↗</text>",
+                        p.sub_text
+                    );
                 }
             }
         }
@@ -1850,42 +2103,58 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
         if shape == S::Person {
             let px = n.x + 17.0;
             let py = n.y + 11.0;
-            out.push(format!(
-                "  <circle cx=\"{}\" cy=\"{}\" r=\"3.4\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.25\"/>",
-                fmt_num(px),
-                fmt_num(py),
-                p.stroke,
-            ));
-            out.push(format!(
-                "  <path d=\"M {} {} Q {} {} {} {}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.25\" stroke-linecap=\"round\"/>",
-                fmt_num(px - 5.5),
-                fmt_num(py + 8.5),
-                fmt_num(px),
-                fmt_num(py + 3.5),
-                fmt_num(px + 5.5),
-                fmt_num(py + 8.5),
-                p.stroke,
-            ));
+            svg.push_str("\n  <circle cx=\"");
+            push_num(&mut svg, px);
+            svg.push_str("\" cy=\"");
+            push_num(&mut svg, py);
+            let _ = write!(
+                svg,
+                "\" r=\"3.4\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.25\"/>\n  <path d=\"M ",
+                p.stroke
+            );
+            push_num(&mut svg, px - 5.5);
+            svg.push(' ');
+            push_num(&mut svg, py + 8.5);
+            svg.push_str(" Q ");
+            push_num(&mut svg, px);
+            svg.push(' ');
+            push_num(&mut svg, py + 3.5);
+            svg.push(' ');
+            push_num(&mut svg, px + 5.5);
+            svg.push(' ');
+            push_num(&mut svg, py + 8.5);
+            let _ = write!(
+                svg,
+                "\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.25\" stroke-linecap=\"round\"/>",
+                p.stroke
+            );
             tag_start_x = n.x + 28.0;
         }
 
         if let Some(ref tag) = n.raw.tag {
             if !tag.is_empty() && shape != S::Diamond {
                 let tw = ceil4(text_width(tag, 7.5, true, 0.08) + 12.0);
-                out.push(format!(
-                    "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"14\" rx=\"4\" fill=\"var(--sc-tag-bg)\" stroke=\"{}\" stroke-width=\"0.9\"/>",
-                    fmt_num(tag_start_x),
-                    fmt_num(n.y + 7.0),
-                    fmt_num(tw),
-                    p.tag_stroke,
-                ));
-                out.push(format!(
-                    "  <text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"7.5\" font-weight=\"600\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\" letter-spacing=\"0.08em\">{}</text>",
-                    fmt_num(tag_start_x + round4(tw / 2.0)),
-                    fmt_num(n.y + 14.0),
-                    p.text,
-                    esc_xml(tag),
-                ));
+                svg.push_str("\n  <rect x=\"");
+                push_num(&mut svg, tag_start_x);
+                svg.push_str("\" y=\"");
+                push_num(&mut svg, n.y + 7.0);
+                svg.push_str("\" width=\"");
+                push_num(&mut svg, tw);
+                let _ = write!(
+                    svg,
+                    "\" height=\"14\" rx=\"4\" fill=\"var(--sc-tag-bg)\" stroke=\"{}\" stroke-width=\"0.9\"/>\n  <text x=\"",
+                    p.tag_stroke
+                );
+                push_num(&mut svg, tag_start_x + round4(tw / 2.0));
+                svg.push_str("\" y=\"");
+                push_num(&mut svg, n.y + 14.0);
+                let _ = write!(
+                    svg,
+                    "\" fill=\"{}\" font-size=\"7.5\" font-weight=\"600\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\" letter-spacing=\"0.08em\">",
+                    p.text
+                );
+                push_esc_xml(&mut svg, tag);
+                svg.push_str("</text>");
             }
         }
 
@@ -1933,18 +2202,25 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
                     } else {
                         p.text
                     };
-                    out.push(format!(
-                        "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"14\" rx=\"4\" fill=\"{b_fill}\" stroke=\"{b_stroke}\" stroke-width=\"0.9\"/>",
-                        fmt_num(bx),
-                        fmt_num(badge_y),
-                        fmt_num(bw),
-                    ));
-                    out.push(format!(
-                        "  <text x=\"{}\" y=\"{}\" fill=\"{b_text}\" font-size=\"7.5\" font-family=\"{FONT_MONO}\" font-weight=\"600\" text-anchor=\"middle\" dominant-baseline=\"central\" letter-spacing=\"0.06em\">{}</text>",
-                        fmt_num(bx + round4(bw / 2.0)),
-                        fmt_num(badge_y + 7.0),
-                        esc_xml(badge),
-                    ));
+                    svg.push_str("\n  <rect x=\"");
+                    push_num(&mut svg, bx);
+                    svg.push_str("\" y=\"");
+                    push_num(&mut svg, badge_y);
+                    svg.push_str("\" width=\"");
+                    push_num(&mut svg, bw);
+                    let _ = write!(
+                        svg,
+                        "\" height=\"14\" rx=\"4\" fill=\"{b_fill}\" stroke=\"{b_stroke}\" stroke-width=\"0.9\"/>\n  <text x=\""
+                    );
+                    push_num(&mut svg, bx + round4(bw / 2.0));
+                    svg.push_str("\" y=\"");
+                    push_num(&mut svg, badge_y + 7.0);
+                    let _ = write!(
+                        svg,
+                        "\" fill=\"{b_text}\" font-size=\"7.5\" font-family=\"{FONT_MONO}\" font-weight=\"600\" text-anchor=\"middle\" dominant-baseline=\"central\" letter-spacing=\"0.06em\">"
+                    );
+                    push_esc_xml(&mut svg, badge);
+                    svg.push_str("</text>");
                     rx_cursor = bx - 4.0;
                 }
             }
@@ -1963,18 +2239,19 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
             } else {
                 n.y + 14.0
             };
-            out.push(format!(
-                "  <circle cx=\"{}\" cy=\"{}\" r=\"6.5\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.2\"/>",
-                fmt_num(ex),
-                fmt_num(ey),
-                p.stroke,
-            ));
-            out.push(format!(
-                "  <circle cx=\"{}\" cy=\"{}\" r=\"3.5\" fill=\"{}\"/>",
-                fmt_num(ex),
-                fmt_num(ey),
-                p.stroke,
-            ));
+            svg.push_str("\n  <circle cx=\"");
+            push_num(&mut svg, ex);
+            svg.push_str("\" cy=\"");
+            push_num(&mut svg, ey);
+            let _ = write!(
+                svg,
+                "\" r=\"6.5\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.2\"/>\n  <circle cx=\"",
+                p.stroke
+            );
+            push_num(&mut svg, ex);
+            svg.push_str("\" cy=\"");
+            push_num(&mut svg, ey);
+            let _ = write!(svg, "\" r=\"3.5\" fill=\"{}\"/>", p.stroke);
         }
 
         let top_pad = if shape == S::Database {
@@ -1990,7 +2267,7 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
         };
         let body_top = n.y + top_pad;
         let sub_h = if !n.sub_lines.is_empty() {
-            (n.sub_lines.len() as f64) * 14.0 + if is_healthy_phase { 8.0 } else { 3.0 }
+            (n.sub_lines.len() as f64) * 14.0 + if healthy_phase { 8.0 } else { 3.0 }
         } else {
             0.0
         };
@@ -2007,103 +2284,124 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
         };
 
         for line in &n.title_lines {
-            out.push(format!(
-                "  <text x=\"{}\" y=\"{}\" fill=\"var(--sc-ink)\" font-size=\"13\" font-weight=\"600\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\">{}</text>",
-                fmt_num(text_center_x),
-                fmt_num(ty),
-                esc_xml(line),
-            ));
+            svg.push_str("\n  <text x=\"");
+            push_num(&mut svg, text_center_x);
+            svg.push_str("\" y=\"");
+            push_num(&mut svg, ty);
+            let _ = write!(
+                svg,
+                "\" fill=\"var(--sc-ink)\" font-size=\"13\" font-weight=\"600\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\">"
+            );
+            push_esc_xml(&mut svg, line);
+            svg.push_str("</text>");
             ty += 17.0;
         }
         if !n.sub_lines.is_empty() {
-            if is_healthy_phase && n.sub_lines.len() == 1 {
+            if healthy_phase && n.sub_lines.len() == 1 {
                 let sline = &n.sub_lines[0];
                 let pw = ceil4(text_width(sline, 9.5, false, 0.02) + 18.0).max(44.0);
                 let px = round4(text_center_x - pw / 2.0);
                 let py = ty - 9.0;
-                out.push(format!(
-                    "  <rect class=\"phase-pill\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"17\" rx=\"8.5\" fill=\"{}\"/>",
-                    fmt_num(px),
-                    fmt_num(py),
-                    fmt_num(pw),
-                    p.pill_fill,
-                ));
-                out.push(format!(
-                    "  <text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"9.5\" font-weight=\"600\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
-                    fmt_num(text_center_x),
-                    fmt_num(py + 8.5),
-                    p.sub_text,
-                    esc_xml(sline),
-                ));
+                svg.push_str("\n  <rect class=\"phase-pill\" x=\"");
+                push_num(&mut svg, px);
+                svg.push_str("\" y=\"");
+                push_num(&mut svg, py);
+                svg.push_str("\" width=\"");
+                push_num(&mut svg, pw);
+                let _ = write!(
+                    svg,
+                    "\" height=\"17\" rx=\"8.5\" fill=\"{}\"/>\n  <text x=\"",
+                    p.pill_fill
+                );
+                push_num(&mut svg, text_center_x);
+                svg.push_str("\" y=\"");
+                push_num(&mut svg, py + 8.5);
+                let _ = write!(
+                    svg,
+                    "\" fill=\"{}\" font-size=\"9.5\" font-weight=\"600\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">",
+                    p.sub_text
+                );
+                push_esc_xml(&mut svg, sline);
+                svg.push_str("</text>");
             } else {
                 ty += 2.0;
                 for sline in &n.sub_lines {
-                    out.push(format!(
-                        "  <text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"10\" font-weight=\"500\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\">{}</text>",
-                        fmt_num(text_center_x),
-                        fmt_num(ty),
-                        p.sub_text,
-                        esc_xml(sline),
-                    ));
+                    svg.push_str("\n  <text x=\"");
+                    push_num(&mut svg, text_center_x);
+                    svg.push_str("\" y=\"");
+                    push_num(&mut svg, ty);
+                    let _ = write!(
+                        svg,
+                        "\" fill=\"{}\" font-size=\"10\" font-weight=\"500\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\">",
+                        p.sub_text
+                    );
+                    push_esc_xml(&mut svg, sline);
+                    svg.push_str("</text>");
                     ty += 14.0;
                 }
             }
         }
-        out.push("</g>".to_string());
+        svg.push_str("\n</g>");
     }
 
     // Bottom footer legend strip
     if !legend_rows.is_empty() {
         let ly = content_bottom;
-        out.push(format!(
-            "<line x1=\"20\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"var(--sc-paper-border)\" stroke-width=\"1\"/>",
-            fmt_num(ly),
-            fmt_num(svg_w - 20.0),
-            fmt_num(ly),
-        ));
-        out.push(format!(
-            "<text x=\"28\" y=\"{}\" fill=\"var(--sc-soft)\" font-size=\"9\" font-weight=\"600\" font-family=\"{FONT_MONO}\" letter-spacing=\"0.14em\" dominant-baseline=\"central\">LEGEND</text>",
-            fmt_num(ly + 24.0),
-        ));
+        svg.push_str("\n<line x1=\"20\" y1=\"");
+        push_num(&mut svg, ly);
+        svg.push_str("\" x2=\"");
+        push_num(&mut svg, svg_w - 20.0);
+        svg.push_str("\" y2=\"");
+        push_num(&mut svg, ly);
+        svg.push_str("\" stroke=\"var(--sc-paper-border)\" stroke-width=\"1\"/>\n<text x=\"28\" y=\"");
+        push_num(&mut svg, ly + 24.0);
+        let _ = write!(
+            svg,
+            "\" fill=\"var(--sc-soft)\" font-size=\"9\" font-weight=\"600\" font-family=\"{FONT_MONO}\" letter-spacing=\"0.14em\" dominant-baseline=\"central\">LEGEND</text>"
+        );
         for (item, x, row) in legend_rows {
             let ry = ly + 17.0 + (row as f64) * 26.0;
             let p = resolve_legend_palette(item);
             match item.kind.unwrap_or(LegendKind::Swatch) {
                 LegendKind::Start => {
-                    out.push(format!(
-                        "<circle cx=\"{}\" cy=\"{}\" r=\"7\" fill=\"var(--sc-start-ring)\"/>",
-                        fmt_num(x + 11.0),
-                        fmt_num(ry + 7.0),
-                    ));
-                    out.push(format!(
-                        "<circle cx=\"{}\" cy=\"{}\" r=\"4\" fill=\"var(--sc-start)\"/>",
-                        fmt_num(x + 11.0),
-                        fmt_num(ry + 7.0),
-                    ));
-                    out.push(format!(
-                        "<text x=\"{}\" y=\"{}\" fill=\"var(--sc-pill-text)\" font-size=\"10.5\" font-weight=\"500\" font-family=\"{FONT_SANS}\" dominant-baseline=\"central\">{}</text>",
-                        fmt_num(x + 26.0),
-                        fmt_num(ry + 7.0),
-                        esc_xml(&item.label),
-                    ));
+                    svg.push_str("\n<circle cx=\"");
+                    push_num(&mut svg, x + 11.0);
+                    svg.push_str("\" cy=\"");
+                    push_num(&mut svg, ry + 7.0);
+                    svg.push_str("\" r=\"7\" fill=\"var(--sc-start-ring)\"/>\n<circle cx=\"");
+                    push_num(&mut svg, x + 11.0);
+                    svg.push_str("\" cy=\"");
+                    push_num(&mut svg, ry + 7.0);
+                    svg.push_str("\" r=\"4\" fill=\"var(--sc-start)\"/>\n<text x=\"");
+                    push_num(&mut svg, x + 26.0);
+                    svg.push_str("\" y=\"");
+                    push_num(&mut svg, ry + 7.0);
+                    let _ = write!(
+                        svg,
+                        "\" fill=\"var(--sc-pill-text)\" font-size=\"10.5\" font-weight=\"500\" font-family=\"{FONT_SANS}\" dominant-baseline=\"central\">"
+                    );
+                    push_esc_xml(&mut svg, &item.label);
+                    svg.push_str("</text>");
                 }
                 LegendKind::End => {
-                    out.push(format!(
-                        "<circle cx=\"{}\" cy=\"{}\" r=\"6.5\" fill=\"none\" stroke=\"var(--sc-ink)\" stroke-width=\"1.2\"/>",
-                        fmt_num(x + 11.0),
-                        fmt_num(ry + 7.0),
-                    ));
-                    out.push(format!(
-                        "<circle cx=\"{}\" cy=\"{}\" r=\"3.5\" fill=\"var(--sc-ink)\"/>",
-                        fmt_num(x + 11.0),
-                        fmt_num(ry + 7.0),
-                    ));
-                    out.push(format!(
-                        "<text x=\"{}\" y=\"{}\" fill=\"var(--sc-pill-text)\" font-size=\"10.5\" font-weight=\"500\" font-family=\"{FONT_SANS}\" dominant-baseline=\"central\">{}</text>",
-                        fmt_num(x + 26.0),
-                        fmt_num(ry + 7.0),
-                        esc_xml(&item.label),
-                    ));
+                    svg.push_str("\n<circle cx=\"");
+                    push_num(&mut svg, x + 11.0);
+                    svg.push_str("\" cy=\"");
+                    push_num(&mut svg, ry + 7.0);
+                    svg.push_str("\" r=\"6.5\" fill=\"none\" stroke=\"var(--sc-ink)\" stroke-width=\"1.2\"/>\n<circle cx=\"");
+                    push_num(&mut svg, x + 11.0);
+                    svg.push_str("\" cy=\"");
+                    push_num(&mut svg, ry + 7.0);
+                    svg.push_str("\" r=\"3.5\" fill=\"var(--sc-ink)\"/>\n<text x=\"");
+                    push_num(&mut svg, x + 26.0);
+                    svg.push_str("\" y=\"");
+                    push_num(&mut svg, ry + 7.0);
+                    let _ = write!(
+                        svg,
+                        "\" fill=\"var(--sc-pill-text)\" font-size=\"10.5\" font-weight=\"500\" font-family=\"{FONT_SANS}\" dominant-baseline=\"central\">"
+                    );
+                    push_esc_xml(&mut svg, &item.label);
+                    svg.push_str("</text>");
                 }
                 LegendKind::Edge => {
                     let stroke = match item.tone {
@@ -2112,11 +2410,11 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
                         EditorialTone::Warn => "var(--sc-tone-warn-stroke)",
                         _ => "var(--sc-edge)",
                     };
-                    let marker = match item.tone {
-                        EditorialTone::Focal => format!("{m_prefix}arrow-focal"),
-                        EditorialTone::Link => format!("{m_prefix}arrow-link"),
-                        EditorialTone::Warn => format!("{m_prefix}arrow-warn"),
-                        _ => format!("{m_prefix}arrow"),
+                    let marker_suffix = match item.tone {
+                        EditorialTone::Focal => "arrow-focal",
+                        EditorialTone::Link => "arrow-link",
+                        EditorialTone::Warn => "arrow-warn",
+                        _ => "arrow",
                     };
                     let dash = if item.dotted == Some(true) {
                         " stroke-dasharray=\"3,3\""
@@ -2126,20 +2424,28 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
                         ""
                     };
                     let lsw = if item.thick == Some(true) { "2.2" } else { "1.5" };
-                    out.push(format!(
-                        "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{stroke}\" stroke-width=\"{lsw}\"{dash} marker-end=\"url(#{marker})\"/>",
-                        fmt_num(x),
-                        fmt_num(ry + 7.0),
-                        fmt_num(x + 20.0),
-                        fmt_num(ry + 7.0),
-                    ));
-                    out.push(format!(
-                        "<text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"10.5\" font-weight=\"500\" font-family=\"{FONT_SANS}\" dominant-baseline=\"central\">{}</text>",
-                        fmt_num(x + 28.0),
-                        fmt_num(ry + 7.0),
-                        p.sub_text,
-                        esc_xml(&item.label),
-                    ));
+                    svg.push_str("\n<line x1=\"");
+                    push_num(&mut svg, x);
+                    svg.push_str("\" y1=\"");
+                    push_num(&mut svg, ry + 7.0);
+                    svg.push_str("\" x2=\"");
+                    push_num(&mut svg, x + 20.0);
+                    svg.push_str("\" y2=\"");
+                    push_num(&mut svg, ry + 7.0);
+                    let _ = write!(
+                        svg,
+                        "\" stroke=\"{stroke}\" stroke-width=\"{lsw}\"{dash} marker-end=\"url(#{m_prefix}{marker_suffix})\"/>\n<text x=\""
+                    );
+                    push_num(&mut svg, x + 28.0);
+                    svg.push_str("\" y=\"");
+                    push_num(&mut svg, ry + 7.0);
+                    let _ = write!(
+                        svg,
+                        "\" fill=\"{}\" font-size=\"10.5\" font-weight=\"500\" font-family=\"{FONT_SANS}\" dominant-baseline=\"central\">",
+                        p.sub_text
+                    );
+                    push_esc_xml(&mut svg, &item.label);
+                    svg.push_str("</text>");
                 }
                 LegendKind::Swatch => {
                     let dash = if item.dotted == Some(true) {
@@ -2149,27 +2455,32 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
                     } else {
                         ""
                     };
-                    out.push(format!(
-                        "<rect x=\"{}\" y=\"{}\" width=\"22\" height=\"14\" rx=\"4\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.4\"{dash}/>",
-                        fmt_num(x),
-                        fmt_num(ry),
-                        p.fill,
-                        p.stroke,
-                    ));
-                    out.push(format!(
-                        "<text x=\"{}\" y=\"{}\" fill=\"var(--sc-pill-text)\" font-size=\"10.5\" font-weight=\"500\" font-family=\"{FONT_SANS}\" dominant-baseline=\"central\">{}</text>",
-                        fmt_num(x + 28.0),
-                        fmt_num(ry + 7.0),
-                        esc_xml(&item.label),
-                    ));
+                    svg.push_str("\n<rect x=\"");
+                    push_num(&mut svg, x);
+                    svg.push_str("\" y=\"");
+                    push_num(&mut svg, ry);
+                    let _ = write!(
+                        svg,
+                        "\" width=\"22\" height=\"14\" rx=\"4\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.4\"{dash}/>\n<text x=\"",
+                        p.fill, p.stroke
+                    );
+                    push_num(&mut svg, x + 28.0);
+                    svg.push_str("\" y=\"");
+                    push_num(&mut svg, ry + 7.0);
+                    let _ = write!(
+                        svg,
+                        "\" fill=\"var(--sc-pill-text)\" font-size=\"10.5\" font-weight=\"500\" font-family=\"{FONT_SANS}\" dominant-baseline=\"central\">"
+                    );
+                    push_esc_xml(&mut svg, &item.label);
+                    svg.push_str("</text>");
                 }
             }
         }
     }
 
-    out.push("</svg>".to_string());
+    svg.push_str("\n</svg>");
     BuiltSvg {
-        svg: out.join("\n"),
+        svg,
         width: svg_w,
         height: svg_h,
     }

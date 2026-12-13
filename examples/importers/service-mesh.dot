@@ -1,0 +1,38 @@
+// Production service mesh topology (Graphviz DOT)
+strict digraph service_mesh {
+    rankdir=LR;
+    label="Service Mesh Request Routing";
+    node [shape=box, style=filled];
+
+    client [label="Web & Mobile\nClients", shape=person, fillcolor=tan];
+
+    subgraph cluster_edge {
+        label="Edge Ingress";
+        waf [label="Edge WAF", shape=diamond, fillcolor=orange];
+        envoy [label=<<B>Envoy Gateway</B><BR/>mTLS + Rate Limit>, shape=hexagon, fillcolor=blue];
+    }
+
+    subgraph cluster_mesh {
+        label="Kubernetes Mesh";
+
+        subgraph cluster_api {
+            label="API Pods";
+            orders [label="Orders API", fillcolor=blue];
+            payments [label="Payments API", fillcolor=blue];
+            fraud [label="Fraud Scorer", shape=component, style="filled,dashed", fillcolor=purple];
+        }
+
+        subgraph cluster_data {
+            label="Stateful Backing";
+            pg [label="Orders Postgres", shape=cylinder, fillcolor=teal];
+            kafka [label="Settlement Bus", shape=queue, fillcolor=teal];
+        }
+    }
+
+    client -> waf -> envoy [label="HTTPS/3", penwidth=2.5];
+    envoy -> orders [label="gRPC", color=blue];
+    envoy -> payments [label="gRPC", color=blue];
+    orders -> pg [label="SQL"];
+    payments -> fraud [label="score", style=dashed, color=orange];
+    payments -> kafka [label="emit event", style=dotted];
+}

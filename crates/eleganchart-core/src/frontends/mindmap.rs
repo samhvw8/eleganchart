@@ -4,11 +4,9 @@ use crate::editorial::types::{
     Direction, EditorialDiagramKind, EditorialEdge, EditorialNodeShape, EditorialPhaseColor,
     EditorialSection, EditorialTone,
 };
+use crate::parse_util::{split_top_level_delims, strip_quotes, strip_ws_inline_comment};
 
-use super::mermaid::{
-    is_valid_id, slugify_id, strip_inline_comment, strip_quotes, GraphBuilder,
-    MermaidParseOptions,
-};
+use super::mermaid::{is_valid_id, slugify_id, GraphBuilder, MermaidParseOptions};
 
 const MINDMAP_PALETTE: [EditorialPhaseColor; 7] = [
     EditorialPhaseColor::Blue,
@@ -232,47 +230,6 @@ fn find_mindmap_cross_link(s: &str) -> Option<CrossLink<'_>> {
     None
 }
 
-fn split_targets_preserving_shapes(raw: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut start = 0usize;
-    let mut quote: Option<char> = None;
-    let mut depth = 0i32;
-    let mut prev_ch: Option<char> = None;
-    for (idx, ch) in raw.char_indices() {
-        if let Some(q) = quote {
-            if ch == q {
-                quote = None;
-            }
-            prev_ch = Some(ch);
-            continue;
-        }
-        match ch {
-            '"' | '`' => quote = Some(ch),
-            '\'' if idx == 0
-                || prev_ch.is_some_and(|p| p.is_whitespace() || p == ',' || p == ';') =>
-            {
-                quote = Some(ch);
-            }
-            '[' | '(' | '{' => depth += 1,
-            ']' | ')' | '}' => depth = (depth - 1).max(0),
-            ',' if depth == 0 => {
-                let s = raw[start..idx].trim();
-                if !s.is_empty() {
-                    out.push(s);
-                }
-                start = idx + 1;
-            }
-            _ => {}
-        }
-        prev_ch = Some(ch);
-    }
-    let tail = raw[start..].trim();
-    if !tail.is_empty() {
-        out.push(tail);
-    }
-    out
-}
-
 pub(super) fn parse_mindmap(
     lines: &[&str],
     start_line_idx: usize,
@@ -309,7 +266,7 @@ pub(super) fn parse_mindmap(
             b.apply_directive(rest.trim(), line_no)?;
             continue;
         }
-        let clean = strip_inline_comment(trimmed);
+        let clean = strip_ws_inline_comment(trimmed);
         if clean.is_empty() {
             continue;
         }
@@ -419,7 +376,7 @@ pub(super) fn parse_mindmap(
             let is_dashed = op == "-.->" || op == "<-.->";
             let is_thick = op == "==>" || op == "<==>";
             let is_bidi = op.starts_with('<');
-            for target_tok in split_targets_preserving_shapes(rhs) {
+            for target_tok in split_top_level_delims(rhs, &[','], true, true) {
                 let target = parse_mindmap_node_token(target_tok, &mut b, &mut label_to_id);
                 b.edges.push(EditorialEdge {
                     from: parsed.id.clone(),

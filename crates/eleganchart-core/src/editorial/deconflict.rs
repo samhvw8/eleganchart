@@ -1,95 +1,19 @@
-use super::geometry::{round4, seg_intersects_rect, segments_of};
+use std::collections::HashMap;
+
+use super::geometry::{round4, segments_of};
+pub(super) use super::layout_util::{
+    is_horiz_seg, is_vert_seg, node_rect, seg_eq, seg_len, segs_collinear_overlap, segs_cross,
+};
+use super::route_polish::segments_of_into;
+use super::layout_util::{
+    build_node_index_and_rects, changed_segs_bbox, route_endpoint_indices, segs_bbox, GridIndex,
+    SegGrid,
+};
 use super::types::{EdgeRoute, LayoutNode, Point, Rect, Seg};
 
-pub(super) fn node_rect(n: &LayoutNode) -> Rect {
-    Rect {
-        x: n.x,
-        y: n.y,
-        w: n.w,
-        h: n.h,
-    }
-}
-
-pub(super) fn seg_len(s: Seg) -> f64 {
-    (s.x2 - s.x1).hypot(s.y2 - s.y1)
-}
-
-pub(super) fn is_horiz_seg(s: Seg) -> bool {
-    (s.y1 - s.y2).abs() < 0.25 && (s.x1 - s.x2).abs() > 0.5
-}
-
-pub(super) fn is_vert_seg(s: Seg) -> bool {
-    (s.x1 - s.x2).abs() < 0.25 && (s.y1 - s.y2).abs() > 0.5
-}
-
-fn seg_piercing_nodes(s: Seg, u_id: &str, v_id: &str, nodes: &[LayoutNode], pad: f64) -> Vec<Rect> {
-    if seg_len(s) <= 0.5 {
-        return Vec::new();
-    }
-    let mut hits = Vec::new();
-    for n in nodes {
-        if n.raw.id == u_id || n.raw.id == v_id {
-            continue;
-        }
-        let r = node_rect(n);
-        if r.w > 0.0 && r.h > 0.0 && seg_intersects_rect(s, r, pad) {
-            hits.push(r);
-        }
-    }
-    hits
-}
-
-pub(super) fn route_pierces_any(pts: &[Point], u_id: &str, v_id: &str, nodes: &[LayoutNode], pad: f64) -> bool {
-    segments_of(pts)
-        .into_iter()
-        .any(|s| !seg_piercing_nodes(s, u_id, v_id, nodes, pad).is_empty())
-}
-
-pub(super) fn segs_collinear_overlap(a: Seg, b: Seg) -> bool {
-    if seg_len(a) <= 4.0 || seg_len(b) <= 4.0 {
-        return false;
-    }
-    if is_horiz_seg(a) && is_horiz_seg(b) {
-        if (a.y1 - b.y1).abs() >= 2.5 {
-            return false;
-        }
-        let lo = a.x1.min(a.x2).max(b.x1.min(b.x2));
-        let hi = a.x1.max(a.x2).min(b.x1.max(b.x2));
-        hi - lo > 4.5
-    } else if is_vert_seg(a) && is_vert_seg(b) {
-        if (a.x1 - b.x1).abs() >= 2.5 {
-            return false;
-        }
-        let lo = a.y1.min(a.y2).max(b.y1.min(b.y2));
-        let hi = a.y1.max(a.y2).min(b.y1.max(b.y2));
-        hi - lo > 4.5
-    } else {
-        false
-    }
-}
-
-pub(super) fn segs_cross(a: Seg, b: Seg) -> bool {
-    if is_horiz_seg(a) && is_vert_seg(b) {
-        let bx = b.x1;
-        let ay = a.y1;
-        bx > a.x1.min(a.x2) + 1.5
-            && bx < a.x1.max(a.x2) - 1.5
-            && ay > b.y1.min(b.y2) + 1.5
-            && ay < b.y1.max(b.y2) - 1.5
-    } else if is_vert_seg(a) && is_horiz_seg(b) {
-        let ax = a.x1;
-        let by = b.y1;
-        ax > b.x1.min(b.x2) + 1.5
-            && ax < b.x1.max(b.x2) - 1.5
-            && by > a.y1.min(a.y2) + 1.5
-            && by < a.y1.max(a.y2) - 1.5
-    } else {
-        false
-    }
-}
-
-pub(super) fn clean_points(points: &[Point]) -> Vec<Point> {
-    let mut pts: Vec<Point> = Vec::with_capacity(points.len());
+pub(super) fn clean_points_into(points: &[Point], pts: &mut Vec<Point>) {
+    pts.clear();
+    pts.reserve(points.len());
     for &p in points {
         let rp = Point {
             x: round4(p.x),
@@ -115,54 +39,30 @@ pub(super) fn clean_points(points: &[Point]) -> Vec<Point> {
         }
         pts.push(rp);
     }
+}
+
+pub(super) fn clean_points(points: &[Point]) -> Vec<Point> {
+    let mut pts = Vec::new();
+    clean_points_into(points, &mut pts);
     pts
 }
 
-pub(super) fn route_has_overlap(pts: &[Point], self_idx: usize, all_segs: &[Vec<Seg>]) -> bool {
-    let cand_segs = segments_of(pts);
-    for (ri, r_segs) in all_segs.iter().enumerate() {
-        if ri == self_idx {
-            continue;
-        }
-        for &sa in &cand_segs {
-            for &sb in r_segs {
-                if segs_collinear_overlap(sa, sb) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-pub(super) fn route_cross_count(pts: &[Point], self_idx: usize, all_segs: &[Vec<Seg>]) -> usize {
-    let cand_segs = segments_of(pts);
-    let mut count = 0usize;
-    for (ri, r_segs) in all_segs.iter().enumerate() {
-        if ri == self_idx {
-            continue;
-        }
-        for &sa in &cand_segs {
-            for &sb in r_segs {
-                if segs_cross(sa, sb) {
-                    count += 1;
-                }
-            }
-        }
-    }
-    count
-}
-
-fn build_shifted_segment_pts(pts: &[Point], seg_k: usize, delta: f64) -> Option<Vec<Point>> {
+fn build_shifted_segment_pts_into(
+    pts: &[Point],
+    seg_k: usize,
+    delta: f64,
+    scratch: &mut Vec<Point>,
+    out_clean: &mut Vec<Point>,
+) -> bool {
     if seg_k + 1 >= pts.len() {
-        return None;
+        return false;
     }
     let a = pts[seg_k];
     let b = pts[seg_k + 1];
     let horiz = (a.y - b.y).abs() < 0.25 && (a.x - b.x).abs() > 0.5;
     let vert = (a.x - b.x).abs() < 0.25 && (a.y - b.y).abs() > 0.5;
     if !horiz && !vert {
-        return None;
+        return false;
     }
 
     let is_start = seg_k == 0;
@@ -170,86 +70,90 @@ fn build_shifted_segment_pts(pts: &[Point], seg_k: usize, delta: f64) -> Option<
     let len = (b.x - a.x).hypot(b.y - a.y);
     let stub = 3.5_f64.min((len - 1.5).max(0.5) * 0.35);
 
+    scratch.clear();
     if !is_start && !is_end {
-        let mut out = pts.to_vec();
+        scratch.extend_from_slice(pts);
         if horiz {
-            out[seg_k].y = round4(a.y + delta);
-            out[seg_k + 1].y = round4(b.y + delta);
+            scratch[seg_k].y = round4(a.y + delta);
+            scratch[seg_k + 1].y = round4(b.y + delta);
         } else {
-            out[seg_k].x = round4(a.x + delta);
-            out[seg_k + 1].x = round4(b.x + delta);
+            scratch[seg_k].x = round4(a.x + delta);
+            scratch[seg_k + 1].x = round4(b.x + delta);
         }
-        return Some(clean_points(&out));
+        clean_points_into(scratch, out_clean);
+        return true;
     }
 
     if len <= 4.0 {
-        return None;
+        return false;
     }
 
-    let mut out = Vec::with_capacity(pts.len() + 4);
-    out.extend_from_slice(&pts[..seg_k]);
+    scratch.reserve(pts.len() + 4);
+    scratch.extend_from_slice(&pts[..seg_k]);
     if horiz {
         let dir = if b.x >= a.x { 1.0 } else { -1.0 };
         let y_shift = round4(a.y + delta);
-        out.push(a);
+        scratch.push(a);
         if is_start {
             let sx = round4(a.x + dir * stub);
-            out.push(Point { x: sx, y: a.y });
-            out.push(Point { x: sx, y: y_shift });
+            scratch.push(Point { x: sx, y: a.y });
+            scratch.push(Point { x: sx, y: y_shift });
         } else {
-            out.push(Point {
+            scratch.push(Point {
                 x: a.x,
                 y: y_shift,
             });
         }
         if is_end {
             let ex = round4(b.x - dir * stub);
-            out.push(Point { x: ex, y: y_shift });
-            out.push(Point { x: ex, y: b.y });
+            scratch.push(Point { x: ex, y: y_shift });
+            scratch.push(Point { x: ex, y: b.y });
         } else {
-            out.push(Point {
+            scratch.push(Point {
                 x: b.x,
                 y: y_shift,
             });
         }
-        out.push(b);
+        scratch.push(b);
     } else {
         let dir = if b.y >= a.y { 1.0 } else { -1.0 };
         let x_shift = round4(a.x + delta);
-        out.push(a);
+        scratch.push(a);
         if is_start {
             let sy = round4(a.y + dir * stub);
-            out.push(Point { x: a.x, y: sy });
-            out.push(Point { x: x_shift, y: sy });
+            scratch.push(Point { x: a.x, y: sy });
+            scratch.push(Point { x: x_shift, y: sy });
         } else {
-            out.push(Point {
+            scratch.push(Point {
                 x: x_shift,
                 y: a.y,
             });
         }
         if is_end {
             let ey = round4(b.y - dir * stub);
-            out.push(Point { x: x_shift, y: ey });
-            out.push(Point { x: b.x, y: ey });
+            scratch.push(Point { x: x_shift, y: ey });
+            scratch.push(Point { x: b.x, y: ey });
         } else {
-            out.push(Point {
+            scratch.push(Point {
                 x: x_shift,
                 y: b.y,
             });
         }
-        out.push(b);
+        scratch.push(b);
     }
-    out.extend_from_slice(&pts[(seg_k + 2)..]);
-    Some(clean_points(&out))
+    scratch.extend_from_slice(&pts[(seg_k + 2)..]);
+    clean_points_into(scratch, out_clean);
+    true
 }
 
-fn build_detour_around_hits(
+pub(crate) fn build_detour_around_hits(
     pts: &[Point],
     seg_k: usize,
     hits: &[Rect],
-    u_id: &str,
-    v_id: &str,
-    nodes: &[LayoutNode],
+    u_idx: Option<usize>,
+    v_idx: Option<usize>,
+    node_rects: &[Rect],
+    node_grid: &mut GridIndex,
     pad: f64,
 ) -> Option<Vec<Point>> {
     if seg_k + 1 >= pts.len() || hits.is_empty() {
@@ -312,7 +216,7 @@ fn build_detour_around_hits(
             round4(base)
         };
 
-        let mut cands = Vec::new();
+        let mut cands = Vec::with_capacity(14);
         for step in [8.0, 16.0, 26.0, 40.0, 60.0, 90.0, 130.0] {
             cands.push(round4(by1 - step));
             cands.push(round4(by2 + step));
@@ -333,7 +237,7 @@ fn build_detour_around_hits(
             out.push(Point { x: exit_x, y: b.y });
             out.extend_from_slice(&pts[(seg_k + 1)..]);
             let cleaned = clean_points(&out);
-            if !route_pierces_any(&cleaned, u_id, v_id, nodes, pad) {
+            if !node_grid.any_pts_pierce_rect(&cleaned, u_idx, v_idx, node_rects, pad) {
                 return Some(cleaned);
             }
         }
@@ -370,7 +274,7 @@ fn build_detour_around_hits(
             round4(base)
         };
 
-        let mut cands = Vec::new();
+        let mut cands = Vec::with_capacity(14);
         for step in [8.0, 16.0, 26.0, 40.0, 60.0, 90.0, 130.0] {
             cands.push(round4(bx1 - step));
             cands.push(round4(bx2 + step));
@@ -391,7 +295,7 @@ fn build_detour_around_hits(
             out.push(Point { x: b.x, y: exit_y });
             out.extend_from_slice(&pts[(seg_k + 1)..]);
             let cleaned = clean_points(&out);
-            if !route_pierces_any(&cleaned, u_id, v_id, nodes, pad) {
+            if !node_grid.any_pts_pierce_rect(&cleaned, u_idx, v_idx, node_rects, pad) {
                 return Some(cleaned);
             }
         }
@@ -404,50 +308,93 @@ pub fn deconflict_routes(routes: &mut [EdgeRoute], nodes: &[LayoutNode]) {
         return;
     }
 
+    let (node_idx, node_rects) = build_node_index_and_rects(nodes);
+    let ep_indices = route_endpoint_indices(routes, &node_idx);
+    let mut all_segs: Vec<Vec<Seg>> = routes.iter().map(|r| segments_of(&r.pts)).collect();
+    let mut route_bboxes: Vec<Rect> = all_segs.iter().map(|s| segs_bbox(s)).collect();
+    let mut node_grid = GridIndex::from_rects(&node_rects);
+    let mut seg_grid = SegGrid::from_all_segs(&all_segs, &route_bboxes);
+
+    deconflict_routes_with_state(
+        routes,
+        &node_rects,
+        &ep_indices,
+        &mut all_segs,
+        &mut route_bboxes,
+        &mut node_grid,
+        &mut seg_grid,
+    );
+}
+
+pub(super) fn deconflict_routes_with_state(
+    routes: &mut [EdgeRoute],
+    node_rects: &[Rect],
+    ep_indices: &[(Option<usize>, Option<usize>)],
+    all_segs: &mut [Vec<Seg>],
+    route_bboxes: &mut [Rect],
+    node_grid: &mut GridIndex,
+    seg_grid: &mut SegGrid,
+) {
+    if routes.is_empty() || node_rects.is_empty() {
+        return;
+    }
+
     let shift_offsets: &[f64] = &[
         6.0, -6.0, 12.0, -12.0, 18.0, -18.0, 24.0, -24.0, 30.0, -30.0, 38.0, -38.0, 46.0, -46.0,
         56.0, -56.0, 68.0, -68.0, 84.0, -84.0, 104.0, -104.0, 128.0, -128.0,
     ];
 
-    let sync_all_segs = |rs: &[EdgeRoute]| -> Vec<Vec<Seg>> {
-        rs.iter().map(|r| segments_of(&r.pts)).collect()
-    };
+    let mut ov_cands: Vec<(usize, usize, usize)> = Vec::with_capacity(16);
+    let mut cand_scratch: Vec<Point> = Vec::with_capacity(16);
+    let mut cand_buf: Vec<Point> = Vec::with_capacity(16);
+    let mut dirty_pass_a: Vec<usize> = Vec::new();
 
+    let mut pass_a_any_changed = false;
+    let mut hits_buf: Vec<Rect> = Vec::with_capacity(8);
     // Pass A: eliminate all non-endpoint foreign node piercings
     for _pass in 0..6 {
+        for ri in dirty_pass_a.drain(..) {
+            all_segs[ri] = segments_of(&routes[ri].pts);
+            route_bboxes[ri] = segs_bbox(&all_segs[ri]);
+            seg_grid.update_route(ri, &all_segs[ri]);
+        }
         let mut changed = false;
-        let all_segs = sync_all_segs(routes);
         for ri in 0..routes.len() {
-            let u_id = routes[ri].ce.u_id.clone();
-            let v_id = routes[ri].ce.v_id.clone();
-            if !route_pierces_any(&routes[ri].pts, &u_id, &v_id, nodes, 0.5) {
+            let (u_idx, v_idx) = ep_indices[ri];
+            if !node_grid.any_pts_pierce_rect(&routes[ri].pts, u_idx, v_idx, &node_rects, 0.5) {
                 continue;
             }
             let base_pts = clean_points(&routes[ri].pts);
             let segs = segments_of(&base_pts);
             for (seg_k, &s) in segs.iter().enumerate() {
-                let hits = seg_piercing_nodes(s, &u_id, &v_id, nodes, 0.5);
-                if hits.is_empty() {
+                node_grid.collect_seg_piercing_rects(s, u_idx, v_idx, &node_rects, 0.5, &mut hits_buf);
+                if hits_buf.is_empty() {
                     continue;
                 }
                 let mut chosen: Option<Vec<Point>> = None;
                 let mut best_cross = usize::MAX;
                 for &d in shift_offsets {
-                    let Some(cand) = build_shifted_segment_pts(&base_pts, seg_k, d) else {
-                        continue;
-                    };
-                    if route_pierces_any(&cand, &u_id, &v_id, nodes, 0.5) {
+                    if !build_shifted_segment_pts_into(
+                        &base_pts,
+                        seg_k,
+                        d,
+                        &mut cand_scratch,
+                        &mut cand_buf,
+                    ) {
                         continue;
                     }
-                    let ov_pen = if route_has_overlap(&cand, ri, &all_segs) {
+                    if node_grid.any_pts_pierce_rect(&cand_buf, u_idx, v_idx, &node_rects, 0.5) {
+                        continue;
+                    }
+                    let ov_pen = if seg_grid.has_overlap_pts(&cand_buf, ri, usize::MAX) {
                         1000
                     } else {
                         0
                     };
-                    let cc = ov_pen + route_cross_count(&cand, ri, &all_segs);
+                    let cc = ov_pen + seg_grid.cross_count_pts(&cand_buf, ri, usize::MAX);
                     if cc < best_cross {
                         best_cross = cc;
-                        chosen = Some(cand);
+                        chosen = Some(cand_buf.clone());
                         if ov_pen == 0 && cc == 0 {
                             break;
                         }
@@ -455,17 +402,33 @@ pub fn deconflict_routes(routes: &mut [EdgeRoute], nodes: &[LayoutNode]) {
                 }
                 if chosen.is_none() {
                     chosen = build_detour_around_hits(
-                        &base_pts, seg_k, &hits, &u_id, &v_id, nodes, 0.5,
+                        &base_pts,
+                        seg_k,
+                        &hits_buf,
+                        u_idx,
+                        v_idx,
+                        node_rects,
+                        node_grid,
+                        0.5,
                     )
                     .or_else(|| {
                         build_detour_around_hits(
-                            &base_pts, seg_k, &hits, &u_id, &v_id, nodes, -1.5,
+                            &base_pts,
+                            seg_k,
+                            &hits_buf,
+                            u_idx,
+                            v_idx,
+                            node_rects,
+                            node_grid,
+                            -1.5,
                         )
                     });
                 }
                 if let Some(new_pts) = chosen {
                     routes[ri].pts = new_pts;
+                    dirty_pass_a.push(ri);
                     changed = true;
+                    pass_a_any_changed = true;
                     break;
                 }
             }
@@ -475,81 +438,231 @@ pub fn deconflict_routes(routes: &mut [EdgeRoute], nodes: &[LayoutNode]) {
         }
     }
 
-    // Pass B: eliminate all collinear overlaps between distinct routes
-    for _pass in 0..128 {
-        let mut changed = false;
+    if pass_a_any_changed {
+        // Sync cleaned points once before Pass B
         for ri in 0..routes.len() {
             routes[ri].pts = clean_points(&routes[ri].pts);
+            all_segs[ri] = segments_of(&routes[ri].pts);
+            route_bboxes[ri] = segs_bbox(&all_segs[ri]);
         }
-        let all_segs = sync_all_segs(routes);
+        *seg_grid = SegGrid::from_all_segs(all_segs, route_bboxes);
+    }
 
-        let mut conflicts: Vec<(usize, usize, usize, usize)> = Vec::new();
+    let mut route_ver: Vec<u32> = vec![0; routes.len()];
+    let mut route_no_ov: Vec<bool> = vec![false; routes.len()];
+    let mut route_epoch: Vec<u32> = vec![0; routes.len()];
+    let mut route_epoch_valid: Vec<bool> = vec![false; routes.len()];
+    let mut last_fail: HashMap<(usize, usize, usize, usize), (u32, u32, u32)> = HashMap::new();
+
+    // Pass B: eliminate all collinear overlaps between distinct routes without restarting at i=0
+    for _pass in 0..32 {
+        let mut changed = false;
         for i in 0..routes.len() {
-            for j in (i + 1)..routes.len() {
-                for (sa_k, &sa) in all_segs[i].iter().enumerate() {
-                    for (sb_k, &sb) in all_segs[j].iter().enumerate() {
-                        if segs_collinear_overlap(sa, sb) {
-                            conflicts.push((i, sa_k, j, sb_k));
-                        }
-                    }
-                }
+            if route_no_ov[i] {
+                continue;
             }
-        }
-        if conflicts.is_empty() {
-            break;
-        }
+            let box_i = route_bboxes[i];
+            if box_i.w < 0.0 {
+                route_no_ov[i] = true;
+                continue;
+            }
+            seg_grid.collect_collinear_overlaps_for_route(i, &all_segs[i], &mut ov_cands);
+            if ov_cands.is_empty() {
+                route_no_ov[i] = true;
+                continue;
+            }
+            let mut fixed_this_route = false;
+            for idx_pos in 0..ov_cands.len() {
+                let (j, sa_k, sb_k) = ov_cands[idx_pos];
+                if sa_k >= all_segs[i].len() || sb_k >= all_segs[j].len() {
+                    continue;
+                }
+                let sa = all_segs[i][sa_k];
+                let sb = all_segs[j][sb_k];
+                if !route_epoch_valid[i] {
+                    route_epoch[i] = seg_grid.max_cell_ver(box_i, 132.0);
+                    route_epoch_valid[i] = true;
+                }
+                if !route_epoch_valid[j] {
+                    route_epoch[j] = seg_grid.max_cell_ver(route_bboxes[j], 132.0);
+                    route_epoch_valid[j] = true;
+                }
+                let local_epoch = route_epoch[i].max(route_epoch[j]);
+                if last_fail.get(&(i, sa_k, j, sb_k))
+                    == Some(&(route_ver[i], route_ver[j], local_epoch))
+                {
+                    continue;
+                }
 
-        for (i, sa_k, j, sb_k) in conflicts {
-            let i_interior = sa_k > 0 && sa_k + 2 < routes[i].pts.len();
-            let j_interior = sb_k > 0 && sb_k + 2 < routes[j].pts.len();
-            let la = seg_len(all_segs[i][sa_k]);
-            let lb = seg_len(all_segs[j][sb_k]);
+                let i_interior = sa_k > 0 && sa_k + 2 < routes[i].pts.len();
+                let j_interior = sb_k > 0 && sb_k + 2 < routes[j].pts.len();
+                let la = seg_len(sa);
+                let lb = seg_len(sb);
 
-            let order = if i_interior != j_interior {
-                if i_interior {
+                let order = if i_interior != j_interior {
+                    if i_interior {
+                        [(i, sa_k), (j, sb_k)]
+                    } else {
+                        [(j, sb_k), (i, sa_k)]
+                    }
+                } else if la <= lb {
                     [(i, sa_k), (j, sb_k)]
                 } else {
                     [(j, sb_k), (i, sa_k)]
-                }
-            } else if la <= lb {
-                [(i, sa_k), (j, sb_k)]
-            } else {
-                [(j, sb_k), (i, sa_k)]
-            };
+                };
 
-            for (target_idx, seg_k) in order {
-                let base_pts = clean_points(&routes[target_idx].pts);
-                let u_id = routes[target_idx].ce.u_id.clone();
-                let v_id = routes[target_idx].ce.v_id.clone();
-                let mut best_cand: Option<Vec<Point>> = None;
-                let mut best_cross = usize::MAX;
-                for &d in shift_offsets {
-                    let Some(cand) = build_shifted_segment_pts(&base_pts, seg_k, d) else {
-                        continue;
-                    };
-                    if route_pierces_any(&cand, &u_id, &v_id, nodes, 0.5) {
-                        continue;
-                    }
-                    if route_has_overlap(&cand, target_idx, &all_segs) {
-                        continue;
-                    }
-                    let cc = route_cross_count(&cand, target_idx, &all_segs);
-                    if cc < best_cross {
-                        best_cross = cc;
-                        best_cand = Some(cand);
-                        if cc == 0 {
-                            break;
+                for (target_idx, seg_k) in order {
+                    let (u_idx, v_idx) = ep_indices[target_idx];
+                    let mut best_cand: Option<Vec<Point>> = None;
+                    let mut best_cross = usize::MAX;
+                    let mut cand_segs: Vec<Seg> = Vec::with_capacity(16);
+                    let base_segs = &all_segs[target_idx];
+                    let u_pref = seg_k.saturating_sub(3);
+                    let u_suff_start = (seg_k + 3).min(base_segs.len());
+                    let u_suff_len = base_segs.len() - u_suff_start;
+                    let has_untouched = base_segs.len() > 5 && (u_pref > 0 || u_suff_len > 0);
+                    let mut untouched_segs: Vec<Seg> = Vec::new();
+                    if has_untouched {
+                        untouched_segs.extend_from_slice(&base_segs[..u_pref]);
+                        untouched_segs.extend_from_slice(&base_segs[u_suff_start..]);
+                        if node_grid.any_segs_pierce_rect(
+                            &untouched_segs,
+                            u_idx,
+                            v_idx,
+                            node_rects,
+                            0.5,
+                        ) || seg_grid.has_overlap_segs(&untouched_segs, target_idx, usize::MAX)
+                        {
+                            continue;
                         }
                     }
+                    let mut untouched_cross: Option<usize> = None;
+                    for &d in shift_offsets {
+                        if d.abs() > 24.0 && best_cand.is_some() {
+                            break;
+                        }
+                        if !build_shifted_segment_pts_into(
+                            &routes[target_idx].pts,
+                            seg_k,
+                            d,
+                            &mut cand_scratch,
+                            &mut cand_buf,
+                        ) {
+                            continue;
+                        }
+                        segments_of_into(&cand_buf, &mut cand_segs);
+                        let matched_untouched = has_untouched
+                            && cand_segs.len() >= u_pref + u_suff_len
+                            && cand_segs[..u_pref]
+                                .iter()
+                                .zip(&base_segs[..u_pref])
+                                .all(|(&a, &b)| seg_eq(a, b))
+                            && cand_segs[(cand_segs.len() - u_suff_len)..]
+                                .iter()
+                                .zip(&base_segs[u_suff_start..])
+                                .all(|(&a, &b)| seg_eq(a, b));
+                        if matched_untouched {
+                            let mid = &cand_segs[u_pref..(cand_segs.len() - u_suff_len)];
+                            if node_grid.any_segs_pierce_rect(mid, u_idx, v_idx, node_rects, 0.5)
+                            {
+                                continue;
+                            }
+                            if seg_grid.has_overlap_segs(mid, target_idx, usize::MAX) {
+                                continue;
+                            }
+                            if best_cross == 0 {
+                                break;
+                            }
+                            let u_cross = *untouched_cross.get_or_insert_with(|| {
+                                seg_grid.cross_count_segs(&untouched_segs, target_idx, usize::MAX)
+                            });
+                            if u_cross >= best_cross {
+                                continue;
+                            }
+                            let diff_cross = seg_grid.cross_count_segs_capped(
+                                mid,
+                                target_idx,
+                                usize::MAX,
+                                best_cross - 1 - u_cross,
+                            );
+                            let cc = u_cross + diff_cross;
+                            if cc < best_cross {
+                                best_cross = cc;
+                                best_cand = Some(cand_buf.clone());
+                                if cc == 0 {
+                                    break;
+                                }
+                            }
+                        } else {
+                            if node_grid.any_segs_pierce_rect(
+                                &cand_segs,
+                                u_idx,
+                                v_idx,
+                                node_rects,
+                                0.5,
+                            ) {
+                                continue;
+                            }
+                            if seg_grid.has_overlap_segs(&cand_segs, target_idx, usize::MAX) {
+                                continue;
+                            }
+                            if best_cross == 0 {
+                                break;
+                            }
+                            let cc = seg_grid.cross_count_segs_capped(
+                                &cand_segs,
+                                target_idx,
+                                usize::MAX,
+                                best_cross - 1,
+                            );
+                            if cc < best_cross {
+                                best_cross = cc;
+                                best_cand = Some(cand_buf.clone());
+                                if cc == 0 {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(new_pts) = best_cand {
+                        let cleaned = clean_points(&new_pts);
+                        let new_segs = segments_of(&cleaned);
+                        let diff_box = changed_segs_bbox(&all_segs[target_idx], &new_segs);
+                        let new_box = segs_bbox(&new_segs);
+                        all_segs[target_idx] = new_segs;
+                        route_bboxes[target_idx] = new_box;
+                        routes[target_idx].pts = cleaned;
+                        seg_grid.update_route(target_idx, &all_segs[target_idx]);
+                        seg_grid.bump_box(diff_box, 4.0);
+                        seg_grid.mark_routes_near_segs(
+                            &all_segs[target_idx],
+                            3.0,
+                            &mut route_no_ov,
+                            false,
+                        );
+                        route_no_ov[target_idx] = false;
+                        route_no_ov[i] = false;
+                        route_ver[target_idx] += 1;
+                        seg_grid.invalidate_valid_near(
+                            diff_box,
+                            4.0,
+                            route_bboxes,
+                            132.0,
+                            &mut route_epoch_valid,
+                        );
+                        route_epoch_valid[target_idx] = false;
+                        changed = true;
+                        fixed_this_route = true;
+                        break;
+                    }
                 }
-                if let Some(new_pts) = best_cand {
-                    routes[target_idx].pts = new_pts;
-                    changed = true;
+                if fixed_this_route {
                     break;
                 }
-            }
-            if changed {
-                break;
+                last_fail.insert(
+                    (i, sa_k, j, sb_k),
+                    (route_ver[i], route_ver[j], local_epoch),
+                );
             }
         }
         if !changed {
@@ -558,8 +671,20 @@ pub fn deconflict_routes(routes: &mut [EdgeRoute], nodes: &[LayoutNode]) {
     }
 
     // Pass C: simplify degenerate/collinear midpoints and sync route segments
-    for r in routes.iter_mut() {
-        r.pts = clean_points(&r.pts);
-        r.segments = segments_of(&r.pts);
+    for (ri, r) in routes.iter_mut().enumerate() {
+        clean_points_into(&r.pts, &mut cand_buf);
+        let pts_changed = cand_buf.len() != r.pts.len()
+            || r.pts
+                .iter()
+                .zip(cand_buf.iter())
+                .any(|(a, b)| a.x != b.x || a.y != b.y);
+        if pts_changed {
+            r.pts.clear();
+            r.pts.extend_from_slice(&cand_buf);
+            all_segs[ri] = segments_of(&r.pts);
+            route_bboxes[ri] = segs_bbox(&all_segs[ri]);
+            seg_grid.update_route(ri, &all_segs[ri]);
+        }
+        r.segments.clone_from(&all_segs[ri]);
     }
 }

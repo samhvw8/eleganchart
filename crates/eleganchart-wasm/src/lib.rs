@@ -1,8 +1,7 @@
 use eleganchart_core::{
-    builtin_presets, builtin_profile_names, edge_style_guides, layout_guides, motion_guides,
-    parse_json_input, parse_mermaid_any, render_editorial_excalidraw, render_editorial_html,
-    render_editorial_svg, EditorialMetric, EditorialPage, ParsedJsonInput, ParsedMermaidDiagram,
-    RenderOptions,
+    builtin_presets, builtin_profile_names, parse_from_format, parse_json_input, parse_mermaid_any,
+    parse_output_format, resolve_presentation_target, MermaidParseOptions, OutputFormat,
+    PresentationTarget, RenderOptions,
 };
 use wasm_bindgen::prelude::*;
 
@@ -16,125 +15,152 @@ fn parse_options(options_json: &str) -> Result<Option<RenderOptions>, JsValue> {
         .map_err(|e| JsValue::from_str(&format!("Invalid render options JSON: {e}")))
 }
 
+fn parse_target(target: &str) -> Result<PresentationTarget, JsValue> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return Ok(PresentationTarget::Auto);
+    }
+    resolve_presentation_target(Some(trimmed)).map_err(|e| JsValue::from_str(&e))
+}
+
+fn js_err(err: String) -> JsValue {
+    JsValue::from_str(&err)
+}
+
 #[wasm_bindgen]
 pub fn render_mermaid_svg(input: &str, options_json: &str) -> Result<String, JsValue> {
     let opts = parse_options(options_json)?;
-    let ParsedMermaidDiagram::Graph(section) =
-        parse_mermaid_any(input, None).map_err(|e| JsValue::from_str(&e))?;
-    let built = render_editorial_svg(&[section.clone()], &section.id, opts.as_ref())
-        .map_err(|e| JsValue::from_str(&e))?;
-    Ok(built.svg)
+    parse_mermaid_any(input, None)
+        .map_err(js_err)?
+        .render(OutputFormat::Svg, opts.as_ref(), None)
+        .map_err(js_err)
 }
 
 #[wasm_bindgen]
 pub fn render_mermaid_html(input: &str, options_json: &str) -> Result<String, JsValue> {
     let opts = parse_options(options_json)?;
-    let ParsedMermaidDiagram::Graph(section) =
-        parse_mermaid_any(input, None).map_err(|e| JsValue::from_str(&e))?;
-    let page = EditorialPage {
-        title: section
-            .title
-            .clone()
-            .unwrap_or_else(|| "Editorial Diagram".to_string()),
-        eyebrow: "ELEGANCHART · MERMAID".to_string(),
-        subtitle: section.subtitle.clone().unwrap_or_default(),
-        metrics: vec![
-            EditorialMetric {
-                label: "Nodes".to_string(),
-                value: section.nodes.len().to_string(),
-                note: None,
-                focal: None,
-            },
-            EditorialMetric {
-                label: "Edges".to_string(),
-                value: section.edges.len().to_string(),
-                note: None,
-                focal: None,
-            },
-        ],
-        sections: vec![section],
-        cards_heading: None,
-        cards_meta: None,
-        cards: None,
-        ledger_heading: None,
-        ledger_meta: None,
-        ledger: None,
-        notes_heading: None,
-        notes: None,
-        transitions_heading: None,
-        footer_left: "Source: wasm".to_string(),
-        footer_right: "Offline self-contained".to_string(),
-    };
-    render_editorial_html(&page, opts.as_ref()).map_err(|e| JsValue::from_str(&e))
+    parse_mermaid_any(input, None)
+        .map_err(js_err)?
+        .render(OutputFormat::Html, opts.as_ref(), None)
+        .map_err(js_err)
 }
 
 #[wasm_bindgen]
 pub fn render_json_svg(input: &str, options_json: &str) -> Result<String, JsValue> {
     let opts = parse_options(options_json)?;
-    let built = match parse_json_input(input).map_err(|e| JsValue::from_str(&e))? {
-        ParsedJsonInput::Section(section) => {
-            render_editorial_svg(&[section.clone()], &section.id, opts.as_ref())
-        }
-        ParsedJsonInput::Page(page) => {
-            render_editorial_svg(&page.sections, "eleganchart", opts.as_ref())
-        }
-    }
-    .map_err(|e| JsValue::from_str(&e))?;
-    Ok(built.svg)
+    parse_json_input(input)
+        .map_err(js_err)?
+        .render(OutputFormat::Svg, opts.as_ref(), None)
+        .map_err(js_err)
+}
+
+#[wasm_bindgen]
+pub fn render_json_html(input: &str, options_json: &str) -> Result<String, JsValue> {
+    let opts = parse_options(options_json)?;
+    parse_json_input(input)
+        .map_err(js_err)?
+        .render(OutputFormat::Html, opts.as_ref(), None)
+        .map_err(js_err)
 }
 
 #[wasm_bindgen]
 pub fn render_mermaid_excalidraw(input: &str, options_json: &str) -> Result<String, JsValue> {
     let opts = parse_options(options_json)?;
-    let ParsedMermaidDiagram::Graph(section) =
-        parse_mermaid_any(input, None).map_err(|e| JsValue::from_str(&e))?;
-    render_editorial_excalidraw(&[section.clone()], &section.id, opts.as_ref())
-        .map_err(|e| JsValue::from_str(&e))
+    parse_mermaid_any(input, None)
+        .map_err(js_err)?
+        .render(OutputFormat::Excalidraw, opts.as_ref(), None)
+        .map_err(js_err)
 }
 
 #[wasm_bindgen]
 pub fn render_json_excalidraw(input: &str, options_json: &str) -> Result<String, JsValue> {
     let opts = parse_options(options_json)?;
-    match parse_json_input(input).map_err(|e| JsValue::from_str(&e))? {
-        ParsedJsonInput::Section(section) => {
-            render_editorial_excalidraw(&[section.clone()], &section.id, opts.as_ref())
-        }
-        ParsedJsonInput::Page(page) => {
-            render_editorial_excalidraw(&page.sections, "eleganchart", opts.as_ref())
-        }
-    }
-    .map_err(|e| JsValue::from_str(&e))
+    parse_json_input(input)
+        .map_err(js_err)?
+        .render(OutputFormat::Excalidraw, opts.as_ref(), None)
+        .map_err(js_err)
+}
+
+#[wasm_bindgen]
+pub fn render_mermaid_drafftink(input: &str, options_json: &str) -> Result<String, JsValue> {
+    let opts = parse_options(options_json)?;
+    parse_mermaid_any(input, None)
+        .map_err(js_err)?
+        .render(OutputFormat::Drafftink, opts.as_ref(), None)
+        .map_err(js_err)
+}
+
+#[wasm_bindgen]
+pub fn render_json_drafftink(input: &str, options_json: &str) -> Result<String, JsValue> {
+    let opts = parse_options(options_json)?;
+    parse_json_input(input)
+        .map_err(js_err)?
+        .render(OutputFormat::Drafftink, opts.as_ref(), None)
+        .map_err(js_err)
+}
+
+#[wasm_bindgen]
+pub fn recommend_mermaid_json(input: &str, target: &str) -> Result<String, JsValue> {
+    let t = parse_target(target)?;
+    let rec = parse_mermaid_any(input, None)
+        .map_err(js_err)?
+        .recommend(t, None)
+        .map_err(js_err)?;
+    serde_json::to_string_pretty(&rec).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen]
+pub fn recommend_json_json(input: &str, target: &str) -> Result<String, JsValue> {
+    let t = parse_target(target)?;
+    let rec = parse_json_input(input)
+        .map_err(js_err)?
+        .recommend(t, None)
+        .map_err(js_err)?;
+    serde_json::to_string_pretty(&rec).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen]
+pub fn render_compare_mermaid_html(input: &str, target: &str) -> Result<String, JsValue> {
+    let t = parse_target(target)?;
+    parse_mermaid_any(input, None)
+        .map_err(js_err)?
+        .render_compare_html(t, None, None)
+        .map_err(js_err)
+}
+
+#[wasm_bindgen]
+pub fn render_compare_json_html(input: &str, target: &str) -> Result<String, JsValue> {
+    let t = parse_target(target)?;
+    parse_json_input(input)
+        .map_err(js_err)?
+        .render_compare_html(t, None, None)
+        .map_err(js_err)
+}
+
+#[wasm_bindgen]
+pub fn render_diagram(
+    input: &str,
+    from: &str,
+    format: &str,
+    options_json: &str,
+) -> Result<String, JsValue> {
+    let opts = parse_options(options_json)?;
+    let out_fmt = parse_output_format(format).map_err(js_err)?;
+    parse_from_format(from, input, MermaidParseOptions::default())
+        .map_err(js_err)?
+        .render(out_fmt, opts.as_ref(), None)
+        .map_err(js_err)
 }
 
 #[wasm_bindgen]
 pub fn list_presets_json() -> String {
-    let presets = builtin_presets();
-    let presets_json: Vec<serde_json::Value> = presets
-        .into_iter()
-        .map(|p| {
-            serde_json::json!({
-                "name": p.name,
-                "description": p.description,
-                "bestFor": p.best_for,
-                "profile": p.profile,
-                "theme": p.theme,
-                "density": p.density,
-                "layout": p.layout.map(|l| l.as_str()).unwrap_or("flow"),
-                "edgeStyle": p.edge_style.map(|e| e.as_str()).unwrap_or("rounded"),
-                "motion": p.motion.map(|m| m.as_str()).unwrap_or("off"),
-            })
-        })
-        .collect();
     serde_json::json!({
-        "presets": presets_json,
+        "presets": builtin_presets(),
         "profiles": builtin_profile_names(),
         "densities": ["compact", "balanced", "spacious"],
         "layouts": ["auto", "flow", "bands", "columns", "atlas", "organic"],
-        "layoutGuides": layout_guides(),
         "edgeStyles": ["rounded", "sharp", "curved"],
-        "edgeStyleGuides": edge_style_guides(),
         "motions": ["off", "hover", "flow"],
-        "motionGuides": motion_guides(),
         "targets": ["auto", "report", "slides", "doc", "print", "wide", "dark"],
     })
     .to_string()

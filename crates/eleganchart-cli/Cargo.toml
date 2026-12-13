@@ -11,4 +11,6 @@ path = "src/main.rs"
 
 [dependencies]
 eleganchart-core = { path = "../eleganchart-core" }
+eleganchart-formal = { path = "../eleganchart-formal" }
 serde_json = "1"
+resvg = { version = "0.46.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
