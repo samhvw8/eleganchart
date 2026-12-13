@@ -1,0 +1,17 @@
+%% title: Concept Atlas — Hysteresis Across Disciplines
+%% phase: positive_feedback=blue:Systems Dynamics, bistability=blue:Systems Dynamics, tipping_threshold=blue:Systems Dynamics, hysteresis=blue:Core Mechanism, magnetic_coercivity=orange:Physics, remanence=orange:Physics, bistable_gene_switch=purple:Biology, critical_slowing_down=teal:Ecology, ecological_regime_shift=teal:Ecology, unemployment_scarring=tan:Economics, schmitt_trigger=blue:Engineering, boundary_chatter=blue:Engineering, elasticity=yellow:Boundary Peers, simple_time_lag=yellow:Boundary Peers
+patternmap LR
+--- Systems Dynamics ---
+Positive Feedback[Positive Feedback :: Self-reinforcing loop] ->|creates two basins| Bistability[Bistability :: Two stable basins], ->|locks cell fate| Bistable Gene Switch[Bistable Gene Switch :: Cell-fate commitment]
+Bistability ->|bounded by fold| Tipping Threshold[Tipping Threshold :: Fold bifurcation], ->|enables path loop| Hysteresis[Hysteresis :: Path-lagged loop]
+Tipping Threshold ->|preceded by| Critical Slowing Down[Critical Slowing Down :: Early warning signal]
+
+--- Cross-Domain Twins ---
+Magnetic Coercivity[Magnetic Coercivity :: Domain wall pinning] ->|protects stored| Remanence[Remanence :: Residual memory], ->|sets loop width| Hysteresis
+Hysteresis ->|maintains ON state| Bistable Gene Switch, ->|scars baseline via| Unemployment Scarring[Unemployment Scarring :: Insider-outsider trap], ->|traps degraded state| Ecological Regime Shift[Ecological Regime Shift :: Shallow lake / reef]
+Critical Slowing Down ->|warns before| Ecological Regime Shift
+Unemployment Scarring <->|same trap structure| Ecological Regime Shift
+Schmitt Trigger[Schmitt Trigger :: Intentional deadband] ->|prevents oscillation| Boundary Chatter[Boundary Chatter :: Relay oscillation], ->|engineers deadband| Hysteresis
+
+--- Boundary Peers (Not Hysteresis) ---
+Elasticity[Elasticity :: Reversible curve] -.->|rate/zero-memory peers| Simple Time Lag[Simple Time Lag :: Rate-dependent delay]

@@ -102,7 +102,7 @@ const el = {
 };
 
 function loadInitialState(): AppState {
-  const first = EXAMPLES[0];
+  const first = EXAMPLES.find((ex) => ex.id === "c4-checkout") ?? EXAMPLES[0];
   const base: AppState = {
     exampleId: first.id,
     source: first.source,
@@ -391,9 +391,20 @@ async function importDiagramFile(file: File): Promise<void> {
 }
 
 function syncControlsFromState(): void {
-  el.exampleSelect.innerHTML = EXAMPLES.map(
-    (ex) => `<option value="${ex.id}">${ex.label}</option>`,
-  ).join("");
+  const groups = new Map<string, typeof EXAMPLES>();
+  for (const ex of EXAMPLES) {
+    const bucket = groups.get(ex.group);
+    if (bucket) bucket.push(ex);
+    else groups.set(ex.group, [ex]);
+  }
+  el.exampleSelect.innerHTML = Array.from(groups.entries())
+    .map(([grp, items]) => {
+      const opts = items
+        .map((ex) => `<option value="${ex.id}">${ex.label}</option>`)
+        .join("");
+      return `<optgroup label="${grp}">${opts}</optgroup>`;
+    })
+    .join("");
   el.exampleSelect.value = state.exampleId;
   el.editor.value = state.source;
   el.fromSelect.value = state.from;
