@@ -10,9 +10,9 @@ tags:
 status: stable
 date: '2026-12-09'
 sources:
-- resource: file:///Users/samhv/workspace/tools/eleganchart/src/core/editorial-svg.ts
-- resource: file:///Users/samhv/workspace/tools/eleganchart/src/frontends/mermaid.ts
-- resource: file:///Users/samhv/workspace/tools/eleganchart/src/formal/runner.ts
+- resource: file:///Users/samhv/workspace/tools/eleganchart/crates/eleganchart-core/src/lib.rs
+- resource: file:///Users/samhv/workspace/tools/eleganchart/crates/eleganchart-formal/src/lib.rs
+- resource: file:///Users/samhv/workspace/tools/eleganchart/crates/eleganchart-cli/src/main.rs
 generated:
   by: manual:authoring
   at: '2026-12-09T23:02:00+07:00'

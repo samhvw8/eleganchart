@@ -1,6 +1,23 @@
 # Update Log
 
+## 2026-12-13
+* 17:56 **Update**: Close formal verification gaps: extend SpatialCacheCoherence.tla with route_ver, route_clean_valid, and 3-tuple failed_pairs (470 states, 1307 steps); add Lean 4 Theorems 8-10 (halo_overlap_soundness, partition_prefix_disjoint_and_bounded, prefix_sum_conservation; 13/13 axiom-free); wire into scripts/verify.sh (32/32) and generate formal verification report
+* 17:51 **Update**: Maintain formal verification: sync RenderPipeline.tla with document.rs (6 input formats, 3 family tiers, direct text/ASCII render path) and re-verify all 31 verify.sh rows
+* 17:42 **Update**: Extend Lean 4 formal proofs (9 axiom-free theorems incl. 1D OrthoSeg strip soundness, two-page 1-opt/2-opt crossing deltas, and swap locality), add TLA+ SpatialCacheCoherence model (42 states, 78 steps), wire both into scripts/verify.sh (31/31 feature rows), and create project-local verify-formal-invariants skill
+* 16:30 **Update**: Speed up large-graph layered layout and routing 12.48x (6984ms -> 560ms composite across 300-400 node benchmarks) via O(N log N + E) incremental two-page interval partitioning, O(M^2) bus slot optimization, shared spatial route-polish state, CSR cross-slice swap scoring, and orientation-split 1D OrthoSeg strip SegGrid
+* 12:58 **Update**: Subtract redundant JSON/SVG/Excalidraw round-trips, duplicated parsers, CSS var builders, and formal crate boilerplate across crates (-1,545 net LOC, CLI 6.6M -> 6.1M, WASM 2.2M -> 2.1M, 0 warnings, 149/149 tests)
+* 10:21 **Update**: Detach Drafft.ink container_id on all shapes and group fixed-width labels so rectangles and pills center cleanly
+
 ## 2026-12-12
+* 23:22 **Update**: Fixed Drafft.ink ID prefixes, z-order preservation, ER card headers, vertical centering, badge spacing, and light-space palette
+* 22:42 **Update**: Added native Drafft.ink (.drafftink v1 JSON) output format across all 15 diagram families, CLI, and WASM
+* 22:24 **Update**: Expanded full HTML gallery to 58 showcases (15 families, 4 importers, 6 outputs) and executed 5-rung be-delusional performance optimization (3.34x speedup)
+* 21:34 **Update**: Ship Directions A (DOT/D2/PlantUML/Excalidraw importers), B (Delta/Swimlane/Packet/XYChart/Pie families), and C (Draw.io XML, Unicode/ASCII text, and resvg native PNG export); extend WASM render_diagram and 28-row verify harness
+* 21:06 **Update**: Subtract 5,037 net lines across core and formal crates: remove Scene2D, ParsedMermaidDiagram, ParsedJsonInput, and 8 duplicated HTML/JSON parsers via render_single_diagram_html and Deserialize structs; keep verify, fuzz, and Lean 4/TLA+ proofs green
+* 20:44 **Update**: Unify DiagramDocument and ExcalidrawDoc/Scene2D, eliminate all 409 json!() macros, optimize layout/routing with GridIndex/SegGrid spatial indices, split tla/view/, prune old reports and .mjs views, and tune release/wasm-release profiles
+* 18:47 **Update**: Expand TLA+ --view with v2 expressions, zero-config/auto-discovery, and plugin protocol; add formal Lean 4 + TLA+ engine proofs and create-verify harness
+* 18:04 **Update**: Cut over main to 100% Rust + WASM (backed up TS oracle on archive/ts-oracle, moved Extract.lean, rebuilt pkg/, expanded CLI E2E, removed src/ and test/)
+* 17:21 **Update**: Completed Milestones 2-3 Rust unification (Sequence, ER/Class, Timeline/Layers, Recommend/Compare, TLA+/Lean 4 in eleganchart-formal) and added Gantt, Sankey, Quadrant, and GitGraph natively in Rust
 * 12:37 **Update**: Speed up atlas_layout 5x-34x via spatial AABB curve pre-filtering and single-buffer SVG emission, plus elevate Concept Atlas visuals and tight auto-crop
 * 10:20 **Update**: Implement Concept Atlas (default for pattern/mindmap) and Organic Ink (pattern-ink) Rust layout engine with parser apostrophe and default-layout fixes
 

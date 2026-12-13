@@ -8,16 +8,13 @@ tags:
 - formal-verification
 status: stable
 sources:
-- resource: file:///Users/samhv/workspace/tools/eleganchart/src/cli.ts
-- resource: file:///Users/samhv/workspace/tools/eleganchart/src/index.ts
-- resource: file:///Users/samhv/workspace/tools/eleganchart/src/core/editorial-svg.ts
-- resource: file:///Users/samhv/workspace/tools/eleganchart/src/core/sequence-svg.ts
-- resource: file:///Users/samhv/workspace/tools/eleganchart/src/core/er-svg.ts
-- resource: file:///Users/samhv/workspace/tools/eleganchart/src/core/timeline-svg.ts
-- resource: file:///Users/samhv/workspace/tools/eleganchart/src/formal/runner.ts
+- resource: file:///Users/samhv/workspace/tools/eleganchart/crates/eleganchart-core/src/lib.rs
+- resource: file:///Users/samhv/workspace/tools/eleganchart/crates/eleganchart-formal/src/lib.rs
+- resource: file:///Users/samhv/workspace/tools/eleganchart/crates/eleganchart-cli/src/main.rs
+- resource: file:///Users/samhv/workspace/tools/eleganchart/crates/eleganchart-wasm/src/lib.rs
 generated:
   by: manual:authoring
-  at: '2026-12-09T23:18:00+07:00'
+  at: '2026-12-12T21:35:00+07:00'
 ---
 
 # Eleganchart Roadmap
@@ -42,10 +39,9 @@ generated:
 - **Architecture layer stacks** (`src/core/timeline-svg.ts`): stacked horizontal bands with component cards and cross-layer badges via JSON `kind: "layers"`.
 - **Unified HTML inspector**: shared `renderHtmlShell` (`src/core/editorial-svg.ts`) providing zoom/pan, search/highlight, PNG export, and theme switching across all four diagram families.
 
-## Phase 4 (Planned) — Remaining Diagram-Design Families & Ecosystem Integrations
+## Phase 4 (Shipped in Rust) — New Chart Families, Importers & Outputs
 
-- **Swimlane & Gantt scheduling**: actor/role lanes and milestone dependency bars for multi-team workflows and delivery schedules.
-- **Tree, Org Chart & Traceable Block Decomposition**: hierarchical node placement with expandable branches and requirement-to-block traceability links.
-- **Architecture Delta (Before/After diff ledger)**: side-by-side and overlay comparison highlighting added, removed, and modified nodes and transitions.
-- **Formal TLA+ liveness/trace replay & Lean 4 caching**: counterexample trace stepping on sequence/state charts and persistent `lake` build caching for faster Lean theorem inspection.
-- **Skills migration**: migrate `~/.dotfiles` `statechart` and `diagram-design` skills to invoke `eleganchart` directly as the shared rendering backend.
+- **Direction A — Input Importers (Shipped)**: Graphviz DOT (`dot.rs`), D2 (`d2.rs`), PlantUML (`plantuml.rs`: sequence, class, state/component), and Excalidraw v2 round-trip (`excalidraw_in.rs`).
+- **Direction B — Specialty Families (Shipped)**: Gantt (`gantt.rs`), Sankey (`sankey.rs`), Quadrant (`quadrant.rs`), GitGraph (`gitgraph.rs`), Architecture Delta (`delta.rs`), Swimlane (`swimlane.rs`), Packet bit-fields (`packet.rs`), and XY/Pie charts (`xychart.rs`).
+- **Direction C — Output Emitters (Shipped)**: Draw.io `.drawio` XML (`drawio.rs`), Unicode/7-bit ASCII terminal text (`ascii.rs`), and native CLI PNG rasterization via `resvg` with CSS `--sc-*` cascade resolution (`eleganchart-cli/src/png.rs`).
+- **Formal self-verification & harness (Shipped)**: Engine proofs in `formal/lean/EleganchartInvariants.lean` and `formal/tla/RenderPipeline.tla`, plus `scripts/verify.sh` (`mise run verify`) covering all 28 verification journeys.

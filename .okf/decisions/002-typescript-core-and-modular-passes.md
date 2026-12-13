@@ -8,13 +8,11 @@ tags:
 - typescript
 - wasm
 - packaging
-status: stable
+status: deprecated
 date: '2026-12-10'
 sources:
-- resource: file:///Users/samhv/workspace/tools/eleganchart/src/core.ts
-- resource: file:///Users/samhv/workspace/tools/eleganchart/src/core/profiles.ts
-- resource: file:///Users/samhv/workspace/tools/eleganchart/src/node/profile-loader.ts
-- resource: file:///Users/samhv/workspace/tools/eleganchart/src/core/editorial-svg.ts
+- resource: file:///Users/samhv/workspace/tools/eleganchart/crates/eleganchart-core/src/lib.rs
+- resource: file:///Users/samhv/workspace/tools/eleganchart/crates/eleganchart-wasm/src/lib.rs
 generated:
   by: manual:authoring
   at: '2026-12-10T18:55:00+07:00'
