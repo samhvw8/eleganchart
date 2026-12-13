@@ -9,3 +9,5 @@ coverage/
 .codegraph/
 target/
 pkg/
+dev/out/
+reports/*/index.html
