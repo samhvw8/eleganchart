@@ -54,4 +54,4 @@ Comment lines inside `stateDiagram-v2` or `flowchart LR|TD` attach styling witho
 - `%% tag: reject=GATE` and `%% badge: posted=R1|R2`
 - `%% start: idle` and `%% end: settled, failed`
 
-See [architecture](architecture.md) for how layout families share CSS-variable theming, [roadmap](roadmap.md) for shipped vs. Phase 4 scope, and [Decision 001](decisions/001-option2-all-in-one.md) for why frontends converge on one IR package.
+See [architecture](architecture.md) for how layout families share CSS-variable theming, [roadmap](roadmap.md) for shipped vs. Phase 4 scope, [Decision 001](decisions/001-option2-all-in-one.md) for why frontends converge on one IR package, and [Decision 004](decisions/004-multi-registry-and-web-playground.md) for crates.io, npm, PyPI, and `web/` playground distribution.

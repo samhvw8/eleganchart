@@ -1,6 +1,7 @@
 # Update Log
 
 ## 2026-12-13
+* 23:02 **Update**: Add resilient parser/IncrementalSession, publish-ready crates/npm/PyPI packages, Mermaid-Live-style web playground, and GitHub Actions CI/Pages/Release workflows
 * 22:18 **Update**: Phase 2+1 visual & lossless perf: eliminate wide300-bands node piercings (89->0) and complex-chart foreign-pill piercings; optimize parallel track span cancellation, GridIndex 1D node strips, and SegGrid pill hit checks (559.8ms -> 506.2ms median, 13.80x vs Rung 0)
 * 17:56 **Update**: Close formal verification gaps: extend SpatialCacheCoherence.tla with route_ver, route_clean_valid, and 3-tuple failed_pairs (470 states, 1307 steps); add Lean 4 Theorems 8-10 (halo_overlap_soundness, partition_prefix_disjoint_and_bounded, prefix_sum_conservation; 13/13 axiom-free); wire into scripts/verify.sh (32/32) and generate formal verification report
 * 17:51 **Update**: Maintain formal verification: sync RenderPipeline.tla with document.rs (6 input formats, 3 family tiers, direct text/ASCII render path) and re-verify all 31 verify.sh rows
