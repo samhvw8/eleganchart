@@ -1,0 +1,38 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "eleganchart"
+version = "0.1.0"
+description = "Rust-powered editorial SVG, HTML, Excalidraw, and formal diagram engine"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+keywords = ["diagram", "mermaid", "svg", "flowchart", "visualization", "excalidraw"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Rust",
+  "Topic :: Software Development :: Documentation",
+]
+
+[project.urls]
+Homepage = "https://samhvw8.github.io/eleganchart/"
+Repository = "https://github.com/samhvw8/eleganchart"
+
+[project.scripts]
+eleganchart = "eleganchart.cli:main"
+
+[tool.maturin]
+python-source = "python"
+module-name = "eleganchart._eleganchart"
+manifest-path = "Cargo.toml"
+features = ["pyo3/extension-module"]

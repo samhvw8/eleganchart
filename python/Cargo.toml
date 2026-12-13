@@ -1,0 +1,16 @@
+[package]
+name = "eleganchart-py"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Python bindings for the eleganchart Rust diagram engine"
+publish = false
+
+[lib]
+name = "_eleganchart"
+crate-type = ["cdylib"]
+
+[dependencies]
+eleganchart-core = { path = "../crates/eleganchart-core" }
+pyo3 = { version = "0.24", features = ["extension-module", "abi3-py39"] }
+serde_json = "1"
