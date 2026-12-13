@@ -1,0 +1,589 @@
+import { InteractiveSvgController } from "./canvas/interactiveSvg";
+import { EXAMPLES } from "./examples";
+
+interface Diagnostic {
+  line: number | null;
+  column: number | null;
+  severity: "error" | "warning";
+  message: string;
+  snippet: string | null;
+}
+
+interface WorkerResultMsg {
+  type: "result";
+  rev: number;
+  format: string;
+  ok: boolean;
+  recovered: boolean;
+  cached?: boolean;
+  family: string | null;
+  title: string | null;
+  output: string | null;
+  durationMs: number;
+  diagnostics: Diagnostic[];
+}
+
+interface WorkerReadyMsg {
+  type: "ready";
+  catalog: {
+    presets: Array<{ name: string }>;
+  };
+}
+
+type WorkerOutMsg = WorkerResultMsg | WorkerReadyMsg;
+
+interface AppState {
+  exampleId: string;
+  source: string;
+  from: string;
+  preset: string;
+  layout: string;
+  edgeStyle: string;
+  motion: string;
+  theme: string;
+  activeTab: "svg" | "html";
+  studio: "paper" | "dark";
+}
+
+function encodeUtf8Base64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
+function decodeUtf8Base64(b64: string): string {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+const el = {
+  exampleSelect: document.getElementById("example-select") as HTMLSelectElement,
+  fromSelect: document.getElementById("from-select") as HTMLSelectElement,
+  presetSelect: document.getElementById("preset-select") as HTMLSelectElement,
+  layoutSelect: document.getElementById("layout-select") as HTMLSelectElement,
+  edgeSelect: document.getElementById("edge-select") as HTMLSelectElement,
+  motionSelect: document.getElementById("motion-select") as HTMLSelectElement,
+  themeSelect: document.getElementById("theme-select") as HTMLSelectElement,
+  studioBtn: document.getElementById("studio-theme-btn") as HTMLButtonElement,
+  shareBtn: document.getElementById("share-btn") as HTMLButtonElement,
+  editorPane: document.getElementById("editor-pane") as HTMLElement,
+  fileInput: document.getElementById("file-input") as HTMLInputElement,
+  dropOverlay: document.getElementById("drop-overlay") as HTMLElement,
+  gutter: document.getElementById("gutter") as HTMLElement,
+  editor: document.getElementById("source-editor") as HTMLTextAreaElement,
+  familyBadge: document.getElementById("family-badge") as HTMLElement,
+  diagSummary: document.getElementById("diag-summary") as HTMLElement,
+  diagList: document.getElementById("diag-list") as HTMLUListElement,
+  tabSvg: document.getElementById("tab-svg") as HTMLButtonElement,
+  tabHtml: document.getElementById("tab-html") as HTMLButtonElement,
+  statusPill: document.getElementById("status-pill") as HTMLElement,
+  staleBanner: document.getElementById("stale-banner") as HTMLElement,
+  resetNodesBtn: document.getElementById("reset-nodes-btn") as HTMLButtonElement,
+  zoomOutBtn: document.getElementById("zoom-out-btn") as HTMLButtonElement,
+  zoomInBtn: document.getElementById("zoom-in-btn") as HTMLButtonElement,
+  zoomFitBtn: document.getElementById("zoom-fit-btn") as HTMLButtonElement,
+  zoomReadout: document.getElementById("zoom-readout") as HTMLElement,
+  zoomControls: document.getElementById("zoom-controls") as HTMLElement,
+  svgStage: document.getElementById("svg-stage") as HTMLElement,
+  svgViewport: document.getElementById("svg-viewport") as HTMLElement,
+  htmlStage: document.getElementById("html-stage") as HTMLElement,
+  htmlIframe: document.getElementById("html-iframe") as HTMLIFrameElement,
+  htmlSourceCode: document.getElementById("html-source-code") as HTMLElement,
+  downloadSvgBtn: document.getElementById("download-svg-btn") as HTMLButtonElement,
+  downloadHtmlBtn: document.getElementById("download-html-btn") as HTMLButtonElement,
+  copyOutputBtn: document.getElementById("copy-output-btn") as HTMLButtonElement,
+  dragSvgChip: document.getElementById("drag-svg-chip") as HTMLElement,
+  dragHtmlChip: document.getElementById("drag-html-chip") as HTMLElement,
+  splitResizer: document.getElementById("split-resizer") as HTMLElement,
+  workspace: document.querySelector(".workspace") as HTMLElement,
+};
+
+function loadInitialState(): AppState {
+  const first = EXAMPLES[0];
+  const base: AppState = {
+    exampleId: first.id,
+    source: first.source,
+    from: first.from,
+    preset: first.preset,
+    layout: first.layout,
+    edgeStyle: "rounded",
+    motion: "off",
+    theme: "auto",
+    activeTab: "svg",
+    studio: "paper",
+  };
+  if (location.hash.startsWith("#state=")) {
+    try {
+      const parsed = JSON.parse(decodeUtf8Base64(location.hash.slice(7)));
+      return { ...base, ...parsed };
+    } catch {
+      return base;
+    }
+  }
+  return base;
+}
+
+const state = loadInitialState();
+let lastValidSvg = "";
+let lastValidHtml = "";
+let hasFittedOnce = false;
+let currentDiagnostics: Diagnostic[] = [];
+let renderRev = 0;
+let debounceHandle: number | null = null;
+
+const svgController = new InteractiveSvgController(el.svgStage, el.svgViewport, {
+  onOverrideChange(count) {
+    el.resetNodesBtn.disabled = count === 0;
+    el.resetNodesBtn.textContent = `Reset (${count})`;
+  },
+  onZoomChange(pct) {
+    el.zoomReadout.textContent = `${pct}%`;
+  },
+});
+
+function createWorker(): Worker {
+  const worker = new Worker(new URL("./worker/render.worker.ts", import.meta.url), {
+    type: "module",
+  });
+  worker.addEventListener("message", (ev: MessageEvent<WorkerOutMsg>) => {
+    const msg = ev.data;
+    if (msg.type === "ready") {
+      const prevPreset = state.preset;
+      const names = new Set<string>();
+      const optsHtml = ['<option value="">default</option>'];
+      for (const p of msg.catalog.presets ?? []) {
+        if (p?.name && !names.has(p.name)) {
+          names.add(p.name);
+          optsHtml.push(`<option value="${p.name}">${p.name}</option>`);
+        }
+      }
+      el.presetSelect.innerHTML = optsHtml.join("");
+      el.presetSelect.value = prevPreset;
+      scheduleRender(true);
+      return;
+    }
+    if (msg.type === "result") {
+      handleRenderResult(msg);
+    }
+  });
+  worker.addEventListener("error", (ev) => {
+    setStatus(`Worker restarted (${ev.message})`, "pill-warn");
+    renderWorker = createWorker();
+    renderWorker.postMessage({ type: "init" });
+  });
+  return worker;
+}
+
+let renderWorker = createWorker();
+renderWorker.postMessage({ type: "init" });
+
+function setStatus(text: string, cls: "pill-muted" | "pill-good" | "pill-warn" | "pill-bad"): void {
+  el.statusPill.textContent = text;
+  el.statusPill.className = `pill ${cls}`;
+}
+
+function updateGutter(): void {
+  const lineCount = Math.max(1, state.source.split("\n").length);
+  const diagByLine = new Map<number, "error" | "warning">();
+  for (const d of currentDiagnostics) {
+    if (d.line) {
+      const prev = diagByLine.get(d.line);
+      if (prev !== "error") diagByLine.set(d.line, d.severity);
+    }
+  }
+  const rows: string[] = [];
+  for (let i = 1; i <= lineCount; i++) {
+    const sev = diagByLine.get(i);
+    const cls = sev ? `gutter-line is-${sev}` : "gutter-line";
+    rows.push(`<div class="${cls}">${i}</div>`);
+  }
+  el.gutter.innerHTML = rows.join("");
+}
+
+function renderDiagnostics(diags: Diagnostic[]): void {
+  currentDiagnostics = diags;
+  updateGutter();
+  if (diags.length === 0) {
+    el.diagSummary.textContent = "0 issues";
+    el.diagSummary.className = "pill pill-good";
+    el.diagList.innerHTML = "";
+    return;
+  }
+  const hasErr = diags.some((d) => d.severity === "error");
+  el.diagSummary.textContent = `${diags.length} ${diags.length === 1 ? "issue" : "issues"}`;
+  el.diagSummary.className = `pill ${hasErr ? "pill-bad" : "pill-warn"}`;
+  el.diagList.innerHTML = "";
+  for (const d of diags) {
+    const li = document.createElement("li");
+    li.className = "diag-item";
+    const loc = document.createElement("span");
+    loc.className = "diag-loc";
+    loc.textContent = d.line ? `L${d.line}${d.column ? `:${d.column}` : ""}` : d.severity.toUpperCase();
+    const msg = document.createElement("span");
+    msg.textContent = d.snippet ? `${d.message} — "${d.snippet}"` : d.message;
+    li.append(loc, msg);
+    if (d.line) {
+      const targetLine = d.line;
+      li.addEventListener("click", () => jumpToLine(targetLine));
+    }
+    el.diagList.appendChild(li);
+  }
+}
+
+function jumpToLine(line1Based: number): void {
+  const lines = el.editor.value.split("\n");
+  let offset = 0;
+  for (let i = 0; i < Math.min(lines.length, line1Based - 1); i++) {
+    offset += lines[i].length + 1;
+  }
+  const end = offset + (lines[line1Based - 1]?.length ?? 0);
+  el.editor.focus();
+  el.editor.setSelectionRange(offset, end);
+}
+
+function currentOptions(): Record<string, unknown> {
+  const opts: Record<string, unknown> = {
+    edgeStyle: state.edgeStyle,
+    motion: state.motion,
+    theme: state.theme,
+  };
+  if (state.preset) opts.preset = state.preset;
+  if (state.layout && state.layout !== "auto") opts.layout = state.layout;
+  return opts;
+}
+
+function dispatchRender(format: "svg" | "html", rev: number): void {
+  renderWorker.postMessage({
+    type: "render",
+    rev,
+    input: state.source,
+    from: state.from,
+    format,
+    options: currentOptions(),
+  });
+}
+
+function scheduleRender(immediate = false): void {
+  if (debounceHandle !== null) {
+    window.clearTimeout(debounceHandle);
+    debounceHandle = null;
+  }
+  const run = () => {
+    renderRev += 1;
+    setStatus("Rendering…", "pill-muted");
+    dispatchRender(state.activeTab, renderRev);
+  };
+  if (immediate) {
+    run();
+  } else {
+    debounceHandle = window.setTimeout(run, 80);
+  }
+}
+
+function handleRenderResult(msg: WorkerResultMsg): void {
+  if (msg.rev !== renderRev && msg.rev !== 0) {
+    return;
+  }
+  if (msg.family) {
+    el.familyBadge.textContent = msg.family;
+  }
+  renderDiagnostics(msg.diagnostics ?? []);
+
+  if (msg.output) {
+    if (msg.format === "html") {
+      lastValidHtml = msg.output;
+      const finalHtml = svgController.bakeOverridesIntoHtml(msg.output);
+      el.htmlIframe.srcdoc = finalHtml;
+      el.htmlSourceCode.textContent = finalHtml;
+    } else {
+      lastValidSvg = msg.output;
+      svgController.mountSvg(msg.output, !hasFittedOnce);
+      hasFittedOnce = true;
+    }
+
+    if (msg.recovered) {
+      el.staleBanner.hidden = false;
+      el.staleBanner.textContent = "Partial diagram recovered while skipping incomplete line(s).";
+      setStatus(`Recovered · ${msg.durationMs} ms`, "pill-warn");
+    } else {
+      el.staleBanner.hidden = true;
+      const tag = msg.cached ? "Cached" : "Ready";
+      setStatus(`${tag} · ${msg.durationMs} ms`, "pill-good");
+    }
+    return;
+  }
+
+  // Unrecoverable error: preserve last valid output on screen cleanly.
+  el.staleBanner.hidden = false;
+  const firstMsg = msg.diagnostics?.[0]?.message ?? "Parse error";
+  el.staleBanner.textContent = `Syntax error (showing last valid diagram): ${firstMsg}`;
+  setStatus("Error — showing last valid", "pill-bad");
+}
+
+function switchTab(nextTab: "svg" | "html"): void {
+  state.activeTab = nextTab;
+  const isSvg = nextTab === "svg";
+  el.tabSvg.classList.toggle("active", isSvg);
+  el.tabSvg.setAttribute("aria-selected", String(isSvg));
+  el.tabHtml.classList.toggle("active", !isSvg);
+  el.tabHtml.setAttribute("aria-selected", String(!isSvg));
+  el.svgStage.hidden = !isSvg;
+  el.htmlStage.hidden = isSvg;
+  el.zoomControls.style.display = isSvg ? "inline-flex" : "none";
+  scheduleRender(true);
+}
+
+function getExportSvg(): string {
+  return svgController.serializeSvgWithOverrides(lastValidSvg);
+}
+
+async function renderHtmlForExport(): Promise<string> {
+  if (state.activeTab === "html" && lastValidHtml) {
+    return svgController.bakeOverridesIntoHtml(lastValidHtml);
+  }
+  return await new Promise<string>((resolve) => {
+    const rev = ++renderRev;
+    const onMsg = (ev: MessageEvent<WorkerOutMsg>) => {
+      const m = ev.data;
+      if (m.type === "result" && m.rev === rev) {
+        renderWorker.removeEventListener("message", onMsg);
+        resolve(svgController.bakeOverridesIntoHtml(m.output ?? lastValidHtml));
+      }
+    };
+    renderWorker.addEventListener("message", onMsg);
+    dispatchRender("html", rev);
+  });
+}
+
+function downloadBlob(filename: string, mime: string, text: string): void {
+  const blob = new Blob([text], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function detectFormatFromFilename(name: string): string {
+  const lower = name.toLowerCase();
+  if (lower.endsWith(".json") || lower.endsWith(".excalidraw")) return lower.endsWith(".excalidraw") ? "excalidraw" : "json";
+  if (lower.endsWith(".d2")) return "d2";
+  if (lower.endsWith(".dot") || lower.endsWith(".gv")) return "dot";
+  if (lower.endsWith(".puml") || lower.endsWith(".plantuml")) return "puml";
+  if (lower.endsWith(".mmd") || lower.endsWith(".mermaid")) return "mermaid";
+  return "auto";
+}
+
+async function importDiagramFile(file: File): Promise<void> {
+  const text = await file.text();
+  state.source = text;
+  state.from = detectFormatFromFilename(file.name);
+  el.editor.value = text;
+  el.fromSelect.value = state.from;
+  hasFittedOnce = false;
+  svgController.resetOverrides();
+  updateGutter();
+  scheduleRender(true);
+}
+
+function syncControlsFromState(): void {
+  el.exampleSelect.innerHTML = EXAMPLES.map(
+    (ex) => `<option value="${ex.id}">${ex.label}</option>`,
+  ).join("");
+  el.exampleSelect.value = state.exampleId;
+  el.editor.value = state.source;
+  el.fromSelect.value = state.from;
+  el.presetSelect.value = state.preset;
+  el.layoutSelect.value = state.layout;
+  el.edgeSelect.value = state.edgeStyle;
+  el.motionSelect.value = state.motion;
+  el.themeSelect.value = state.theme;
+  document.body.dataset.studio = state.studio;
+  el.studioBtn.textContent = state.studio === "dark" ? "Studio: Dark" : "Studio: Paper";
+  updateGutter();
+}
+
+function bindEvents(): void {
+  el.editor.addEventListener("input", () => {
+    state.source = el.editor.value;
+    updateGutter();
+    scheduleRender(false);
+  });
+
+  el.editor.addEventListener("scroll", () => {
+    el.gutter.scrollTop = el.editor.scrollTop;
+  });
+
+  el.editor.addEventListener("keydown", (ev) => {
+    if (ev.key === "Tab") {
+      ev.preventDefault();
+      const s = el.editor.selectionStart;
+      const e = el.editor.selectionEnd;
+      el.editor.value = `${el.editor.value.slice(0, s)}  ${el.editor.value.slice(e)}`;
+      el.editor.selectionStart = el.editor.selectionEnd = s + 2;
+      state.source = el.editor.value;
+      updateGutter();
+      scheduleRender(false);
+    }
+  });
+
+  el.exampleSelect.addEventListener("change", () => {
+    const picked = EXAMPLES.find((ex) => ex.id === el.exampleSelect.value);
+    if (!picked) return;
+    state.exampleId = picked.id;
+    state.source = picked.source;
+    state.from = picked.from;
+    state.preset = picked.preset;
+    state.layout = picked.layout;
+    hasFittedOnce = false;
+    svgController.resetOverrides();
+    syncControlsFromState();
+    scheduleRender(true);
+  });
+
+  const bindSelect = (select: HTMLSelectElement, key: keyof AppState) => {
+    select.addEventListener("change", () => {
+      (state[key] as string) = select.value;
+      scheduleRender(true);
+    });
+  };
+  bindSelect(el.fromSelect, "from");
+  bindSelect(el.presetSelect, "preset");
+  bindSelect(el.layoutSelect, "layout");
+  bindSelect(el.edgeSelect, "edgeStyle");
+  bindSelect(el.motionSelect, "motion");
+  bindSelect(el.themeSelect, "theme");
+
+  el.studioBtn.addEventListener("click", () => {
+    state.studio = state.studio === "paper" ? "dark" : "paper";
+    document.body.dataset.studio = state.studio;
+    el.studioBtn.textContent = state.studio === "dark" ? "Studio: Dark" : "Studio: Paper";
+  });
+
+  el.shareBtn.addEventListener("click", async () => {
+    const encoded = encodeUtf8Base64(JSON.stringify(state));
+    const nextUrl = `${location.pathname}#state=${encoded}`;
+    history.replaceState(null, "", nextUrl);
+    try {
+      await navigator.clipboard.writeText(location.href);
+      el.shareBtn.textContent = "Copied URL";
+      window.setTimeout(() => {
+        el.shareBtn.textContent = "Share URL";
+      }, 1500);
+    } catch {
+      el.shareBtn.textContent = "URL Updated";
+    }
+  });
+
+  el.tabSvg.addEventListener("click", () => switchTab("svg"));
+  el.tabHtml.addEventListener("click", () => switchTab("html"));
+
+  el.resetNodesBtn.addEventListener("click", () => svgController.resetOverrides());
+  el.zoomInBtn.addEventListener("click", () => svgController.zoomIn());
+  el.zoomOutBtn.addEventListener("click", () => svgController.zoomOut());
+  el.zoomFitBtn.addEventListener("click", () => svgController.fit());
+
+  el.downloadSvgBtn.addEventListener("click", () => {
+    const svg = getExportSvg();
+    if (svg) downloadBlob(`${state.exampleId || "diagram"}.svg`, "image/svg+xml", svg);
+  });
+
+  el.downloadHtmlBtn.addEventListener("click", async () => {
+    const html = await renderHtmlForExport();
+    if (html) downloadBlob(`${state.exampleId || "diagram"}.html`, "text/html", html);
+  });
+
+  el.copyOutputBtn.addEventListener("click", async () => {
+    const text = state.activeTab === "html" ? await renderHtmlForExport() : getExportSvg();
+    if (!text) return;
+    await navigator.clipboard.writeText(text);
+    el.copyOutputBtn.textContent = "Copied";
+    window.setTimeout(() => {
+      el.copyOutputBtn.textContent = "Copy Active Output";
+    }, 1500);
+  });
+
+  el.dragSvgChip.addEventListener("dragstart", (ev) => {
+    const svg = getExportSvg();
+    if (!ev.dataTransfer || !svg) return;
+    ev.dataTransfer.setData("text/plain", svg);
+    ev.dataTransfer.setData("image/svg+xml", svg);
+    const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    ev.dataTransfer.setData("DownloadURL", `image/svg+xml:diagram.svg:${dataUrl}`);
+  });
+
+  el.dragHtmlChip.addEventListener("dragstart", (ev) => {
+    const html = lastValidHtml ? svgController.bakeOverridesIntoHtml(lastValidHtml) : "";
+    const payload = html || getExportSvg();
+    if (!ev.dataTransfer || !payload) return;
+    ev.dataTransfer.setData("text/plain", payload);
+    ev.dataTransfer.setData("text/html", payload);
+    const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(payload)}`;
+    ev.dataTransfer.setData("DownloadURL", `text/html:diagram.html:${dataUrl}`);
+  });
+
+  el.fileInput.addEventListener("change", () => {
+    const file = el.fileInput.files?.[0];
+    if (file) void importDiagramFile(file);
+    el.fileInput.value = "";
+  });
+
+  let dragDepth = 0;
+  const acceptDrop = (target: HTMLElement) => {
+    target.addEventListener("dragenter", (ev) => {
+      if (ev.dataTransfer?.types?.includes("Files")) {
+        ev.preventDefault();
+        dragDepth += 1;
+        el.dropOverlay.hidden = false;
+      }
+    });
+    target.addEventListener("dragover", (ev) => {
+      if (ev.dataTransfer?.types?.includes("Files")) {
+        ev.preventDefault();
+      }
+    });
+    target.addEventListener("dragleave", () => {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) el.dropOverlay.hidden = true;
+    });
+    target.addEventListener("drop", (ev) => {
+      dragDepth = 0;
+      el.dropOverlay.hidden = true;
+      const file = ev.dataTransfer?.files?.[0];
+      if (file) {
+        ev.preventDefault();
+        void importDiagramFile(file);
+      }
+    });
+  };
+  acceptDrop(el.editorPane);
+  acceptDrop(el.svgStage);
+
+  let resizing = false;
+  el.splitResizer.addEventListener("pointerdown", (ev) => {
+    resizing = true;
+    el.splitResizer.setPointerCapture(ev.pointerId);
+  });
+  el.splitResizer.addEventListener("pointermove", (ev) => {
+    if (!resizing) return;
+    const rect = el.workspace.getBoundingClientRect();
+    const pct = Math.min(72, Math.max(24, ((ev.clientX - rect.left) / rect.width) * 100));
+    el.workspace.style.setProperty("--editor-width", `${pct.toFixed(1)}%`);
+  });
+  const stopResize = (ev: PointerEvent) => {
+    if (!resizing) return;
+    resizing = false;
+    if (el.splitResizer.hasPointerCapture(ev.pointerId)) {
+      el.splitResizer.releasePointerCapture(ev.pointerId);
+    }
+  };
+  el.splitResizer.addEventListener("pointerup", stopResize);
+  el.splitResizer.addEventListener("pointercancel", stopResize);
+}
+
+syncControlsFromState();
+bindEvents();

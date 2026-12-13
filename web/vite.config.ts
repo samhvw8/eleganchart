@@ -1,0 +1,19 @@
+import path from "node:path";
+import { defineConfig } from "vite";
+
+export default defineConfig({
+  base: "./",
+  worker: {
+    format: "es",
+  },
+  build: {
+    outDir: "dist",
+    emptyOutDir: true,
+    target: "es2022",
+  },
+  server: {
+    fs: {
+      allow: [path.resolve(__dirname, "..")],
+    },
+  },
+});
