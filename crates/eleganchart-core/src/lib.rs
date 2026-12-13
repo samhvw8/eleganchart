@@ -14,6 +14,7 @@ mod parse_util;
 pub mod profiles;
 pub mod quadrant;
 pub mod recommend;
+pub mod resilient;
 pub mod sankey;
 pub mod sequence;
 mod svg_util;
@@ -78,6 +79,9 @@ pub use recommend::{
     recommend_non_graph_presentation, render_compare_html, render_recommended_svgs, scope_svg_ids,
     PresentationRecommendation, RecommendOptions, RecommendationTopology, RecommendedVariant,
     VariantMetrics,
+};
+pub use resilient::{
+    render_resilient, render_resilient_with_doc, Diagnostic, ResilientRenderResult,
 };
 pub use sankey::{
     parse_json_sankey, parse_mermaid_sankey, render_sankey_excalidraw, render_sankey_html,

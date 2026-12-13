@@ -5,12 +5,18 @@ members = [
   "crates/eleganchart-cli",
   "crates/eleganchart-wasm",
 ]
+exclude = ["python"]
 resolver = "2"
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
+repository = "https://github.com/samhvw8/eleganchart"
+homepage = "https://samhvw8.github.io/eleganchart/"
+documentation = "https://docs.rs/eleganchart-core"
+keywords = ["diagram", "mermaid", "svg", "flowchart", "visualization"]
+categories = ["visualization", "graphics", "command-line-utilities"]
 
 [profile.release]
 opt-level = 3

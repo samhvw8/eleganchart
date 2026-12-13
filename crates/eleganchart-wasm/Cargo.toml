@@ -3,13 +3,18 @@ name = "eleganchart-wasm"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
 description = "WebAssembly bindings for eleganchart-core"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-eleganchart-core = { path = "../eleganchart-core" }
+eleganchart-core = { version = "0.1.0", path = "../eleganchart-core" }
 serde_json = "1"
 wasm-bindgen = "0.2"
 

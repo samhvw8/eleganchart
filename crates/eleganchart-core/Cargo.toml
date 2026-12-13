@@ -3,6 +3,12 @@ name = "eleganchart-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
 description = "Browser-pure Rust layout and editorial SVG/HTML engine for eleganchart"
 
 [dependencies]

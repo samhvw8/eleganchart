@@ -1,7 +1,10 @@
+use std::collections::BTreeMap;
+
 use eleganchart_core::{
     builtin_presets, builtin_profile_names, parse_from_format, parse_json_input, parse_mermaid_any,
-    parse_output_format, resolve_presentation_target, MermaidParseOptions, OutputFormat,
-    PresentationTarget, RenderOptions,
+    parse_output_format, render_resilient, render_resilient_with_doc, resolve_presentation_target,
+    DiagramDocument, Diagnostic, MermaidParseOptions, OutputFormat, PresentationTarget,
+    RenderOptions, ResilientRenderResult,
 };
 use wasm_bindgen::prelude::*;
 
@@ -164,4 +167,211 @@ pub fn list_presets_json() -> String {
         "targets": ["auto", "report", "slides", "doc", "print", "wide", "dark"],
     })
     .to_string()
+}
+
+struct SessionRenderPayload {
+    ok: bool,
+    recovered: bool,
+    cached: bool,
+    family: Option<String>,
+    title: Option<String>,
+    output: Option<String>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+fn serialize_session_payload(payload: &SessionRenderPayload) -> Result<String, serde_json::Error> {
+    serde_json::to_string(&serde_json::json!({
+        "ok": payload.ok,
+        "recovered": payload.recovered,
+        "cached": payload.cached,
+        "family": payload.family,
+        "title": payload.title,
+        "output": payload.output,
+        "diagnostics": payload.diagnostics,
+    }))
+}
+
+fn error_resilient_json(msg: String) -> String {
+    serde_json::to_string(&ResilientRenderResult {
+        ok: false,
+        recovered: false,
+        family: None,
+        title: None,
+        output: None,
+        diagnostics: vec![Diagnostic {
+            line: None,
+            column: None,
+            severity: "error".to_string(),
+            message: msg,
+            snippet: None,
+        }],
+    })
+    .unwrap_or_else(|_| "{\"ok\":false,\"recovered\":false,\"diagnostics\":[]}".to_string())
+}
+
+fn error_session_json(msg: String) -> String {
+    serialize_session_payload(&SessionRenderPayload {
+        ok: false,
+        recovered: false,
+        cached: false,
+        family: None,
+        title: None,
+        output: None,
+        diagnostics: vec![Diagnostic {
+            line: None,
+            column: None,
+            severity: "error".to_string(),
+            message: msg,
+            snippet: None,
+        }],
+    })
+    .unwrap_or_else(|_| "{\"ok\":false,\"recovered\":false,\"cached\":false,\"diagnostics\":[]}".to_string())
+}
+
+#[wasm_bindgen]
+pub fn render_resilient_json(
+    input: &str,
+    from: &str,
+    format: &str,
+    options_json: &str,
+) -> String {
+    let opts = match parse_options(options_json) {
+        Ok(o) => o,
+        Err(e) => return error_resilient_json(e.as_string().unwrap_or_else(|| "Invalid options JSON".to_string())),
+    };
+    let out_fmt = match parse_output_format(format) {
+        Ok(f) => f,
+        Err(e) => return error_resilient_json(e),
+    };
+    let res = render_resilient(input, from, out_fmt, opts.as_ref(), MermaidParseOptions::default());
+    serde_json::to_string(&res).unwrap_or_else(|e| error_resilient_json(e.to_string()))
+}
+
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct IncrementalSession {
+    last_input: Option<String>,
+    last_from: Option<String>,
+    last_options_json: Option<String>,
+    last_doc: Option<DiagramDocument>,
+    last_family: Option<String>,
+    last_title: Option<String>,
+    last_diagnostics: Vec<Diagnostic>,
+    last_ok: bool,
+    last_recovered: bool,
+    cached_outputs: BTreeMap<String, String>,
+}
+
+#[wasm_bindgen]
+impl IncrementalSession {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn render_json(
+        &mut self,
+        input: &str,
+        from: &str,
+        format: &str,
+        options_json: &str,
+    ) -> String {
+        let opts = match parse_options(options_json) {
+            Ok(o) => o,
+            Err(e) => return error_session_json(e.as_string().unwrap_or_else(|| "Invalid options JSON".to_string())),
+        };
+        let out_fmt = match parse_output_format(format) {
+            Ok(f) => f,
+            Err(e) => return error_session_json(e),
+        };
+        let fmt_key = out_fmt.as_str().to_string();
+        let norm_from = from.trim();
+        let norm_opts = options_json.trim();
+
+        let same_key = self.last_input.as_deref() == Some(input)
+            && self.last_from.as_deref() == Some(norm_from)
+            && self.last_options_json.as_deref() == Some(norm_opts);
+
+        if same_key {
+            if let Some(cached_out) = self.cached_outputs.get(&fmt_key) {
+                return serialize_session_payload(&SessionRenderPayload {
+                    ok: self.last_ok,
+                    recovered: self.last_recovered,
+                    cached: true,
+                    family: self.last_family.clone(),
+                    title: self.last_title.clone(),
+                    output: Some(cached_out.clone()),
+                    diagnostics: self.last_diagnostics.clone(),
+                })
+                .unwrap_or_else(|e| error_session_json(e.to_string()));
+            }
+            if let Some(doc) = &self.last_doc {
+                match doc.render(out_fmt, opts.as_ref(), None) {
+                    Ok(output) => {
+                        self.cached_outputs.insert(fmt_key, output.clone());
+                        return serialize_session_payload(&SessionRenderPayload {
+                            ok: self.last_ok,
+                            recovered: self.last_recovered,
+                            cached: true,
+                            family: self.last_family.clone(),
+                            title: self.last_title.clone(),
+                            output: Some(output),
+                            diagnostics: self.last_diagnostics.clone(),
+                        })
+                        .unwrap_or_else(|e| error_session_json(e.to_string()));
+                    }
+                    Err(err) => {
+                        return error_session_json(err);
+                    }
+                }
+            } else {
+                return serialize_session_payload(&SessionRenderPayload {
+                    ok: false,
+                    recovered: false,
+                    cached: true,
+                    family: self.last_family.clone(),
+                    title: self.last_title.clone(),
+                    output: None,
+                    diagnostics: self.last_diagnostics.clone(),
+                })
+                .unwrap_or_else(|e| error_session_json(e.to_string()));
+            }
+        }
+
+        let (res, doc_opt) = render_resilient_with_doc(
+            input,
+            from,
+            out_fmt,
+            opts.as_ref(),
+            MermaidParseOptions::default(),
+        );
+        self.last_input = Some(input.to_string());
+        self.last_from = Some(norm_from.to_string());
+        self.last_options_json = Some(norm_opts.to_string());
+        self.last_doc = doc_opt;
+        self.last_family = res.family.clone();
+        self.last_title = res.title.clone();
+        self.last_diagnostics = res.diagnostics.clone();
+        self.last_ok = res.ok;
+        self.last_recovered = res.recovered;
+        self.cached_outputs.clear();
+        if let Some(out) = &res.output {
+            self.cached_outputs.insert(fmt_key, out.clone());
+        }
+
+        serialize_session_payload(&SessionRenderPayload {
+            ok: res.ok,
+            recovered: res.recovered,
+            cached: false,
+            family: res.family,
+            title: res.title,
+            output: res.output,
+            diagnostics: res.diagnostics,
+        })
+        .unwrap_or_else(|e| error_session_json(e.to_string()))
+    }
 }
