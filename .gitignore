@@ -11,3 +11,14 @@ target/
 pkg/
 dev/out/
 reports/*/index.html
+web/node_modules/
+web/dist/
+python/target/
+python/.venv/
+python/dist/
+*.whl
+*.tgz
+js/node_modules/
+**/.pytest_cache/
+
+

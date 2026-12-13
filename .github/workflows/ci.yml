@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  rust-and-js:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install wasm-pack
+        run: curl -fsSL https://rustwasm.github.io/wasm-pack/installer/init.sh | sh
+      - name: Core unit & invariant tests
+        run: |
+          cargo test -p eleganchart-core --tests
+          cargo test -p eleganchart-cli --lib
+          cargo test -p eleganchart-formal --lib view::
+      - name: Check wasm32-unknown-unknown target
+        run: cargo check -p eleganchart-core -p eleganchart-wasm --target wasm32-unknown-unknown
+      - name: Build WebAssembly package
+        run: npm run build:wasm
+      - name: Test npm SDK & Node CLI
+        run: |
+          node --test js/test.mjs
+          npm pack --dry-run
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build Python wheel & run pytest
+        run: |
+          python -m pip install --upgrade pip maturin pytest
+          maturin build --release -m python/Cargo.toml -o dist-py
+          pip install dist-py/*.whl
+          pytest python/tests/test_eleganchart.py -v
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install wasm-pack
+        run: curl -fsSL https://rustwasm.github.io/wasm-pack/installer/init.sh | sh
+      - name: Build WASM & Web Playground
+        run: |
+          npm run build:wasm
+          npm --prefix web ci
+          npm --prefix web run typecheck
+          npm --prefix web run build
