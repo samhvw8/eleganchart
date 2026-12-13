@@ -20,5 +20,8 @@ python/dist/
 *.tgz
 js/node_modules/
 **/.pytest_cache/
+**/__pycache__/
+*.pyc
+
 
 
