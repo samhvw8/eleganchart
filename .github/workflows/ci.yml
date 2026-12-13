@@ -18,11 +18,14 @@ jobs:
         with:
           node-version: "22"
       - name: Install wasm-pack
-        run: curl -fsSL https://rustwasm.github.io/wasm-pack/installer/init.sh | sh
+        run: |
+          curl -fsSL https://github.com/rustwasm/wasm-pack/releases/download/v0.15.1/wasm-pack-v0.15.1-x86_64-unknown-linux-musl.tar.gz \
+            | tar -xz --strip-components=1 -C "${CARGO_HOME:-$HOME/.cargo}/bin" wasm-pack-v0.15.1-x86_64-unknown-linux-musl/wasm-pack
+          wasm-pack --version
       - name: Core unit & invariant tests
         run: |
           cargo test -p eleganchart-core --tests
-          cargo test -p eleganchart-cli --lib
+          cargo test -p eleganchart-cli --bins
           cargo test -p eleganchart-formal --lib view::
       - name: Check wasm32-unknown-unknown target
         run: cargo check -p eleganchart-core -p eleganchart-wasm --target wasm32-unknown-unknown
@@ -59,7 +62,10 @@ jobs:
         with:
           node-version: "22"
       - name: Install wasm-pack
-        run: curl -fsSL https://rustwasm.github.io/wasm-pack/installer/init.sh | sh
+        run: |
+          curl -fsSL https://github.com/rustwasm/wasm-pack/releases/download/v0.15.1/wasm-pack-v0.15.1-x86_64-unknown-linux-musl.tar.gz \
+            | tar -xz --strip-components=1 -C "${CARGO_HOME:-$HOME/.cargo}/bin" wasm-pack-v0.15.1-x86_64-unknown-linux-musl/wasm-pack
+          wasm-pack --version
       - name: Build WASM & Web Playground
         run: |
           npm run build:wasm

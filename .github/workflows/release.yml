@@ -85,7 +85,9 @@ jobs:
           registry-url: "https://registry.npmjs.org"
       - name: Install wasm-pack and upgrade npm for OIDC provenance
         run: |
-          curl -fsSL https://rustwasm.github.io/wasm-pack/installer/init.sh | sh
+          curl -fsSL https://github.com/rustwasm/wasm-pack/releases/download/v0.15.1/wasm-pack-v0.15.1-x86_64-unknown-linux-musl.tar.gz \
+            | tar -xz --strip-components=1 -C "${CARGO_HOME:-$HOME/.cargo}/bin" wasm-pack-v0.15.1-x86_64-unknown-linux-musl/wasm-pack
+          wasm-pack --version
           npm install -g npm@latest
       - name: Build WASM & run JS suite
         run: |
