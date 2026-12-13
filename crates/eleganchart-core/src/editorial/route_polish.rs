@@ -8,6 +8,24 @@ use super::layout_util::{
 };
 use super::types::{EdgeKind, EdgeRoute, EditorialNodeShape, LayoutNode, Point, Rect, Seg, Side};
 
+#[inline]
+fn take_exact_track_seg(segs: &mut Vec<Seg>, horiz: bool, coord: f64, lo: f64, hi: f64) -> Option<Seg> {
+    let pos = segs.iter().position(|&s| {
+        if horiz {
+            s.y1 == s.y2
+                && (s.y1 - coord).abs() < 1e-6
+                && (s.x1.min(s.x2) - lo).abs() < 1e-6
+                && (s.x1.max(s.x2) - hi).abs() < 1e-6
+        } else {
+            s.x1 == s.x2
+                && (s.x1 - coord).abs() < 1e-6
+                && (s.y1.min(s.y2) - lo).abs() < 1e-6
+                && (s.y1.max(s.y2) - hi).abs() < 1e-6
+        }
+    })?;
+    Some(segs.swap_remove(pos))
+}
+
 fn dir_sign(a: Point, b: Point) -> (i8, i8) {
     let dx = b.x - a.x;
     let dy = b.y - a.y;
@@ -855,44 +873,139 @@ fn optimize_parallel_tracks(
                     }
                 }
 
-                let before_cross = seg_grid.cross_count_segs(&old_diff_a, ra, rb)
-                    + seg_grid.cross_count_segs(&old_diff_b, ra, rb)
-                    + pair_cross_count_boxed(
-                        &all_segs[ra],
-                        orig_box_a,
-                        &all_segs[rb],
-                        orig_box_b,
-                    );
-                let max_allowed = if after_len < before_len - 6.0 {
-                    before_cross
-                } else if before_cross == 0 {
-                    failed_pairs.insert(pair_key, (route_ver[ra], route_ver[rb], local_epoch));
-                    continue;
-                } else {
-                    before_cross - 1
-                };
-                let pair_after = pair_cross_count_boxed(&segs_a, box_a, &segs_b, box_b);
-                let after_cross = if pair_after > max_allowed {
-                    max_allowed + 1
-                } else {
-                    let c1 = seg_grid.cross_count_segs_capped(
-                        &new_diff_a,
-                        ra,
-                        rb,
-                        max_allowed - pair_after,
-                    );
-                    if pair_after + c1 > max_allowed {
-                        pair_after + c1
+                let (before_cross, after_cross) = if let (
+                    Some(old_ta),
+                    Some(new_ta),
+                    Some(old_tb),
+                    Some(new_tb),
+                ) = (
+                    take_exact_track_seg(&mut old_diff_a, ta.horiz, ta.coord, ta.span_min, ta.span_max),
+                    take_exact_track_seg(
+                        &mut new_diff_a,
+                        ta.horiz,
+                        round4(tb.coord),
+                        ta.span_min,
+                        ta.span_max,
+                    ),
+                    take_exact_track_seg(&mut old_diff_b, tb.horiz, tb.coord, tb.span_min, tb.span_max),
+                    take_exact_track_seg(
+                        &mut new_diff_b,
+                        tb.horiz,
+                        round4(ta.coord),
+                        tb.span_min,
+                        tb.span_max,
+                    ),
+                ) {
+                    let (d_before, d_after) = seg_grid
+                        .swapped_parallel_track_cross_delta(old_ta, old_tb, new_ta, new_tb, ra, rb);
+                    let b_cross = seg_grid.cross_count_segs(&old_diff_a, ra, rb)
+                        + seg_grid.cross_count_segs(&old_diff_b, ra, rb)
+                        + d_before
+                        + pair_cross_count_boxed(
+                            &all_segs[ra],
+                            orig_box_a,
+                            &all_segs[rb],
+                            orig_box_b,
+                        );
+                    let max_allowed = if after_len < before_len - 6.0 {
+                        b_cross
+                    } else if b_cross == 0 {
+                        failed_pairs.insert(pair_key, (route_ver[ra], route_ver[rb], local_epoch));
+                        continue;
                     } else {
-                        pair_after
-                            + c1
-                            + seg_grid.cross_count_segs_capped(
-                                &new_diff_b,
-                                ra,
-                                rb,
-                                max_allowed - pair_after - c1,
-                            )
+                        b_cross - 1
+                    };
+                    let pair_after =
+                        pair_cross_count_boxed(&segs_a, box_a, &segs_b, box_b) + d_after;
+                    let a_cross = if pair_after > max_allowed {
+                        max_allowed + 1
+                    } else {
+                        let c1 = seg_grid.cross_count_segs_capped(
+                            &new_diff_a,
+                            ra,
+                            rb,
+                            max_allowed - pair_after,
+                        );
+                        if pair_after + c1 > max_allowed {
+                            pair_after + c1
+                        } else {
+                            pair_after
+                                + c1
+                                + seg_grid.cross_count_segs_capped(
+                                    &new_diff_b,
+                                    ra,
+                                    rb,
+                                    max_allowed - pair_after - c1,
+                                )
+                        }
+                    };
+                    (b_cross, a_cross)
+                } else {
+                    // Track endpoints merged or shifted; restore extracted pieces from all_segs/segs via full scan
+                    old_diff_a.clear();
+                    for &s in &all_segs[ra] {
+                        if !segs_a.iter().any(|&ns| seg_eq(ns, s)) {
+                            old_diff_a.push(s);
+                        }
                     }
+                    old_diff_b.clear();
+                    for &s in &all_segs[rb] {
+                        if !segs_b.iter().any(|&ns| seg_eq(ns, s)) {
+                            old_diff_b.push(s);
+                        }
+                    }
+                    new_diff_a.clear();
+                    for &s in &segs_a {
+                        if !all_segs[ra].iter().any(|&os| seg_eq(os, s)) {
+                            new_diff_a.push(s);
+                        }
+                    }
+                    new_diff_b.clear();
+                    for &s in &segs_b {
+                        if !all_segs[rb].iter().any(|&os| seg_eq(os, s)) {
+                            new_diff_b.push(s);
+                        }
+                    }
+                    let b_cross = seg_grid.cross_count_segs(&old_diff_a, ra, rb)
+                        + seg_grid.cross_count_segs(&old_diff_b, ra, rb)
+                        + pair_cross_count_boxed(
+                            &all_segs[ra],
+                            orig_box_a,
+                            &all_segs[rb],
+                            orig_box_b,
+                        );
+                    let max_allowed = if after_len < before_len - 6.0 {
+                        b_cross
+                    } else if b_cross == 0 {
+                        failed_pairs.insert(pair_key, (route_ver[ra], route_ver[rb], local_epoch));
+                        continue;
+                    } else {
+                        b_cross - 1
+                    };
+                    let pair_after = pair_cross_count_boxed(&segs_a, box_a, &segs_b, box_b);
+                    let a_cross = if pair_after > max_allowed {
+                        max_allowed + 1
+                    } else {
+                        let c1 = seg_grid.cross_count_segs_capped(
+                            &new_diff_a,
+                            ra,
+                            rb,
+                            max_allowed - pair_after,
+                        );
+                        if pair_after + c1 > max_allowed {
+                            pair_after + c1
+                        } else {
+                            pair_after
+                                + c1
+                                + seg_grid.cross_count_segs_capped(
+                                    &new_diff_b,
+                                    ra,
+                                    rb,
+                                    max_allowed - pair_after - c1,
+                                )
+                        }
+                    };
+                    (b_cross, a_cross)
                 };
 
                 if after_cross < before_cross
@@ -1414,5 +1527,70 @@ mod tests {
         assert_eq!(routes[0].pts[0].y, orig_start.y);
         assert_eq!(routes[0].pts[3].x, orig_end.x);
         assert_eq!(routes[0].pts[3].y, orig_end.y);
+    }
+
+    #[test]
+    fn swapped_parallel_track_cross_delta_matches_full_grid_100_cases() {
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next_u64 = || -> u64 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+
+        for case in 0..100 {
+            let horiz = case % 2 == 0;
+            let mut all_segs: Vec<Vec<Seg>> = Vec::new();
+            // 30 background orthogonal/crossing segments
+            for _ in 0..30 {
+                let c = ((next_u64() % 40) * 8) as f64;
+                let lo = ((next_u64() % 20) * 8) as f64;
+                let hi = lo + 8.0 + ((next_u64() % 20) * 8) as f64;
+                let seg = if (next_u64() & 1) == 0 {
+                    Seg { x1: lo, y1: c, x2: hi, y2: c }
+                } else {
+                    Seg { x1: c, y1: lo, x2: c, y2: hi }
+                };
+                all_segs.push(vec![seg]);
+            }
+            let ca = ((next_u64() % 30) * 8) as f64;
+            let cb = ca + 8.0 + ((next_u64() % 8) * 8) as f64;
+            let xa0 = ((next_u64() % 18) * 8) as f64;
+            let xa1 = xa0 + 16.0 + ((next_u64() % 18) * 8) as f64;
+            let xb0 = ((next_u64() % 18) * 8) as f64;
+            let xb1 = xb0 + 16.0 + ((next_u64() % 18) * 8) as f64;
+            let (old_a, old_b, new_a, new_b) = if horiz {
+                (
+                    Seg { x1: xa0, y1: ca, x2: xa1, y2: ca },
+                    Seg { x1: xb0, y1: cb, x2: xb1, y2: cb },
+                    Seg { x1: xa0, y1: cb, x2: xa1, y2: cb },
+                    Seg { x1: xb0, y1: ca, x2: xb1, y2: ca },
+                )
+            } else {
+                (
+                    Seg { x1: ca, y1: xa0, x2: ca, y2: xa1 },
+                    Seg { x1: cb, y1: xb0, x2: cb, y2: xb1 },
+                    Seg { x1: cb, y1: xa0, x2: cb, y2: xa1 },
+                    Seg { x1: ca, y1: xb0, x2: ca, y2: xb1 },
+                )
+            };
+            let ra = all_segs.len();
+            all_segs.push(vec![old_a]);
+            let rb = all_segs.len();
+            all_segs.push(vec![old_b]);
+            let bboxes: Vec<Rect> = all_segs.iter().map(|s| segs_bbox(s)).collect();
+            let mut grid = SegGrid::from_all_segs(&all_segs, &bboxes);
+
+            let full_before = grid.cross_count_segs(&[old_a, old_b], ra, rb) as isize;
+            let full_after = grid.cross_count_segs(&[new_a, new_b], ra, rb) as isize;
+            let (can_before, can_after) =
+                grid.swapped_parallel_track_cross_delta(old_a, old_b, new_a, new_b, ra, rb);
+            assert_eq!(
+                full_before - full_after,
+                (can_before as isize) - (can_after as isize),
+                "mismatch on case {case}"
+            );
+        }
     }
 }

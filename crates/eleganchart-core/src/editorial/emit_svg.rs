@@ -7,7 +7,7 @@ use super::geometry::{
     ceil4, format_edge_path, push_num, rects_overlap, round4, segments_of, text_width, wrap_text,
     FONT_MONO, FONT_SANS,
 };
-use super::layout_util::{is_healthy_phase, seg_len, segs_bbox, GridIndex};
+use super::layout_util::{is_healthy_phase, seg_len, segs_bbox, GridIndex, SegGrid};
 use super::theme::{
     resolve_legend_palette, resolve_node_palette, svg_motion_css, svg_theme_style, tone_palette,
 };
@@ -339,14 +339,10 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
             g_max_y = g_max_y.max(rb.y + rb.h);
         }
     }
-    let mut node_grid = GridIndex::new(g_min_x, g_min_y, g_max_x, g_max_y, all_node_rects.len());
-    for (ni, &nr) in all_node_rects.iter().enumerate() {
-        node_grid.insert(ni, nr);
-    }
-    let mut route_grid = GridIndex::new(g_min_x, g_min_y, g_max_x, g_max_y, routes.len());
-    for (ri, &rb) in route_bboxes.iter().enumerate() {
-        route_grid.insert(ri, rb);
-    }
+    let mut node_grid = GridIndex::from_rects(&all_node_rects);
+    let route_segs_vec: Vec<Vec<Seg>> = routes.iter().map(|r| r.segments.clone()).collect();
+    let route_seg_grid = SegGrid::from_all_segs(&route_segs_vec, &route_bboxes);
+    let mut route_seen_buf: Vec<u32> = Vec::with_capacity(16);
     let mut placed_grid = GridIndex::new(g_min_x, g_min_y, g_max_x, g_max_y, routes.len());
 
     let is_inside_zone = |r: Rect, frames: &[ZoneFrame]| -> bool {
@@ -479,7 +475,7 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
                         0
                     };
                     let other_edge_hits =
-                        route_grid.count_route_hits(cand, 3.0, ri, &route_bboxes, &routes);
+                        route_seg_grid.count_route_hits_rect(cand, 3.0, ri, &mut route_seen_buf);
                     if other_edge_hits == 0
                         && (!item.is_horiz || item.len >= mw + 8.0 || kind == EdgeKind::SelfLoop)
                     {
@@ -507,7 +503,7 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
             let vert_p1 = [-half_w8, half_w8, -14.0, 14.0, -22.0, 22.0, -half_w14, half_w14];
             let tiers: [(f64, &[f64], &[f64], &[f64]); 2] = [
                 (8.0, &[0.5, 0.4, 0.6, 0.3, 0.7], &horiz_p0, &vert_p0),
-                (5.0, &[0.5, 0.4, 0.6, 0.3, 0.7, 0.22, 0.78], &horiz_p1, &vert_p1),
+                (5.0, &[0.5, 0.4, 0.6, 0.3, 0.7, 0.22, 0.78, 0.15, 0.85], &horiz_p1, &vert_p1),
             ];
             'perp_tiers: for (node_pad, t_cands, horiz_perps, vert_perps) in &tiers {
                 for item in &sorted_segs {
@@ -543,7 +539,7 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
                             if placed_grid.any_rect_overlap(cand, 5.0, &placed_masks) {
                                 continue;
                             }
-                            if route_grid.any_route_hit(cand, 3.0, ri, &route_bboxes, &routes) {
+                            if route_seg_grid.any_route_hit_rect(cand, 3.0, ri) {
                                 continue;
                             }
                             let mut tick: Option<TickLine> = None;
@@ -561,13 +557,7 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
                                     w: (tick_seg.x2 - tick_seg.x1).abs() + 2.0,
                                     h: 4.0,
                                 };
-                                if route_grid.any_route_hit(
-                                    tick_rect,
-                                    1.0,
-                                    ri,
-                                    &route_bboxes,
-                                    &routes,
-                                ) {
+                                if route_seg_grid.any_route_hit_rect(tick_rect, 1.0, ri) {
                                     continue;
                                 }
                                 tick = Some(tick_seg);
@@ -585,13 +575,7 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
                                     w: 4.0,
                                     h: (tick_seg.y2 - tick_seg.y1).abs() + 2.0,
                                 };
-                                if route_grid.any_route_hit(
-                                    tick_rect,
-                                    1.0,
-                                    ri,
-                                    &route_bboxes,
-                                    &routes,
-                                ) {
+                                if route_seg_grid.any_route_hit_rect(tick_rect, 1.0, ri) {
                                     continue;
                                 }
                                 tick = Some(tick_seg);
@@ -600,6 +584,36 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
                             chosen_tick = tick;
                             break 'perp_tiers;
                         }
+                    }
+                }
+            }
+        }
+
+        if chosen.is_none() && !sorted_segs.is_empty() {
+            let anchor = sorted_segs[0].seg;
+            let ax = round4((anchor.x1 + anchor.x2) / 2.0);
+            let ay = round4((anchor.y1 + anchor.y2) / 2.0);
+            let dy_tight = [
+                0.0, -14.0, 14.0, -26.0, 26.0, -38.0, 38.0, -52.0, 52.0, -68.0, 68.0, -88.0, 88.0,
+            ];
+            let dx_tight = [0.0, -24.0, 24.0, -48.0, 48.0, -76.0, 76.0];
+            'fallback_tight_clean: for &dy in &dy_tight {
+                for &dx in &dx_tight {
+                    let cand = Rect {
+                        x: round4(ax + dx - mw / 2.0),
+                        y: round4(ay + dy - mh / 2.0),
+                        w: mw,
+                        h: mh,
+                    };
+                    if !node_grid.any_rect_overlap(cand, 4.0, &all_node_rects)
+                        && !zone_header_rects
+                            .iter()
+                            .any(|&zh| rects_overlap(cand, zh, 2.0))
+                        && !placed_grid.any_rect_overlap(cand, 4.0, &placed_masks)
+                        && !route_seg_grid.any_route_hit_rect(cand, 3.0, ri)
+                    {
+                        chosen = Some(cand);
+                        break 'fallback_tight_clean;
                     }
                 }
             }
@@ -615,11 +629,11 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
             let ax = round4((anchor.x1 + anchor.x2) / 2.0);
             let ay = round4((anchor.y1 + anchor.y2) / 2.0);
             let dy_cands = [
-                0.0, -14.0, 14.0, -26.0, 26.0, -38.0, 38.0, -52.0, 52.0, -68.0, 68.0, -88.0, 88.0,
-                -112.0, 112.0, -140.0, 140.0,
+                -112.0, 112.0, -140.0, 140.0, 0.0, -14.0, 14.0, -26.0, 26.0, -38.0, 38.0, -52.0,
+                52.0, -68.0, 68.0, -88.0, 88.0,
             ];
             let dx_cands = [
-                0.0, -24.0, 24.0, -48.0, 48.0, -76.0, 76.0, -108.0, 108.0, -140.0, 140.0,
+                -108.0, 108.0, -140.0, 140.0, 0.0, -24.0, 24.0, -48.0, 48.0, -76.0, 76.0,
             ];
             'fallback_outer_clean: for &dy in &dy_cands {
                 for &dx in &dx_cands {
@@ -634,7 +648,7 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
                             .iter()
                             .any(|&zh| rects_overlap(cand, zh, 2.0))
                         && !placed_grid.any_rect_overlap(cand, 4.0, &placed_masks)
-                        && !route_grid.any_route_hit(cand, 3.0, ri, &route_bboxes, &routes)
+                        && !route_seg_grid.any_route_hit_rect(cand, 3.0, ri)
                     {
                         chosen = Some(cand);
                         break 'fallback_outer_clean;
@@ -642,8 +656,15 @@ pub fn finalize_section<'a>(params: EmitParams<'a>) -> FinalizedSection<'a> {
                 }
             }
             if chosen.is_none() {
-                'fallback_outer: for &dy in &dy_cands {
-                    for &dx in &dx_cands {
+                let dy_all = [
+                    0.0, -14.0, 14.0, -26.0, 26.0, -38.0, 38.0, -52.0, 52.0, -68.0, 68.0, -88.0,
+                    88.0, -112.0, 112.0, -140.0, 140.0,
+                ];
+                let dx_all = [
+                    0.0, -24.0, 24.0, -48.0, 48.0, -76.0, 76.0, -108.0, 108.0, -140.0, 140.0,
+                ];
+                'fallback_outer: for &dy in &dy_all {
+                    for &dx in &dx_all {
                         let cand = Rect {
                             x: round4(ax + dx - mw / 2.0),
                             y: round4(ay + dy - mh / 2.0),

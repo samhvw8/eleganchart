@@ -155,6 +155,7 @@ pub(crate) fn build_detour_around_hits(
     node_rects: &[Rect],
     node_grid: &mut GridIndex,
     pad: f64,
+    max_allowed_pierces: usize,
 ) -> Option<Vec<Point>> {
     if seg_k + 1 >= pts.len() || hits.is_empty() {
         return None;
@@ -216,12 +217,31 @@ pub(crate) fn build_detour_around_hits(
             round4(base)
         };
 
-        let mut cands = Vec::with_capacity(14);
-        for step in [8.0, 16.0, 26.0, 40.0, 60.0, 90.0, 130.0] {
+        let seg_min_x = a.x.min(b.x);
+        let seg_max_x = a.x.max(b.x);
+        let mut env_y1 = by1;
+        let mut env_y2 = by2;
+        for (ni, r) in node_rects.iter().enumerate() {
+            if Some(ni) == u_idx || Some(ni) == v_idx || r.w <= 0.0 || r.h <= 0.0 {
+                continue;
+            }
+            if r.x + r.w > seg_min_x - 4.0 && r.x < seg_max_x + 4.0 {
+                env_y1 = env_y1.min(r.y);
+                env_y2 = env_y2.max(r.y + r.h);
+            }
+        }
+        let mut cands = Vec::with_capacity(26);
+        for step in [8.0, 16.0, 26.0, 40.0, 60.0, 90.0, 130.0, 180.0, 240.0, 320.0, 420.0] {
             cands.push(round4(by1 - step));
             cands.push(round4(by2 + step));
         }
+        cands.push(round4(env_y1 - 16.0));
+        cands.push(round4(env_y1 - 32.0));
+        cands.push(round4(env_y2 + 16.0));
+        cands.push(round4(env_y2 + 32.0));
         cands.sort_by(|y1, y2| (y1 - a.y).abs().total_cmp(&(y2 - a.y).abs()));
+        cands.dedup();
+        let mut best: Option<(usize, Vec<Point>)> = None;
         for det_y in cands {
             let mut out = Vec::with_capacity(pts.len() + 4);
             out.extend_from_slice(&pts[..=seg_k]);
@@ -237,10 +257,18 @@ pub(crate) fn build_detour_around_hits(
             out.push(Point { x: exit_x, y: b.y });
             out.extend_from_slice(&pts[(seg_k + 1)..]);
             let cleaned = clean_points(&out);
-            if !node_grid.any_pts_pierce_rect(&cleaned, u_idx, v_idx, node_rects, pad) {
+            let pierces =
+                node_grid.count_pts_piercing_rects(&cleaned, u_idx, v_idx, node_rects, pad);
+            if pierces == 0 {
                 return Some(cleaned);
             }
+            if pierces <= max_allowed_pierces
+                && best.as_ref().is_none_or(|(bp, _)| pierces < *bp)
+            {
+                best = Some((pierces, cleaned));
+            }
         }
+        return best.map(|(_, v)| v);
     } else {
         let dir = if b.y >= a.y { 1.0 } else { -1.0 };
         let enter_y = if is_start {
@@ -274,12 +302,31 @@ pub(crate) fn build_detour_around_hits(
             round4(base)
         };
 
-        let mut cands = Vec::with_capacity(14);
-        for step in [8.0, 16.0, 26.0, 40.0, 60.0, 90.0, 130.0] {
+        let seg_min_y = a.y.min(b.y);
+        let seg_max_y = a.y.max(b.y);
+        let mut env_x1 = bx1;
+        let mut env_x2 = bx2;
+        for (ni, r) in node_rects.iter().enumerate() {
+            if Some(ni) == u_idx || Some(ni) == v_idx || r.w <= 0.0 || r.h <= 0.0 {
+                continue;
+            }
+            if r.y + r.h > seg_min_y - 4.0 && r.y < seg_max_y + 4.0 {
+                env_x1 = env_x1.min(r.x);
+                env_x2 = env_x2.max(r.x + r.w);
+            }
+        }
+        let mut cands = Vec::with_capacity(26);
+        for step in [8.0, 16.0, 26.0, 40.0, 60.0, 90.0, 130.0, 180.0, 240.0, 320.0, 420.0] {
             cands.push(round4(bx1 - step));
             cands.push(round4(bx2 + step));
         }
+        cands.push(round4(env_x1 - 16.0));
+        cands.push(round4(env_x1 - 32.0));
+        cands.push(round4(env_x2 + 16.0));
+        cands.push(round4(env_x2 + 32.0));
         cands.sort_by(|x1, x2| (x1 - a.x).abs().total_cmp(&(x2 - a.x).abs()));
+        cands.dedup();
+        let mut best: Option<(usize, Vec<Point>)> = None;
         for det_x in cands {
             let mut out = Vec::with_capacity(pts.len() + 4);
             out.extend_from_slice(&pts[..=seg_k]);
@@ -295,12 +342,19 @@ pub(crate) fn build_detour_around_hits(
             out.push(Point { x: b.x, y: exit_y });
             out.extend_from_slice(&pts[(seg_k + 1)..]);
             let cleaned = clean_points(&out);
-            if !node_grid.any_pts_pierce_rect(&cleaned, u_idx, v_idx, node_rects, pad) {
+            let pierces =
+                node_grid.count_pts_piercing_rects(&cleaned, u_idx, v_idx, node_rects, pad);
+            if pierces == 0 {
                 return Some(cleaned);
             }
+            if pierces <= max_allowed_pierces
+                && best.as_ref().is_none_or(|(bp, _)| pierces < *bp)
+            {
+                best = Some((pierces, cleaned));
+            }
         }
+        return best.map(|(_, v)| v);
     }
-    None
 }
 
 pub fn deconflict_routes(routes: &mut [EdgeRoute], nodes: &[LayoutNode]) {
@@ -352,7 +406,7 @@ pub(super) fn deconflict_routes_with_state(
     let mut pass_a_any_changed = false;
     let mut hits_buf: Vec<Rect> = Vec::with_capacity(8);
     // Pass A: eliminate all non-endpoint foreign node piercings
-    for _pass in 0..6 {
+    for _pass in 0..12 {
         for ri in dirty_pass_a.drain(..) {
             all_segs[ri] = segments_of(&routes[ri].pts);
             route_bboxes[ri] = segs_bbox(&all_segs[ri]);
@@ -361,7 +415,9 @@ pub(super) fn deconflict_routes_with_state(
         let mut changed = false;
         for ri in 0..routes.len() {
             let (u_idx, v_idx) = ep_indices[ri];
-            if !node_grid.any_pts_pierce_rect(&routes[ri].pts, u_idx, v_idx, &node_rects, 0.5) {
+            let orig_pierces =
+                node_grid.count_pts_piercing_rects(&routes[ri].pts, u_idx, v_idx, &node_rects, 0.5);
+            if orig_pierces == 0 {
                 continue;
             }
             let base_pts = clean_points(&routes[ri].pts);
@@ -372,7 +428,7 @@ pub(super) fn deconflict_routes_with_state(
                     continue;
                 }
                 let mut chosen: Option<Vec<Point>> = None;
-                let mut best_cross = usize::MAX;
+                let mut best_rank: (usize, usize) = (usize::MAX, usize::MAX);
                 for &d in shift_offsets {
                     if !build_shifted_segment_pts_into(
                         &base_pts,
@@ -383,7 +439,14 @@ pub(super) fn deconflict_routes_with_state(
                     ) {
                         continue;
                     }
-                    if node_grid.any_pts_pierce_rect(&cand_buf, u_idx, v_idx, &node_rects, 0.5) {
+                    let new_pierces = node_grid.count_pts_piercing_rects(
+                        &cand_buf,
+                        u_idx,
+                        v_idx,
+                        &node_rects,
+                        0.5,
+                    );
+                    if new_pierces >= orig_pierces {
                         continue;
                     }
                     let ov_pen = if seg_grid.has_overlap_pts(&cand_buf, ri, usize::MAX) {
@@ -392,15 +455,17 @@ pub(super) fn deconflict_routes_with_state(
                         0
                     };
                     let cc = ov_pen + seg_grid.cross_count_pts(&cand_buf, ri, usize::MAX);
-                    if cc < best_cross {
-                        best_cross = cc;
+                    let rank = (new_pierces, cc);
+                    if rank < best_rank {
+                        best_rank = rank;
                         chosen = Some(cand_buf.clone());
-                        if ov_pen == 0 && cc == 0 {
+                        if rank == (0, 0) {
                             break;
                         }
                     }
                 }
                 if chosen.is_none() {
+                    let max_p = orig_pierces.saturating_sub(1);
                     chosen = build_detour_around_hits(
                         &base_pts,
                         seg_k,
@@ -410,6 +475,7 @@ pub(super) fn deconflict_routes_with_state(
                         node_rects,
                         node_grid,
                         0.5,
+                        max_p,
                     )
                     .or_else(|| {
                         build_detour_around_hits(
@@ -421,6 +487,7 @@ pub(super) fn deconflict_routes_with_state(
                             node_rects,
                             node_grid,
                             -1.5,
+                            max_p,
                         )
                     });
                 }

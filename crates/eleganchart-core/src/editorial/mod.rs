@@ -278,7 +278,16 @@ pub(super) mod layout_util {
             .collect()
     }
 
-    /// Fixed-resolution 2D spatial grid (up to 96x96 cells) for fast AABB candidate culling.
+    #[derive(Clone, Copy)]
+    struct NodeStrip {
+        lo: f64,
+        hi: f64,
+        cross_lo: f64,
+        cross_hi: f64,
+        ni: u32,
+    }
+
+    /// Fixed-resolution 2D spatial grid (up to 96x96 cells) + sorted 1D strips for fast node queries.
     pub(crate) struct GridIndex {
         ox: f64,
         oy: f64,
@@ -287,6 +296,8 @@ pub(super) mod layout_util {
         nx: usize,
         ny: usize,
         cells: Vec<Vec<u32>>,
+        x_strips: Vec<Vec<NodeStrip>>,
+        y_strips: Vec<Vec<NodeStrip>>,
         stamps: Vec<u32>,
         cur_stamp: u32,
     }
@@ -303,6 +314,8 @@ pub(super) mod layout_util {
                     nx: 1,
                     ny: 1,
                     cells: vec![Vec::new()],
+                    x_strips: Vec::new(),
+                    y_strips: Vec::new(),
                     stamps: vec![0; cap],
                     cur_stamp: 0,
                 };
@@ -324,6 +337,8 @@ pub(super) mod layout_util {
                 nx,
                 ny,
                 cells: vec![Vec::new(); n_cells],
+                x_strips: Vec::new(),
+                y_strips: Vec::new(),
                 stamps: vec![0; cap],
                 cur_stamp: 0,
             }
@@ -343,8 +358,40 @@ pub(super) mod layout_util {
                 }
             }
             let mut g = Self::new(min_x, min_y, max_x, max_y, rects.len());
+            g.x_strips = vec![Vec::new(); g.nx];
+            g.y_strips = vec![Vec::new(); g.ny];
             for (i, &r) in rects.iter().enumerate() {
                 g.insert(i, r);
+                if r.w > 0.0 && r.h > 0.0 {
+                    let (x1, x2, y1, y2) = g.cell_bounds(r, 0.0);
+                    let ni = i as u32;
+                    let xs = NodeStrip {
+                        lo: r.y,
+                        hi: r.y + r.h,
+                        cross_lo: r.x,
+                        cross_hi: r.x + r.w,
+                        ni,
+                    };
+                    for bx in x1..=x2 {
+                        g.x_strips[bx].push(xs);
+                    }
+                    let ys = NodeStrip {
+                        lo: r.x,
+                        hi: r.x + r.w,
+                        cross_lo: r.y,
+                        cross_hi: r.y + r.h,
+                        ni,
+                    };
+                    for by in y1..=y2 {
+                        g.y_strips[by].push(ys);
+                    }
+                }
+            }
+            for s in &mut g.x_strips {
+                s.sort_by(|a, b| a.lo.total_cmp(&b.lo));
+            }
+            for s in &mut g.y_strips {
+                s.sort_by(|a, b| a.lo.total_cmp(&b.lo));
             }
             g
         }
@@ -415,33 +462,92 @@ pub(super) mod layout_util {
             false
         }
 
-        pub(crate) fn any_route_hit(
+        #[inline]
+        fn seg_pierces_any_node(
             &mut self,
-            cand: Rect,
+            s: Seg,
+            u_idx: Option<usize>,
+            v_idx: Option<usize>,
+            node_rects: &[Rect],
             pad: f64,
-            skip_ri: usize,
-            route_bboxes: &[Rect],
-            routes: &[EdgeRoute],
         ) -> bool {
-            if routes.len() <= 1 || cand.w < 0.0 || cand.h < 0.0 {
+            let p = pad.max(0.0);
+            let u32_skip = u_idx.map(|u| u as u32).unwrap_or(u32::MAX);
+            let v32_skip = v_idx.map(|v| v as u32).unwrap_or(u32::MAX);
+            if !self.x_strips.is_empty() && s.x1 == s.x2 {
+                let x = s.x1;
+                let seg_lo = s.y1.min(s.y2);
+                let seg_hi = s.y1.max(s.y2);
+                let bx1 = (((x - p - self.ox) * self.inv_cx).floor() as isize)
+                    .clamp(0, (self.nx - 1) as isize) as usize;
+                let bx2 = (((x + p - self.ox) * self.inv_cx).floor() as isize)
+                    .clamp(0, (self.nx - 1) as isize) as usize;
+                let hi_bound = seg_hi + pad;
+                let lo_bound = seg_lo - pad;
+                for bx in bx1..=bx2 {
+                    for &e in &self.x_strips[bx] {
+                        if e.lo >= hi_bound {
+                            break;
+                        }
+                        if e.ni != u32_skip
+                            && e.ni != v32_skip
+                            && e.hi > lo_bound
+                            && x > e.cross_lo - pad
+                            && x < e.cross_hi + pad
+                        {
+                            return true;
+                        }
+                    }
+                }
                 return false;
             }
+            if !self.y_strips.is_empty() && s.y1 == s.y2 {
+                let y = s.y1;
+                let seg_lo = s.x1.min(s.x2);
+                let seg_hi = s.x1.max(s.x2);
+                let by1 = (((y - p - self.oy) * self.inv_cy).floor() as isize)
+                    .clamp(0, (self.ny - 1) as isize) as usize;
+                let by2 = (((y + p - self.oy) * self.inv_cy).floor() as isize)
+                    .clamp(0, (self.ny - 1) as isize) as usize;
+                let hi_bound = seg_hi + pad;
+                let lo_bound = seg_lo - pad;
+                for by in by1..=by2 {
+                    for &e in &self.y_strips[by] {
+                        if e.lo >= hi_bound {
+                            break;
+                        }
+                        if e.ni != u32_skip
+                            && e.ni != v32_skip
+                            && e.hi > lo_bound
+                            && y > e.cross_lo - pad
+                            && y < e.cross_hi + pad
+                        {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+            let sbox = seg_bbox(s);
             let stamp = self.next_stamp();
-            let (x1, x2, y1, y2) = self.cell_bounds(cand, pad);
+            let (x1, x2, y1, y2) = self.cell_bounds(sbox, pad);
             for cy in y1..=y2 {
                 let row = cy * self.nx;
                 for cx in x1..=x2 {
-                    for &oi_u in &self.cells[row + cx] {
-                        let oi = oi_u as usize;
-                        if oi == skip_ri || self.stamps[oi] == stamp {
+                    for &ni_u in &self.cells[row + cx] {
+                        let ni = ni_u as usize;
+                        if self.stamps[ni] == stamp {
                             continue;
                         }
-                        self.stamps[oi] = stamp;
-                        if bbox_overlaps(cand, route_bboxes[oi], pad)
-                            && routes[oi]
-                                .segments
-                                .iter()
-                                .any(|&os| super::geometry::seg_intersects_rect(os, cand, pad))
+                        self.stamps[ni] = stamp;
+                        if Some(ni) == u_idx || Some(ni) == v_idx {
+                            continue;
+                        }
+                        let r = node_rects[ni];
+                        if r.w > 0.0
+                            && r.h > 0.0
+                            && rects_overlap(sbox, r, pad)
+                            && super::geometry::seg_intersects_rect(s, r, pad)
                         {
                             return true;
                         }
@@ -477,34 +583,45 @@ pub(super) mod layout_util {
                 if seg_len(s) <= 0.5 {
                     continue;
                 }
-                let sbox = seg_bbox(s);
-                let stamp = self.next_stamp();
-                let (x1, x2, y1, y2) = self.cell_bounds(sbox, pad);
-                for cy in y1..=y2 {
-                    let row = cy * self.nx;
-                    for cx in x1..=x2 {
-                        for &ni_u in &self.cells[row + cx] {
-                            let ni = ni_u as usize;
-                            if self.stamps[ni] == stamp {
-                                continue;
-                            }
-                            self.stamps[ni] = stamp;
-                            if Some(ni) == u_idx || Some(ni) == v_idx {
-                                continue;
-                            }
-                            let r = node_rects[ni];
-                            if r.w > 0.0
-                                && r.h > 0.0
-                                && rects_overlap(sbox, r, pad)
-                                && super::geometry::seg_intersects_rect(s, r, pad)
-                            {
-                                return true;
-                            }
-                        }
-                    }
+                if self.seg_pierces_any_node(s, u_idx, v_idx, node_rects, pad) {
+                    return true;
                 }
             }
             false
+        }
+
+        pub(crate) fn count_pts_piercing_rects(
+            &mut self,
+            pts: &[Point],
+            u_idx: Option<usize>,
+            v_idx: Option<usize>,
+            node_rects: &[Rect],
+            pad: f64,
+        ) -> usize {
+            if node_rects.is_empty() || pts.len() < 2 {
+                return 0;
+            }
+            let mut count = 0usize;
+            for pair in pts.windows(2) {
+                let a = pair[0];
+                let b = pair[1];
+                if a.x == b.x && a.y == b.y {
+                    continue;
+                }
+                let s = Seg {
+                    x1: a.x,
+                    y1: a.y,
+                    x2: b.x,
+                    y2: b.y,
+                };
+                if seg_len(s) <= 0.5 {
+                    continue;
+                }
+                if self.seg_pierces_any_node(s, u_idx, v_idx, node_rects, pad) {
+                    count += 1;
+                }
+            }
+            count
         }
 
         pub(crate) fn any_segs_pierce_rect(
@@ -522,71 +639,11 @@ pub(super) mod layout_util {
                 if seg_len(s) <= 0.5 {
                     continue;
                 }
-                let sbox = seg_bbox(s);
-                let stamp = self.next_stamp();
-                let (x1, x2, y1, y2) = self.cell_bounds(sbox, pad);
-                for cy in y1..=y2 {
-                    let row = cy * self.nx;
-                    for cx in x1..=x2 {
-                        for &ni_u in &self.cells[row + cx] {
-                            let ni = ni_u as usize;
-                            if self.stamps[ni] == stamp {
-                                continue;
-                            }
-                            self.stamps[ni] = stamp;
-                            if Some(ni) == u_idx || Some(ni) == v_idx {
-                                continue;
-                            }
-                            let r = node_rects[ni];
-                            if r.w > 0.0
-                                && r.h > 0.0
-                                && rects_overlap(sbox, r, pad)
-                                && super::geometry::seg_intersects_rect(s, r, pad)
-                            {
-                                return true;
-                            }
-                        }
-                    }
+                if self.seg_pierces_any_node(s, u_idx, v_idx, node_rects, pad) {
+                    return true;
                 }
             }
             false
-        }
-
-        pub(crate) fn count_route_hits(
-            &mut self,
-            cand: Rect,
-            pad: f64,
-            skip_ri: usize,
-            route_bboxes: &[Rect],
-            routes: &[EdgeRoute],
-        ) -> usize {
-            if routes.len() <= 1 || cand.w < 0.0 || cand.h < 0.0 {
-                return 0;
-            }
-            let stamp = self.next_stamp();
-            let (x1, x2, y1, y2) = self.cell_bounds(cand, pad);
-            let mut hits = 0usize;
-            for cy in y1..=y2 {
-                let row = cy * self.nx;
-                for cx in x1..=x2 {
-                    for &oi_u in &self.cells[row + cx] {
-                        let oi = oi_u as usize;
-                        if oi == skip_ri || self.stamps[oi] == stamp {
-                            continue;
-                        }
-                        self.stamps[oi] = stamp;
-                        if bbox_overlaps(cand, route_bboxes[oi], pad)
-                            && routes[oi]
-                                .segments
-                                .iter()
-                                .any(|&os| super::geometry::seg_intersects_rect(os, cand, pad))
-                        {
-                            hits += 1;
-                        }
-                    }
-                }
-            }
-            hits
         }
 
         pub(crate) fn any_seg_pierces_rect(
@@ -1167,6 +1224,281 @@ pub(super) mod layout_util {
             count
         }
 
+        #[inline]
+        fn seg_cross_count_range(
+            &self,
+            is_horiz: bool,
+            coord: f64,
+            lo: f64,
+            lo_incl: bool,
+            hi: f64,
+            hi_incl: bool,
+            skip_a: usize,
+            skip_b: usize,
+        ) -> usize {
+            if lo >= hi && !(lo == hi && lo_incl && hi_incl) {
+                return 0;
+            }
+            let mut count = 0usize;
+            if is_horiz {
+                let x1 = self.x_strip(lo);
+                let x2 = self.x_strip(hi);
+                for bx in x1..=x2 {
+                    for &e in &self.v_strips[bx] {
+                        let ri = e.ri as usize;
+                        if ri == skip_a || ri == skip_b {
+                            continue;
+                        }
+                        let ok_lo = if lo_incl { e.coord >= lo } else { e.coord > lo };
+                        let ok_hi = if hi_incl { e.coord <= hi } else { e.coord < hi };
+                        if ok_lo && ok_hi && coord > e.lo + 1.5 && coord < e.hi - 1.5 {
+                            count += 1;
+                        }
+                    }
+                }
+            } else {
+                let y1 = self.y_strip(lo);
+                let y2 = self.y_strip(hi);
+                for by in y1..=y2 {
+                    for &e in &self.h_strips[by] {
+                        let ri = e.ri as usize;
+                        if ri == skip_a || ri == skip_b {
+                            continue;
+                        }
+                        let ok_lo = if lo_incl { e.coord >= lo } else { e.coord > lo };
+                        let ok_hi = if hi_incl { e.coord <= hi } else { e.coord < hi };
+                        if ok_lo && ok_hi && coord > e.lo + 1.5 && coord < e.hi - 1.5 {
+                            count += 1;
+                        }
+                    }
+                }
+            }
+            if !self.other_segs.is_empty() {
+                let (ax0, ay0, ax1, ay1) = if is_horiz {
+                    (lo - 1.5, coord, hi + 1.5, coord)
+                } else {
+                    (coord, lo - 1.5, coord, hi + 1.5)
+                };
+                let full_seg = Seg {
+                    x1: ax0,
+                    y1: ay0,
+                    x2: ax1,
+                    y2: ay1,
+                };
+                for &e in &self.other_segs {
+                    let ri = e.ri as usize;
+                    if ri != skip_a && ri != skip_b && segs_cross(full_seg, e.seg) {
+                        let ix = if is_horiz {
+                            let dx = e.seg.x2 - e.seg.x1;
+                            let dy = e.seg.y2 - e.seg.y1;
+                            if dy.abs() > 1e-9 {
+                                e.seg.x1 + dx * ((coord - e.seg.y1) / dy)
+                            } else {
+                                e.seg.x1
+                            }
+                        } else {
+                            let dx = e.seg.x2 - e.seg.x1;
+                            let dy = e.seg.y2 - e.seg.y1;
+                            if dx.abs() > 1e-9 {
+                                e.seg.y1 + dy * ((coord - e.seg.x1) / dx)
+                            } else {
+                                e.seg.y1
+                            }
+                        };
+                        let ok_lo = if lo_incl { ix >= lo } else { ix > lo };
+                        let ok_hi = if hi_incl { ix <= hi } else { ix < hi };
+                        if ok_lo && ok_hi {
+                            count += 1;
+                        }
+                    }
+                }
+            }
+            count
+        }
+
+        pub(crate) fn swapped_parallel_track_cross_delta(
+            &mut self,
+            old_a: Seg,
+            old_b: Seg,
+            new_a: Seg,
+            new_b: Seg,
+            skip_a: usize,
+            skip_b: usize,
+        ) -> (usize, usize) {
+            let horiz = is_horiz_seg(old_a);
+            let (ca, cb, xa0, xa1, xb0, xb1) = if horiz {
+                (
+                    old_a.y1,
+                    old_b.y1,
+                    old_a.x1.min(old_a.x2),
+                    old_a.x1.max(old_a.x2),
+                    old_b.x1.min(old_b.x2),
+                    old_b.x1.max(old_b.x2),
+                )
+            } else {
+                (
+                    old_a.x1,
+                    old_b.x1,
+                    old_a.y1.min(old_a.y2),
+                    old_a.y1.max(old_a.y2),
+                    old_b.y1.min(old_b.y2),
+                    old_b.y1.max(old_b.y2),
+                )
+            };
+            let _ = (new_a, new_b);
+            let la = xa0 + 1.5;
+            let ha = xa1 - 1.5;
+            let lb = xb0 + 1.5;
+            let hb = xb1 - 1.5;
+            let mut before = 0usize;
+            let mut after = 0usize;
+            if ha <= la || hb <= lb || (ca - cb).abs() < 1e-6 {
+                return (
+                    self.cross_count_segs(&[old_a, old_b], skip_a, skip_b),
+                    self.cross_count_segs(&[new_a, new_b], skip_a, skip_b),
+                );
+            }
+            let ov_lo = la.max(lb);
+            let ov_hi = ha.min(hb);
+            if ov_hi <= ov_lo {
+                before += self.seg_cross_count_range(horiz, ca, la, false, ha, false, skip_a, skip_b);
+                before += self.seg_cross_count_range(horiz, cb, lb, false, hb, false, skip_a, skip_b);
+                after += self.seg_cross_count_range(horiz, cb, la, false, ha, false, skip_a, skip_b);
+                after += self.seg_cross_count_range(horiz, ca, lb, false, hb, false, skip_a, skip_b);
+                return (before, after);
+            }
+            if la < lb {
+                let r_hi = lb.min(ha);
+                let r_hi_incl = ha > lb;
+                before += self.seg_cross_count_range(horiz, ca, la, false, r_hi, r_hi_incl, skip_a, skip_b);
+                after += self.seg_cross_count_range(horiz, cb, la, false, r_hi, r_hi_incl, skip_a, skip_b);
+            }
+            if ha > hb {
+                let r_lo = hb.max(la);
+                let r_lo_incl = la < hb;
+                before += self.seg_cross_count_range(horiz, ca, r_lo, r_lo_incl, ha, false, skip_a, skip_b);
+                after += self.seg_cross_count_range(horiz, cb, r_lo, r_lo_incl, ha, false, skip_a, skip_b);
+            }
+            if lb < la {
+                let r_hi = la.min(hb);
+                let r_hi_incl = hb > la;
+                before += self.seg_cross_count_range(horiz, cb, lb, false, r_hi, r_hi_incl, skip_a, skip_b);
+                after += self.seg_cross_count_range(horiz, ca, lb, false, r_hi, r_hi_incl, skip_a, skip_b);
+            }
+            if hb > ha {
+                let r_lo = ha.max(lb);
+                let r_lo_incl = lb < ha;
+                before += self.seg_cross_count_range(horiz, cb, r_lo, r_lo_incl, hb, false, skip_a, skip_b);
+                after += self.seg_cross_count_range(horiz, ca, r_lo, r_lo_incl, hb, false, skip_a, skip_b);
+            }
+            (before, after)
+        }
+
+        pub(crate) fn any_route_hit_rect(&self, cand: Rect, pad: f64, skip_ri: usize) -> bool {
+            if cand.w < 0.0 || cand.h < 0.0 {
+                return false;
+            }
+            let x_lo = cand.x - pad;
+            let x_hi = cand.x + cand.w + pad;
+            let y_lo = cand.y - pad;
+            let y_hi = cand.y + cand.h + pad;
+            let y1 = self.y_strip(y_lo);
+            let y2 = self.y_strip(y_hi);
+            for by in y1..=y2 {
+                for &e in &self.h_strips[by] {
+                    if e.ri as usize != skip_ri
+                        && e.coord > y_lo
+                        && e.coord < y_hi
+                        && e.hi > x_lo
+                        && e.lo < x_hi
+                    {
+                        return true;
+                    }
+                }
+            }
+            let x1 = self.x_strip(x_lo);
+            let x2 = self.x_strip(x_hi);
+            for bx in x1..=x2 {
+                for &e in &self.v_strips[bx] {
+                    if e.ri as usize != skip_ri
+                        && e.coord > x_lo
+                        && e.coord < x_hi
+                        && e.hi > y_lo
+                        && e.lo < y_hi
+                    {
+                        return true;
+                    }
+                }
+            }
+            if !self.other_segs.is_empty() {
+                for &e in &self.other_segs {
+                    if e.ri as usize != skip_ri && super::geometry::seg_intersects_rect(e.seg, cand, pad)
+                    {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+
+        pub(crate) fn count_route_hits_rect(
+            &self,
+            cand: Rect,
+            pad: f64,
+            skip_ri: usize,
+            seen_buf: &mut Vec<u32>,
+        ) -> usize {
+            seen_buf.clear();
+            if cand.w < 0.0 || cand.h < 0.0 {
+                return 0;
+            }
+            let x_lo = cand.x - pad;
+            let x_hi = cand.x + cand.w + pad;
+            let y_lo = cand.y - pad;
+            let y_hi = cand.y + cand.h + pad;
+            let y1 = self.y_strip(y_lo);
+            let y2 = self.y_strip(y_hi);
+            for by in y1..=y2 {
+                for &e in &self.h_strips[by] {
+                    if e.ri as usize != skip_ri
+                        && e.coord > y_lo
+                        && e.coord < y_hi
+                        && e.hi > x_lo
+                        && e.lo < x_hi
+                        && !seen_buf.contains(&e.ri)
+                    {
+                        seen_buf.push(e.ri);
+                    }
+                }
+            }
+            let x1 = self.x_strip(x_lo);
+            let x2 = self.x_strip(x_hi);
+            for bx in x1..=x2 {
+                for &e in &self.v_strips[bx] {
+                    if e.ri as usize != skip_ri
+                        && e.coord > x_lo
+                        && e.coord < x_hi
+                        && e.hi > y_lo
+                        && e.lo < y_hi
+                        && !seen_buf.contains(&e.ri)
+                    {
+                        seen_buf.push(e.ri);
+                    }
+                }
+            }
+            if !self.other_segs.is_empty() {
+                for &e in &self.other_segs {
+                    if e.ri as usize != skip_ri
+                        && !seen_buf.contains(&e.ri)
+                        && super::geometry::seg_intersects_rect(e.seg, cand, pad)
+                    {
+                        seen_buf.push(e.ri);
+                    }
+                }
+            }
+            seen_buf.len()
+        }
+
         pub(crate) fn cross_count_pts(
             &mut self,
             pts: &[Point],
@@ -1205,6 +1537,7 @@ pub(super) mod layout_util {
             }
             count
         }
+
 
         pub(crate) fn collect_collinear_overlaps_for_route(
             &mut self,
