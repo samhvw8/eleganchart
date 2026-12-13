@@ -1,0 +1,18 @@
+{
+  "title": "Eleganchart Spatial Cache & Epoch Invalidation Protocol",
+  "state": "ep={cur_epoch} · v={cell_vers}\nvalid={route_epoch_valid}",
+  "group": {
+    "by": "cur_epoch",
+    "map": {
+      "0": "Epoch 0",
+      "1": "Epoch 1",
+      "2": "Epoch 2"
+    },
+    "default": "Epoch 0"
+  },
+  "colors": {
+    "Epoch 0": "tan",
+    "Epoch 1": "blue",
+    "Epoch 2": "teal"
+  }
+}

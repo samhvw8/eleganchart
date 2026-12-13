@@ -1,0 +1,24 @@
+{
+  "title": "Eleganchart Formal Rendering Pipeline",
+  "state": "{stage}\n{inputFormat} · {family}",
+  "group": {
+    "by": "stage",
+    "map": {
+      "Idle": "Idle",
+      "Parsed": "Parsing",
+      "Layered": "Layout",
+      "Routed": "Routing",
+      "Rendered": "Rendered",
+      "Error": "Error"
+    },
+    "default": "Idle"
+  },
+  "colors": {
+    "Idle": "tan",
+    "Parsing": "blue",
+    "Layout": "purple",
+    "Routing": "yellow",
+    "Rendered": "teal",
+    "Error": "pink"
+  }
+}

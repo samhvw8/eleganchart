@@ -1,13 +1,23 @@
-[tools]
-node = "26"
-
 [tasks.test]
-description = "Run unit, geometric invariant, and CLI tests"
-run = "node --disable-warning=ExperimentalWarning --test test/*.test.ts"
+description = "Run workspace unit, geometric invariant, formal, and CLI E2E tests"
+run = "cargo test --workspace"
+
+[tasks.build]
+description = "Build release Rust CLI and workspace crates"
+run = "cargo build --release --workspace"
+
+[tasks."build:wasm"]
+description = "Build optimized WebAssembly library into pkg/"
+run = "wasm-pack build crates/eleganchart-wasm --target web --out-dir ../../pkg --profile wasm-release"
 
 [tasks.check]
-description = "Run tests and strict OKF validation"
+description = "Run workspace tests, wasm32 check, and strict OKF validation"
 run = [
-  "node --disable-warning=ExperimentalWarning --test test/*.test.ts",
+  "cargo test --workspace",
+  "cargo check -p eleganchart-core -p eleganchart-wasm --target wasm32-unknown-unknown",
   "okf validate .okf --strict",
 ]
+
+[tasks.verify]
+description = "Run standardized end-to-end verification harness"
+run = "bash scripts/verify.sh"
