@@ -3,172 +3,220 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>eleganchart Live — Editorial SVG &amp; HTML Diagram Workbench</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231f7a5c'/%3E%3Cpath d='M16 6L25 16L16 26L7 16Z' fill='%23ffffff'/%3E%3C/svg%3E" />
+  <title>eleganchart — Specimen Plate &amp; SVG Diagram Workbench</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23161513'/%3E%3Crect x='3' y='3' width='26' height='26' fill='none' stroke='%23f5f1e8' stroke-width='1.5'/%3E%3Cpath d='M16 7L24 16L16 25L8 16Z' fill='%23a83222'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="./src/styles.css" />
 </head>
-<body>
+<body data-studio="paper">
   <div id="app" class="app-shell">
-    <header class="topbar">
-      <div class="brand">
-        <span class="brand-mark">◈</span>
-        <span class="brand-name">eleganchart</span>
-        <span class="brand-sub">WASM Incremental Workbench</span>
-      </div>
+    <aside id="shoulder-rail" class="shoulder-rail" aria-label="Plate catalog categories"></aside>
 
-      <div class="toolbar-controls">
-        <label class="ctrl">
-          <span>Example</span>
-          <select id="example-select"></select>
-        </label>
-        <label class="ctrl">
-          <span>Syntax</span>
-          <select id="from-select">
-            <option value="auto">auto</option>
-            <option value="mermaid">mermaid</option>
-            <option value="json">json</option>
-            <option value="d2">d2</option>
-            <option value="dot">dot</option>
-            <option value="puml">puml</option>
-            <option value="excalidraw">excalidraw</option>
-          </select>
-        </label>
-        <label class="ctrl">
-          <span>Preset</span>
-          <select id="preset-select">
-            <option value="">default</option>
-          </select>
-        </label>
-        <label class="ctrl">
-          <span>Layout</span>
-          <select id="layout-select">
-            <option value="auto">auto</option>
-            <option value="flow">flow</option>
-            <option value="bands">bands</option>
-            <option value="columns">columns</option>
-            <option value="atlas">atlas</option>
-            <option value="organic">organic</option>
-          </select>
-        </label>
-        <label class="ctrl">
-          <span>Edge</span>
-          <select id="edge-select">
-            <option value="rounded">rounded</option>
-            <option value="sharp">sharp</option>
-            <option value="curved">curved</option>
-          </select>
-        </label>
-        <label class="ctrl">
-          <span>Motion</span>
-          <select id="motion-select">
-            <option value="off">off</option>
-            <option value="hover">hover</option>
-            <option value="flow">flow</option>
-          </select>
-        </label>
-        <label class="ctrl">
-          <span>Theme</span>
-          <select id="theme-select">
-            <option value="auto">auto</option>
-            <option value="light">light</option>
-            <option value="dark">dark</option>
-          </select>
-        </label>
-      </div>
-
-      <div class="topbar-actions">
-        <button id="studio-theme-btn" class="btn btn-ghost" type="button" title="Toggle Studio Light/Dark">Studio: Paper</button>
-        <button id="share-btn" class="btn btn-secondary" type="button">Share URL</button>
-      </div>
-    </header>
-
-    <main class="workspace">
-      <section class="pane editor-pane" id="editor-pane">
-        <div class="pane-hdr">
-          <div class="pane-title">
-            <strong>Source</strong>
-            <span id="family-badge" class="pill pill-muted">graph</span>
-            <span id="drop-hint" class="muted-text">Drop .mmd / .json / .d2 / .dot / .puml file</span>
+    <div class="folio-main">
+      <header class="guide-head">
+        <div class="brand-cluster">
+          <div class="brand">
+            <svg class="brand-mark" width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+              <rect x="1.5" y="1.5" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" />
+              <path d="M9 3.8L14.2 9L9 14.2L3.8 9Z" fill="var(--vermilion)" />
+            </svg>
+            <h1 class="brand-name">eleganchart</h1>
           </div>
-          <label class="file-upload-btn btn btn-ghost">
-            Import File
-            <input id="file-input" type="file" accept=".mmd,.mermaid,.json,.dot,.gv,.d2,.puml,.plantuml,.excalidraw,.txt" hidden />
+          <div id="guide-words" class="guide-words" aria-live="polite">05 C4 — 09 STACK</div>
+        </div>
+
+        <div class="mobile-bar-toggles">
+          <div class="segmented mobile-pane-switch" role="tablist" aria-label="Mobile view">
+            <button id="mobile-view-plate" class="seg-btn active" type="button" role="tab" aria-selected="true">Plate</button>
+            <button id="mobile-view-source" class="seg-btn" type="button" role="tab" aria-selected="false">Source</button>
+          </div>
+          <button id="mobile-params-btn" class="btn btn-ink-outline" type="button" aria-expanded="false" aria-controls="toolbar-controls">Options</button>
+        </div>
+
+        <div id="toolbar-controls" class="toolbar-controls" role="toolbar" aria-label="Diagram parameters">
+          <label class="ctrl">
+            <span class="ctrl-lbl">Syntax</span>
+            <select id="from-select" aria-label="Input syntax">
+              <option value="auto">auto</option>
+              <option value="mermaid">mermaid</option>
+              <option value="json">json</option>
+              <option value="d2">d2</option>
+              <option value="dot">dot</option>
+              <option value="puml">puml</option>
+              <option value="excalidraw">excalidraw</option>
+            </select>
+          </label>
+          <label class="ctrl">
+            <span class="ctrl-lbl">Preset</span>
+            <select id="preset-select" aria-label="Style preset">
+              <option value="">default</option>
+            </select>
+          </label>
+          <label class="ctrl">
+            <span class="ctrl-lbl">Layout</span>
+            <select id="layout-select" aria-label="Layout algorithm">
+              <option value="auto">auto</option>
+              <option value="flow">flow</option>
+              <option value="bands">bands</option>
+              <option value="columns">columns</option>
+              <option value="atlas">atlas</option>
+              <option value="organic">organic</option>
+            </select>
+          </label>
+          <label class="ctrl">
+            <span class="ctrl-lbl">Edge</span>
+            <select id="edge-select" aria-label="Edge routing style">
+              <option value="rounded">rounded</option>
+              <option value="sharp">sharp</option>
+              <option value="curved">curved</option>
+            </select>
+          </label>
+          <label class="ctrl">
+            <span class="ctrl-lbl">Motion</span>
+            <select id="motion-select" aria-label="SVG motion">
+              <option value="off">off</option>
+              <option value="hover">hover</option>
+              <option value="flow">flow</option>
+            </select>
+          </label>
+          <label class="ctrl">
+            <span class="ctrl-lbl">Theme</span>
+            <select id="theme-select" aria-label="Output diagram theme">
+              <option value="auto">auto</option>
+              <option value="light">light</option>
+              <option value="dark">dark</option>
+            </select>
           </label>
         </div>
 
-        <div class="editor-wrap">
-          <div id="gutter" class="editor-gutter" aria-hidden="true"></div>
-          <textarea
-            id="source-editor"
-            class="source-editor"
-            spellcheck="false"
-            aria-label="Diagram source code"
-          ></textarea>
-          <div id="drop-overlay" class="drop-overlay" hidden>
-            <div class="drop-overlay-card">Drop diagram file to load into editor</div>
-          </div>
+        <div class="topbar-actions">
+          <button id="studio-theme-btn" class="btn btn-ink-ghost" type="button" title="Toggle Studio Light or Night surface">Studio: Alabaster</button>
+          <button id="share-btn" class="btn btn-ink-outline" type="button">Share URL</button>
         </div>
+      </header>
 
-        <div id="diagnostics-panel" class="diagnostics-panel">
-          <div class="diag-hdr">
-            <span>Diagnostics</span>
-            <span id="diag-summary" class="pill pill-good">0 issues</span>
-          </div>
-          <ul id="diag-list" class="diag-list"></ul>
-        </div>
-      </section>
-
-      <div id="split-resizer" class="split-resizer" title="Drag to resize panes"></div>
-
-      <section class="pane preview-pane">
-        <div class="pane-hdr">
-          <div class="pane-title">
-            <div class="segmented" role="tablist" aria-label="Output format">
-              <button id="tab-svg" class="seg-btn active" type="button" role="tab" aria-selected="true">SVG Canvas</button>
-              <button id="tab-html" class="seg-btn" type="button" role="tab" aria-selected="false">HTML Preview</button>
+      <main class="workspace" id="workspace" data-mobile-view="plate">
+        <section class="pane editor-pane" id="editor-pane" aria-label="Diagram source editor">
+          <div class="pane-hdr editor-hdr">
+            <div class="pane-title">
+              <strong class="pane-label">Source Folio</strong>
+              <span id="family-badge" class="pill pill-muted">graph</span>
+              <label class="ctrl ctrl-example">
+                <span class="ctrl-lbl">Plate</span>
+                <select id="example-select" aria-label="Example diagram plate"></select>
+              </label>
             </div>
-            <span id="status-pill" class="pill pill-muted">Initializing WASM…</span>
+            <label class="file-upload-btn btn btn-ink-ghost" tabindex="0">
+              Import File
+              <input id="file-input" type="file" accept=".mmd,.mermaid,.json,.dot,.gv,.d2,.puml,.plantuml,.excalidraw,.txt" hidden />
+            </label>
           </div>
 
-          <div class="preview-actions">
-            <button id="reset-nodes-btn" class="btn btn-warn" type="button" disabled>Reset (0)</button>
-            <div class="zoom-group" id="zoom-controls">
-              <button id="zoom-out-btn" class="btn btn-ghost" type="button" title="Zoom out">-</button>
-              <span id="zoom-readout" class="zoom-readout">100%</span>
-              <button id="zoom-in-btn" class="btn btn-ghost" type="button" title="Zoom in">+</button>
-              <button id="zoom-fit-btn" class="btn btn-ghost" type="button">Fit</button>
+          <div class="editor-wrap">
+            <div id="gutter" class="editor-gutter" aria-hidden="true"></div>
+            <textarea
+              id="source-editor"
+              class="source-editor"
+              spellcheck="false"
+              aria-label="Diagram source code"
+            ></textarea>
+            <div id="drop-overlay" class="drop-overlay" hidden>
+              <div class="drop-overlay-card">Drop diagram file to load into editor</div>
             </div>
           </div>
-        </div>
 
-        <div id="stale-banner" class="stale-banner" hidden></div>
-
-        <div id="svg-stage" class="svg-stage">
-          <div id="svg-viewport" class="svg-viewport"></div>
-          <div class="canvas-tip">Drag nodes directly to adjust layout · Scroll to zoom · Drag background to pan</div>
-        </div>
-
-        <div id="html-stage" class="html-stage" hidden>
-          <iframe id="html-iframe" class="html-iframe" sandbox="allow-scripts" title="HTML output preview"></iframe>
-          <details class="html-source-drawer">
-            <summary>Inspect Standalone HTML Source</summary>
-            <pre id="html-source-code" class="html-source-code"></pre>
-          </details>
-        </div>
-
-        <footer class="export-bar">
-          <div class="export-buttons">
-            <button id="download-svg-btn" class="btn btn-primary" type="button">Download SVG</button>
-            <button id="download-html-btn" class="btn btn-secondary" type="button">Download HTML</button>
-            <button id="copy-output-btn" class="btn btn-ghost" type="button">Copy Active Output</button>
+          <div id="diagnostics-panel" class="diagnostics-panel">
+            <div class="diag-hdr">
+              <span class="diag-title">Diagnostics</span>
+              <div class="diag-hdr-right">
+                <span id="drop-hint" class="muted-text">Drop .mmd / .json / .d2 / .dot / .puml</span>
+                <span id="diag-summary" class="pill pill-good">✓ 0 issues</span>
+              </div>
+            </div>
+            <ul id="diag-list" class="diag-list"></ul>
           </div>
-          <div class="drag-chips">
-            <span class="drag-chip" id="drag-svg-chip" draggable="true" title="Drag out clean SVG file/markup">⠿ Drag SVG</span>
-            <span class="drag-chip" id="drag-html-chip" draggable="true" title="Drag out standalone HTML file">⠿ Drag HTML</span>
+        </section>
+
+        <div id="split-resizer" class="split-resizer" role="separator" aria-orientation="vertical" aria-label="Resize source and plate panes" tabindex="0"></div>
+
+        <section class="pane preview-pane" id="preview-pane" aria-label="Specimen plate preview">
+          <div class="pane-hdr preview-hdr">
+            <div class="pane-title">
+              <div class="segmented" role="tablist" aria-label="Output format">
+                <button id="tab-svg" class="seg-btn active" type="button" role="tab" aria-selected="true">SVG Plate</button>
+                <button id="tab-html" class="seg-btn" type="button" role="tab" aria-selected="false">HTML Standalone</button>
+              </div>
+              <span id="status-pill" class="pill pill-muted">Initializing WASM…</span>
+            </div>
+
+            <div class="preview-actions">
+              <button id="reset-nodes-btn" class="btn btn-warn" type="button" disabled>Reset (0)</button>
+              <div class="zoom-group" id="zoom-controls">
+                <button id="zoom-out-btn" class="btn btn-ink-ghost btn-icon" type="button" aria-label="Zoom out" title="Zoom out">
+                  <svg width="13" height="13" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 7H11" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" /></svg>
+                </button>
+                <span id="zoom-readout" class="zoom-readout">100%</span>
+                <button id="zoom-in-btn" class="btn btn-ink-ghost btn-icon" type="button" aria-label="Zoom in" title="Zoom in">
+                  <svg width="13" height="13" viewBox="0 0 14 14" aria-hidden="true"><path d="M7 3V11M3 7H11" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" /></svg>
+                </button>
+                <button id="zoom-fit-btn" class="btn btn-ink-ghost" type="button">Fit</button>
+              </div>
+            </div>
           </div>
-        </footer>
-      </section>
-    </main>
+
+          <div id="stale-banner" class="stale-banner" role="status" hidden></div>
+
+          <div class="specimen-mat">
+            <div id="plate-frame" class="plate-frame">
+              <div class="plate-inner">
+                <div id="svg-stage" class="svg-stage">
+                  <div id="svg-viewport" class="svg-viewport"></div>
+                </div>
+
+                <div id="html-stage" class="html-stage" hidden>
+                  <iframe id="html-iframe" class="html-iframe" sandbox="allow-scripts" title="HTML output preview"></iframe>
+                  <details class="html-source-drawer">
+                    <summary>Inspect Standalone HTML Source</summary>
+                    <pre id="html-source-code" class="html-source-code"></pre>
+                  </details>
+                </div>
+
+                <div class="plate-footer-strip">
+                  <div id="plate-caption" class="plate-caption">Plate 05. Checkout Referral Architecture</div>
+                  <div id="plate-colophon" class="plate-colophon">C4 · FLOW · LIGHT</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <footer class="export-bar">
+            <div class="export-buttons">
+              <button id="download-svg-btn" class="btn btn-vermilion" type="button">Download SVG</button>
+              <button id="download-html-btn" class="btn btn-ink-outline" type="button">Download HTML</button>
+              <button id="copy-output-btn" class="btn btn-ink-ghost" type="button">Copy Output</button>
+            </div>
+            <div class="canvas-tip">Drag nodes · Scroll zoom · Drag background</div>
+            <div class="drag-chips">
+              <span class="drag-chip" id="drag-svg-chip" draggable="true" title="Drag clean SVG markup into another app">
+                <svg width="11" height="13" viewBox="0 0 12 14" aria-hidden="true">
+                  <circle cx="3.5" cy="3" r="1.1" fill="currentColor" /><circle cx="8.5" cy="3" r="1.1" fill="currentColor" />
+                  <circle cx="3.5" cy="7" r="1.1" fill="currentColor" /><circle cx="8.5" cy="7" r="1.1" fill="currentColor" />
+                  <circle cx="3.5" cy="11" r="1.1" fill="currentColor" /><circle cx="8.5" cy="11" r="1.1" fill="currentColor" />
+                </svg>
+                Drag SVG
+              </span>
+              <span class="drag-chip" id="drag-html-chip" draggable="true" title="Drag standalone HTML document">
+                <svg width="11" height="13" viewBox="0 0 12 14" aria-hidden="true">
+                  <circle cx="3.5" cy="3" r="1.1" fill="currentColor" /><circle cx="8.5" cy="3" r="1.1" fill="currentColor" />
+                  <circle cx="3.5" cy="7" r="1.1" fill="currentColor" /><circle cx="8.5" cy="7" r="1.1" fill="currentColor" />
+                  <circle cx="3.5" cy="11" r="1.1" fill="currentColor" /><circle cx="8.5" cy="11" r="1.1" fill="currentColor" />
+                </svg>
+                Drag HTML
+              </span>
+            </div>
+          </footer>
+        </section>
+      </main>
+    </div>
   </div>
   <script type="module" src="./src/main.ts"></script>
 </body>

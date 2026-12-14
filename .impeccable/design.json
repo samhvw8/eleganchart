@@ -1,0 +1,429 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-14T08:35:57Z",
+  "seededFrom": "seed:ca91c3f0562b7d3f",
+  "title": "Design System: eleganchart",
+  "extensions": {
+    "colorMeta": {
+      "paper": {
+        "role": "neutral",
+        "displayName": "Alabaster Paper",
+        "canonical": "#f5f1e8",
+        "tonalRamp": ["#262420", "#423e38", "#615b52", "#827a6f", "#a49b8d", "#c7bfb0", "#e6dfd1", "#f5f1e8"]
+      },
+      "paper-alt": {
+        "role": "neutral",
+        "displayName": "Stoneware Cream",
+        "canonical": "#ede6d6",
+        "tonalRamp": ["#26231d", "#423d33", "#60594b", "#807766", "#a29783", "#c5baa5", "#dfd7c6", "#f4efe4"]
+      },
+      "paper-mat": {
+        "role": "neutral",
+        "displayName": "Recessed Specimen Mat",
+        "canonical": "#e6decc",
+        "tonalRamp": ["#25221c", "#403b30", "#5d5546", "#7d7360", "#9e927c", "#c0b49d", "#ded5c2", "#f2ece0"]
+      },
+      "plate-bg": {
+        "role": "neutral",
+        "displayName": "Bright Rag Stock",
+        "canonical": "#fcf9f2",
+        "tonalRamp": ["#262522", "#43403a", "#625e56", "#837e73", "#a59f93", "#c8c2b4", "#eae4d8", "#fcf9f2"]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Iron Ink",
+        "canonical": "#161513",
+        "tonalRamp": ["#161513", "#34322e", "#524f49", "#726e66", "#938e85", "#b6b1a7", "#dad5cb", "#f1ede4"]
+      },
+      "ink-muted": {
+        "role": "neutral",
+        "displayName": "Warm Graphite",
+        "canonical": "#524d44",
+        "tonalRamp": ["#1f1d19", "#38352f", "#524d44", "#716b5f", "#928b7d", "#b5ae9f", "#d9d3c6", "#f0ece2"]
+      },
+      "rule": {
+        "role": "neutral",
+        "displayName": "Iron Hairline",
+        "canonical": "#161513",
+        "tonalRamp": ["#161513", "#34322e", "#524f49", "#726e66", "#938e85", "#b6b1a7", "#dad5cb", "#f1ede4"]
+      },
+      "rule-soft": {
+        "role": "neutral",
+        "displayName": "Soft Hairline",
+        "canonical": "#c9c0ae",
+        "tonalRamp": ["#23211c", "#3d3931", "#5a5448", "#797162", "#9a9180", "#bcb2a0", "#d8d0c1", "#efeae0"]
+      },
+      "vermilion": {
+        "role": "primary",
+        "displayName": "Vermilion Seal",
+        "canonical": "#a83222",
+        "tonalRamp": ["#34120d", "#5b1c13", "#83271a", "#a83222", "#c85242", "#dd7e70", "#eeb4ab", "#faeae7"]
+      },
+      "vermilion-fill": {
+        "role": "primary",
+        "displayName": "Vermilion Plate Fill",
+        "canonical": "#a83222",
+        "tonalRamp": ["#34120d", "#5b1c13", "#83271a", "#a83222", "#c85242", "#dd7e70", "#eeb4ab", "#faeae7"]
+      },
+      "vermilion-soft": {
+        "role": "primary",
+        "displayName": "Vermilion Tint",
+        "canonical": "#faeae7",
+        "tonalRamp": ["#2e1512", "#4e221d", "#71332c", "#964a41", "#ba6c62", "#d8958c", "#eec5bf", "#faeae7"]
+      },
+      "emerald": {
+        "role": "secondary",
+        "displayName": "Verdigris Emerald",
+        "canonical": "#1b5e46",
+        "tonalRamp": ["#0c281e", "#144332", "#1b5e46", "#277d5e", "#429d7c", "#6dc0a1", "#a3dcc6", "#e6f3ed"]
+      },
+      "emerald-soft": {
+        "role": "secondary",
+        "displayName": "Verdigris Tint",
+        "canonical": "#e6f3ed",
+        "tonalRamp": ["#11241c", "#1e3d30", "#2d5947", "#427761", "#5e9880", "#84baa3", "#b4dbca", "#e6f3ed"]
+      },
+      "ochre": {
+        "role": "tertiary",
+        "displayName": "Ochre Amber",
+        "canonical": "#8a4a0b",
+        "tonalRamp": ["#2e1905", "#512b07", "#743e09", "#8a4a0b", "#b26921", "#cf8e4a", "#e6b984", "#fdf4e4"]
+      },
+      "ochre-soft": {
+        "role": "tertiary",
+        "displayName": "Ochre Tint",
+        "canonical": "#fdf4e4",
+        "tonalRamp": ["#292012", "#48381f", "#6a522e", "#8d6f41", "#b08e59", "#cfb280", "#e8d4ae", "#fdf4e4"]
+      },
+      "bad": {
+        "role": "tertiary",
+        "displayName": "Carmine Error",
+        "canonical": "#9e2a22",
+        "tonalRamp": ["#32100d", "#571914", "#7d221b", "#9e2a22", "#c24b42", "#da776f", "#ecb0ab", "#fceceb"]
+      },
+      "bad-soft": {
+        "role": "tertiary",
+        "displayName": "Carmine Tint",
+        "canonical": "#fceceb",
+        "tonalRamp": ["#2d1413", "#4c211f", "#6e322f", "#924844", "#b66964", "#d6928d", "#edc3c0", "#fceceb"]
+      },
+      "night-paper": {
+        "role": "neutral",
+        "displayName": "Obsidian Studio Ground",
+        "canonical": "#161513",
+        "tonalRamp": ["#161513", "#2d2b27", "#48453f", "#666259", "#878176", "#aaa497", "#cfc9bc", "#f1ede4"]
+      },
+      "night-paper-alt": {
+        "role": "neutral",
+        "displayName": "Obsidian Band",
+        "canonical": "#1f1d1a",
+        "tonalRamp": ["#181614", "#1f1d1a", "#3a3630", "#585249", "#787166", "#9b9386", "#c2baac", "#eae4d8"]
+      },
+      "night-paper-mat": {
+        "role": "neutral",
+        "displayName": "Obsidian Recessed Mat",
+        "canonical": "#11100e",
+        "tonalRamp": ["#11100e", "#282622", "#433f38", "#615b51", "#827a6d", "#a59d8e", "#cbc3b4", "#ede8dc"]
+      },
+      "night-plate-bg": {
+        "role": "neutral",
+        "displayName": "Obsidian Plate Stock",
+        "canonical": "#1b1917",
+        "tonalRamp": ["#1b1917", "#34312d", "#504b45", "#6f6960", "#90897d", "#b3ac9f", "#d7d0c4", "#f2ede4"]
+      },
+      "night-ink": {
+        "role": "neutral",
+        "displayName": "Bone Parchment Ink",
+        "canonical": "#f1ede4",
+        "tonalRamp": ["#24221e", "#3e3b34", "#5c574e", "#7d766b", "#9f978b", "#c2baa9", "#e0d9ca", "#f1ede4"]
+      },
+      "night-ink-muted": {
+        "role": "neutral",
+        "displayName": "Muted Bone Ink",
+        "canonical": "#b8b0a2",
+        "tonalRamp": ["#22201b", "#3c3830", "#585348", "#766f61", "#978f7f", "#b8b0a2", "#d6cfbf", "#eee9de"]
+      },
+      "night-rule": {
+        "role": "neutral",
+        "displayName": "Bone Hairline Rule",
+        "canonical": "#d6cebf",
+        "tonalRamp": ["#23211d", "#3d3932", "#595449", "#787163", "#999080", "#bab1a0", "#d6cebf", "#f0ebe1"]
+      },
+      "night-rule-soft": {
+        "role": "neutral",
+        "displayName": "Obsidian Soft Rule",
+        "canonical": "#3d3830",
+        "tonalRamp": ["#1a1815", "#2b2822", "#3d3830", "#5a5347", "#797162", "#9b9282", "#c0b7a6", "#e7e1d4"]
+      },
+      "night-vermilion": {
+        "role": "primary",
+        "displayName": "Night Vermilion Seal",
+        "canonical": "#e25c49",
+        "tonalRamp": ["#391510", "#612118", "#8b2f22", "#b64232", "#e25c49", "#eb8576", "#f4b7ad", "#fce8e4"]
+      },
+      "night-vermilion-fill": {
+        "role": "primary",
+        "displayName": "Night Vermilion Fill",
+        "canonical": "#b03525",
+        "tonalRamp": ["#35120d", "#5c1d15", "#86291c", "#b03525", "#ce5646", "#e18274", "#f0b6ad", "#fbe9e6"]
+      },
+      "night-vermilion-soft": {
+        "role": "primary",
+        "displayName": "Night Vermilion Tint",
+        "canonical": "#361d19",
+        "tonalRamp": ["#231412", "#361d19", "#552f29", "#77453d", "#9b6258", "#bf877d", "#dfbab3", "#f6e6e3"]
+      },
+      "night-emerald": {
+        "role": "secondary",
+        "displayName": "Night Verdigris",
+        "canonical": "#48b88e",
+        "tonalRamp": ["#0f291f", "#184534", "#24644c", "#328667", "#48b88e", "#71cba9", "#a3dfc8", "#e2f5ee"]
+      },
+      "night-emerald-soft": {
+        "role": "secondary",
+        "displayName": "Night Verdigris Tint",
+        "canonical": "#152b23",
+        "tonalRamp": ["#0f1f19", "#152b23", "#24473a", "#376755", "#518974", "#76ac98", "#a8d0c1", "#e3f1ec"]
+      },
+      "night-ochre": {
+        "role": "tertiary",
+        "displayName": "Night Ochre",
+        "canonical": "#e4a348",
+        "tonalRamp": ["#2f200b", "#513711", "#765018", "#9e6b21", "#c78930", "#e4a348", "#efc382", "#faebd2"]
+      },
+      "night-ochre-soft": {
+        "role": "tertiary",
+        "displayName": "Night Ochre Tint",
+        "canonical": "#2e2414",
+        "tonalRamp": ["#1d170d", "#2e2414", "#4a3a21", "#6b5431", "#8f7347", "#b49669", "#d7c099", "#f4ebd9"]
+      },
+      "night-bad": {
+        "role": "tertiary",
+        "displayName": "Night Carmine",
+        "canonical": "#f06e65",
+        "tonalRamp": ["#3a1513", "#64211d", "#902e28", "#be4039", "#f06e65", "#f4928b", "#f8c0bc", "#fde8e6"]
+      },
+      "night-bad-soft": {
+        "role": "tertiary",
+        "displayName": "Night Carmine Tint",
+        "canonical": "#351817",
+        "tonalRamp": ["#221110", "#351817", "#532826", "#763d3a", "#9b5a56", "#bf817d", "#dfb6b4", "#f6e5e4"]
+      }
+    },
+    "typographyMeta": {
+      "brand-title": {
+        "displayName": "Brand Wordmark",
+        "purpose": "Renders the lowercase eleganchart title in the top guide header."
+      },
+      "pane-title": {
+        "displayName": "Pane Title",
+        "purpose": "Titles the Source Folio pane header."
+      },
+      "plate-caption": {
+        "displayName": "Plate Caption",
+        "purpose": "Italic serif caption naming the active diagram plate and node/edge metrics."
+      },
+      "body": {
+        "displayName": "Workbench Body",
+        "purpose": "Default workbench prose, diagnostic messages, and tooltip copy."
+      },
+      "ui-control": {
+        "displayName": "Control Text",
+        "purpose": "Buttons, select dropdowns, segmented tabs, and drag chips."
+      },
+      "ui-label": {
+        "displayName": "Parameter Label",
+        "purpose": "Compact labels preceding toolbar and example select controls."
+      },
+      "code-editor": {
+        "displayName": "Source Editor",
+        "purpose": "Monospace diagram specification code with locked 21px line height."
+      },
+      "gutter-numeral": {
+        "displayName": "Line Gutter Numerals",
+        "purpose": "Tabular line numbers synchronized line-for-line with the source editor."
+      },
+      "lexicon-index": {
+        "displayName": "Lexicon Index & Pills",
+        "purpose": "Vertical shoulder-rail category marks, diagnostic counts, and line references."
+      },
+      "colophon-meta": {
+        "displayName": "Guide Words & Colophon",
+        "purpose": "Folio range header and preset/layout/theme colophon metadata."
+      }
+    },
+    "shadows": [
+      {
+        "name": "vermilion-engraved",
+        "value": "inset 0 0 0 2px var(--vermilion-fill), inset 0 0 0 3px rgba(255, 255, 255, 0.36)",
+        "purpose": "Engraved double-ruled inner frame on the primary vermilion export button."
+      },
+      {
+        "name": "vermilion-engraved-hover",
+        "value": "inset 0 0 0 2px var(--ink), inset 0 0 0 3px rgba(245, 241, 232, 0.35)",
+        "purpose": "Inverted ink-ground engraved inner frame on hover."
+      },
+      {
+        "name": "outline-hover-ring",
+        "value": "inset 0 0 0 1px var(--rule)",
+        "purpose": "Reinforces the rule border on outline buttons during hover without layout shift."
+      },
+      {
+        "name": "plate-mat-hairline",
+        "value": "inset 0 0 0 1px var(--rule-soft)",
+        "purpose": "Inner mat hairline separating the outer 2px plate frame from the 1px inner border."
+      }
+    ],
+    "motion": [
+      {
+        "name": "chrome-ease",
+        "value": "160ms ease-out",
+        "purpose": "Shared color and border transition across rail tabs, buttons, selects, resizer, segments, and drag chips."
+      },
+      {
+        "name": "reduced-motion-override",
+        "value": "0.01ms !important",
+        "purpose": "Collapses transitions and animations when prefers-reduced-motion: reduce is active."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "compact-desktop",
+        "value": "1320px"
+      },
+      {
+        "name": "mobile-collapse",
+        "value": "960px"
+      },
+      {
+        "name": "desktop-rail-strike",
+        "value": "961px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Vermilion Plate Button",
+      "kind": "button",
+      "refersTo": "button-vermilion",
+      "description": "Primary engraved focal export CTA (Download SVG).",
+      "html": "<button class=\"ds-btn ds-btn-vermilion\" type=\"button\">Download SVG</button>",
+      "css": ".ds-btn { appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid var(--rule, #161513); border-radius: 2px; height: 30px; font-family: var(--sans, 'IBM Plex Sans', sans-serif); font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background-color 160ms ease-out, border-color 160ms ease-out, color 160ms ease-out, box-shadow 160ms ease-out; } .ds-btn-vermilion { background: var(--vermilion-fill, #a83222); color: #ffffff; border: 1px solid var(--ink, #161513); box-shadow: inset 0 0 0 2px var(--vermilion-fill, #a83222), inset 0 0 0 3px rgba(255, 255, 255, 0.36); letter-spacing: 0.02em; padding: 0 15px; } .ds-btn-vermilion:hover { background: var(--ink, #161513); border-color: var(--ink, #161513); color: var(--paper, #f5f1e8); box-shadow: inset 0 0 0 2px var(--ink, #161513), inset 0 0 0 3px rgba(245, 241, 232, 0.35); } .ds-btn-vermilion:active { transform: translateY(0.5px); } .ds-btn-vermilion:focus-visible { outline: 2px solid var(--vermilion, #a83222); outline-offset: 2px; }"
+    },
+    {
+      "name": "Ink Outline Button",
+      "kind": "button",
+      "refersTo": "button-ink-outline",
+      "description": "Secondary structural action such as Download HTML or Share URL.",
+      "html": "<button class=\"ds-btn-outline\" type=\"button\">Download HTML</button>",
+      "css": ".ds-btn-outline { appearance: none; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--rule, #161513); border-radius: 2px; background: var(--plate-bg, #fcf9f2); color: var(--ink, #161513); padding: 0 12px; height: 30px; font-family: var(--sans, 'IBM Plex Sans', sans-serif); font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background-color 160ms ease-out, border-color 160ms ease-out, box-shadow 160ms ease-out; } .ds-btn-outline:hover { border-color: var(--vermilion, #a83222); box-shadow: inset 0 0 0 1px var(--rule, #161513); } .ds-btn-outline:active { background: var(--paper-alt, #ede6d6); } .ds-btn-outline:focus-visible { outline: 2px solid var(--vermilion, #a83222); outline-offset: 2px; }"
+    },
+    {
+      "name": "Ink Ghost Button",
+      "kind": "button",
+      "refersTo": "button-ink-ghost",
+      "description": "Quiet utility action for Studio theme switch, Import File, Copy Output, and zoom controls.",
+      "html": "<button class=\"ds-btn-ghost\" type=\"button\">Studio: Alabaster</button>",
+      "css": ".ds-btn-ghost { appearance: none; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--rule-soft, #c9c0ae); border-radius: 2px; background: transparent; color: var(--ink, #161513); padding: 0 12px; height: 30px; font-family: var(--sans, 'IBM Plex Sans', sans-serif); font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background-color 160ms ease-out, border-color 160ms ease-out; } .ds-btn-ghost:hover { border-color: var(--rule, #161513); background: var(--paper-alt, #ede6d6); } .ds-btn-ghost:active { background: var(--plate-bg, #fcf9f2); } .ds-btn-ghost:focus-visible { outline: 2px solid var(--vermilion, #a83222); outline-offset: 2px; }"
+    },
+    {
+      "name": "Shoulder Rail Tab",
+      "kind": "nav",
+      "refersTo": "shoulder-rail-tab",
+      "description": "Vertical thumb-index folio category selector on the left shoulder rail.",
+      "html": "<button class=\"ds-rail-tab ds-is-active\" type=\"button\" aria-pressed=\"true\"><span class=\"ds-rail-dot\" aria-hidden=\"true\"></span><span class=\"ds-rail-label\">05 C4</span></button>",
+      "css": ".ds-rail-tab { appearance: none; width: 48px; min-height: 82px; border: 0; border-bottom: 1px solid var(--rule-soft, #c9c0ae); background: var(--paper-alt, #ede6d6); color: var(--ink-muted, #524d44); cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 10px 4px; transition: background-color 160ms ease-out, color 160ms ease-out; } .ds-rail-tab:hover { background: var(--paper, #f5f1e8); color: var(--ink, #161513); } .ds-rail-tab.ds-is-active { background: var(--paper, #f5f1e8); color: var(--ink, #161513); font-weight: 600; } .ds-rail-dot { width: 6px; height: 6px; transform: rotate(45deg); border: 1px solid var(--rule-soft, #c9c0ae); background: transparent; } .ds-rail-tab.ds-is-active .ds-rail-dot { background: var(--vermilion, #a83222); border-color: var(--vermilion, #a83222); } .ds-rail-label { writing-mode: vertical-rl; transform: rotate(180deg); font-family: var(--mono, 'IBM Plex Mono', monospace); font-size: 11px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; font-variant-numeric: tabular-nums; } .ds-rail-tab.ds-is-active .ds-rail-label { text-decoration: line-through; text-decoration-color: var(--vermilion, #a83222); text-decoration-thickness: 2px; } .ds-rail-tab:focus-visible { outline: 2px solid var(--vermilion, #a83222); outline-offset: -2px; }"
+    },
+    {
+      "name": "Parameter Select",
+      "kind": "input",
+      "refersTo": "select-control",
+      "description": "Compact selector for syntax, preset, layout engine, edge routing, motion, theme, and plate example.",
+      "html": "<label class=\"ds-ctrl\"><span class=\"ds-ctrl-lbl\">Layout</span><select class=\"ds-select\"><option>auto</option><option>flow</option><option>bands</option></select></label>",
+      "css": ".ds-ctrl { display: inline-flex; align-items: center; gap: 5px; } .ds-ctrl-lbl { font-family: var(--sans, 'IBM Plex Sans', sans-serif); font-size: 11px; font-weight: 600; color: var(--ink-muted, #524d44); } .ds-select { background: var(--plate-bg, #fcf9f2); color: var(--ink, #161513); border: 1px solid var(--rule-soft, #c9c0ae); border-radius: 2px; padding: 3px 7px; font-family: var(--sans, 'IBM Plex Sans', sans-serif); font-size: 12px; height: 30px; cursor: pointer; transition: border-color 160ms ease-out; } .ds-select:hover { border-color: var(--rule, #161513); } .ds-select:focus-visible { outline: 2px solid var(--vermilion, #a83222); outline-offset: 2px; }"
+    },
+    {
+      "name": "Segmented View Switcher",
+      "kind": "nav",
+      "refersTo": "segmented-control",
+      "description": "Framed toggle between SVG Plate and HTML Standalone preview modes.",
+      "html": "<div class=\"ds-segmented\" role=\"tablist\"><button class=\"ds-seg-btn ds-active\" type=\"button\" aria-selected=\"true\">SVG Plate</button><button class=\"ds-seg-btn\" type=\"button\" aria-selected=\"false\">HTML Standalone</button></div>",
+      "css": ".ds-segmented { display: inline-flex; align-items: center; gap: 3px; padding: 3px; border: 1px solid var(--rule, #161513); border-radius: 2px; background: var(--paper-alt, #ede6d6); } .ds-seg-btn { border: 0; border-radius: 1px; background: transparent; color: var(--ink-muted, #524d44); padding: 4px 10px; min-height: 24px; font-family: var(--sans, 'IBM Plex Sans', sans-serif); font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background-color 160ms ease-out, color 160ms ease-out; } .ds-seg-btn:hover { color: var(--ink, #161513); } .ds-seg-btn.ds-active { background: var(--ink, #161513); color: var(--paper, #f5f1e8); } .ds-seg-btn:focus-visible { outline: 2px solid var(--vermilion, #a83222); outline-offset: 2px; }"
+    },
+    {
+      "name": "Diagnostic Status Pill",
+      "kind": "chip",
+      "refersTo": "status-pill-good",
+      "description": "Icon-and-text compiler status badge for valid, warning, error, and muted states.",
+      "html": "<span class=\"ds-pill ds-pill-good\">✓ 0 issues</span>",
+      "css": ".ds-pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 2px; font-size: 11px; font-family: var(--mono, 'IBM Plex Mono', monospace); font-weight: 600; font-variant-numeric: tabular-nums; } .ds-pill-good { background: var(--emerald-soft, #e6f3ed); color: var(--emerald, #1b5e46); border: 1px solid var(--emerald, #1b5e46); }"
+    },
+    {
+      "name": "Specimen Plate Frame",
+      "kind": "card",
+      "refersTo": "plate-frame",
+      "description": "Double-ruled archival enclosure housing the SVG stage and italic plate caption strip.",
+      "html": "<div class=\"ds-plate-frame\"><div class=\"ds-plate-inner\"><div class=\"ds-plate-stage\">Diagram Specimen</div><div class=\"ds-plate-footer\"><span class=\"ds-plate-caption\">Plate 05. Checkout Referral Architecture — 12 nodes, 14 edges.</span><span class=\"ds-plate-colophon\">C4 · FLOW · LIGHT</span></div></div></div>",
+      "css": ".ds-plate-frame { background: var(--paper, #f5f1e8); border: 2px solid var(--rule, #161513); border-radius: 0px; padding: 6px; box-shadow: inset 0 0 0 1px var(--rule-soft, #c9c0ae); } .ds-plate-inner { border: 1px solid var(--rule, #161513); background: var(--plate-bg, #fcf9f2); display: flex; flex-direction: column; } .ds-plate-stage { padding: 24px 16px; text-align: center; color: var(--ink-muted, #524d44); font-family: var(--sans, 'IBM Plex Sans', sans-serif); font-size: 13.5px; } .ds-plate-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 14px; min-height: 31px; background: var(--paper, #f5f1e8); border-top: 1px solid var(--rule-soft, #c9c0ae); } .ds-plate-caption { font-family: var(--serif, 'Newsreader', serif); font-style: italic; font-size: 13.5px; color: var(--ink, #161513); } .ds-plate-colophon { font-family: var(--mono, 'IBM Plex Mono', monospace); font-size: 11px; font-weight: 500; letter-spacing: 0.06em; color: var(--ink-muted, #524d44); font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Export Drag Chip",
+      "kind": "chip",
+      "refersTo": "drag-chip",
+      "description": "Dashed-border draggable output chip with 6-dot grip icon for Drag SVG and Drag HTML.",
+      "html": "<span class=\"ds-drag-chip\" draggable=\"true\"><svg width=\"11\" height=\"13\" viewBox=\"0 0 12 14\" aria-hidden=\"true\"><circle cx=\"3.5\" cy=\"3\" r=\"1.1\" fill=\"currentColor\" /><circle cx=\"8.5\" cy=\"3\" r=\"1.1\" fill=\"currentColor\" /><circle cx=\"3.5\" cy=\"7\" r=\"1.1\" fill=\"currentColor\" /><circle cx=\"8.5\" cy=\"7\" r=\"1.1\" fill=\"currentColor\" /><circle cx=\"3.5\" cy=\"11\" r=\"1.1\" fill=\"currentColor\" /><circle cx=\"8.5\" cy=\"11\" r=\"1.1\" fill=\"currentColor\" /></svg>Drag SVG</span>",
+      "css": ".ds-drag-chip { display: inline-flex; align-items: center; gap: 5px; padding: 0 10px; height: 30px; border-radius: 2px; border: 1px dashed var(--rule, #161513); background: var(--paper-alt, #ede6d6); color: var(--ink, #161513); font-family: var(--sans, 'IBM Plex Sans', sans-serif); font-size: 12px; font-weight: 600; cursor: grab; user-select: none; transition: border-color 160ms ease-out, background-color 160ms ease-out; } .ds-drag-chip:hover { border-color: var(--vermilion, #a83222); background: var(--plate-bg, #fcf9f2); } .ds-drag-chip:active { cursor: grabbing; } .ds-drag-chip:focus-visible { outline: 2px solid var(--vermilion, #a83222); outline-offset: 2px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Chromolithograph Specimen Folio",
+    "overview": "eleganchart treats the browser workbench as an engraved reference folio rather than a generic dark-IDE shell. Uncoated cream paper (`paper`), recessed stone mats (`paper-mat`), and iron-black hairline rules structure a quiet two-pane workspace where colorful mineral diagram inks belong strictly inside the framed specimen plate.\n\nEvery chrome element stays restrained so the diagram owns visual attention. Only two moments receive vermilion ink across the entire workspace: the active thumb-index category mark on the left shoulder rail and the primary `Download SVG` plate export action. In `Studio: Night`, the folio flips cleanly to warm obsidian stock while preserving the exact same rule hierarchy and ink discipline.\n\nWe explicitly reject rounded SaaS card shadows, frosted glass overlays, glowing neon accents, marketing landing scroll on the workbench route, and decorative background grids behind the SVG stage.",
+    "keyCharacteristics": [
+      "Uncoated alabaster paper tones (`paper`, `paper-alt`, `paper-mat`, `plate-bg`) paired with warm obsidian `Studio: Night` equivalents (`night-*`).",
+      "Full-height (`100vh`) locked folio grid combining a vertical left thumb-index rail, a single-row guide-words head rule, and a resizable source-to-plate split workspace.",
+      "Double-ruled specimen plate enclosure (`plate-frame` over `plate-inner`) grounded by a serif italic plate caption and monospace colophon strip.",
+      "Zero drop shadows anywhere; depth comes solely from paper step shifts and crisp `1px` to `2px` hairline rules.",
+      "Self-hosted `Newsreader`, `IBM Plex Sans`, and `IBM Plex Mono` fonts loaded locally with zero runtime network dependencies."
+    ],
+    "rules": [
+      {
+        "name": "The Single-Focal-Ink Rule",
+        "body": "Never introduce vermilion onto secondary buttons, decorative icons, or editor chrome; vermilion marks only the active catalog index on the shoulder rail, keyboard focus rings, and the primary `Download SVG` export action.",
+        "section": "colors"
+      },
+      {
+        "name": "The Chromatic Containment Rule",
+        "body": "Full-spectrum node fills, edge colors, and gradients live strictly inside the rendered SVG specimen plate, never leaking onto workbench toolbars or panels.",
+        "section": "colors"
+      },
+      {
+        "name": "The Locked Folio Viewport Rule",
+        "body": "Keep the workbench strictly single-viewport (`100vh` desktop, `100dvh` mobile) with internal pane scrolling only on `#diag-list`, `#source-editor`, and `.html-source-drawer` so the specimen plate never scrolls off-screen.",
+        "section": "layout"
+      },
+      {
+        "name": "The Double-Ruled Specimen Plate Rule",
+        "body": "Frame every rendered specimen diagram inside a `0px`-radius `.plate-frame` (`2px solid var(--rule)`, `6px` mat padding, soft inset hairline) wrapping a `1px solid var(--rule)` `.plate-inner` sheet.",
+        "section": "shapes"
+      },
+      {
+        "name": "The Tactile Edge Grammar Rule",
+        "body": "Keep primary and secondary controls solid-bordered (`1px solid var(--rule)`), passive controls hairline-bordered (`rule-soft`), and draggable export chips dashed (`1px dashed var(--rule)`) so drag-out affordances read immediately at a glance.",
+        "section": "shapes"
+      }
+    ],
+    "dos": [
+      "Do use CSS custom properties (`var(--paper)`, `var(--ink)`, `var(--rule)`, `var(--vermilion)`) for every workbench surface so `Studio: Alabaster` and `Studio: Night` switch atomically.",
+      "Do reserve `vermilion` exclusively for the active shoulder-rail index, keyboard focus rings, drag-drop zone highlight, and `Download SVG`.",
+      "Do pair every diagnostic state (`pill-good`, `pill-warn`, `pill-bad`) with both an explicit symbol (`✓`, `▲`, `✕`) and text so color is never the sole indicator.",
+      "Do preserve `tabular-nums` (`font-variant-numeric: tabular-nums`) on line numbers, zoom readouts, plate counts, and guide-words.",
+      "Do respect `@media (prefers-reduced-motion: reduce)` and keep standard UI transitions at `160ms ease-out`."
+    ],
+    "donts": [
+      "Don't add drop shadows, blurred glass backdrops, or background dot/grid patterns onto `#plate-frame` or `#svg-stage`.",
+      "Don't introduce external Google Fonts or icon-font CDNs; all typefaces (`Newsreader`, `IBM Plex Sans`, `IBM Plex Mono`) and SVGs are self-hosted or inlined.",
+      "Don't apply radii larger than `2px` to workbench controls or any radius (`> 0px`) to `.plate-frame` and `.plate-inner`.",
+      "Don't unlock full-page vertical scrolling on the desktop workbench route; keep the shell fixed at `100vh`."
+    ]
+  }
+}

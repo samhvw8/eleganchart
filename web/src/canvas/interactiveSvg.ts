@@ -174,7 +174,7 @@ export class InteractiveSvgController {
   }
 
   setZoom(nextScale: number): void {
-    this.scale = Math.min(4, Math.max(0.2, nextScale));
+    this.scale = Math.min(4, Math.max(0.12, nextScale));
     this.applyViewportTransform();
   }
 
@@ -185,13 +185,13 @@ export class InteractiveSvgController {
     const svgW = vb && vb.width > 0 ? vb.width : Number(svg.getAttribute("width")) || 800;
     const svgH = vb && vb.height > 0 ? vb.height : Number(svg.getAttribute("height")) || 500;
     const rect = this.stage.getBoundingClientRect();
-    const pad = 44;
-    const availW = Math.max(200, rect.width - pad);
-    const availH = Math.max(200, rect.height - pad);
-    const nextScale = Math.min(1.15, Math.max(0.25, Math.min(availW / svgW, availH / svgH)));
+    const pad = Math.min(44, Math.max(16, Math.round(rect.width * 0.06)));
+    const availW = Math.max(140, rect.width - pad);
+    const availH = Math.max(140, rect.height - pad);
+    const nextScale = Math.min(1.15, Math.max(0.12, Math.min(availW / svgW, availH / svgH)));
     this.scale = nextScale;
-    this.tx = Math.max(16, (rect.width - svgW * nextScale) / 2);
-    this.ty = Math.max(16, (rect.height - svgH * nextScale) / 2);
+    this.tx = Math.max(10, (rect.width - svgW * nextScale) / 2);
+    this.ty = Math.max(10, (rect.height - svgH * nextScale) / 2);
     this.applyViewportTransform();
   }
 

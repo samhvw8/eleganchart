@@ -22,6 +22,12 @@ js/node_modules/
 **/.pytest_cache/
 **/__pycache__/
 *.pyc
+.impeccable/mocks/
+.impeccable/questions/
+.impeccable/reference/
+.impeccable/review/
+.impeccable/build/
+
 
 
 

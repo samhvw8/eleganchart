@@ -69,6 +69,14 @@ const el = {
   themeSelect: document.getElementById("theme-select") as HTMLSelectElement,
   studioBtn: document.getElementById("studio-theme-btn") as HTMLButtonElement,
   shareBtn: document.getElementById("share-btn") as HTMLButtonElement,
+  shoulderRail: document.getElementById("shoulder-rail") as HTMLElement,
+  guideWords: document.getElementById("guide-words") as HTMLElement,
+  plateCaption: document.getElementById("plate-caption") as HTMLElement,
+  plateColophon: document.getElementById("plate-colophon") as HTMLElement,
+  mobileViewPlate: document.getElementById("mobile-view-plate") as HTMLButtonElement,
+  mobileViewSource: document.getElementById("mobile-view-source") as HTMLButtonElement,
+  mobileParamsBtn: document.getElementById("mobile-params-btn") as HTMLButtonElement,
+  toolbarControls: document.getElementById("toolbar-controls") as HTMLElement,
   editorPane: document.getElementById("editor-pane") as HTMLElement,
   fileInput: document.getElementById("file-input") as HTMLInputElement,
   dropOverlay: document.getElementById("drop-overlay") as HTMLElement,
@@ -126,6 +134,15 @@ function loadInitialState(): AppState {
   return base;
 }
 
+const RAIL_META: Record<string, { short: string; range: string }> = {
+  "Pattern & Concept Atlas": { short: "01 ATLAS", range: "01 — 04 ATLAS" },
+  "Architecture & C4": { short: "05 C4", range: "05 — 09 STACK" },
+  "Statecharts, Flows & Swimlanes": { short: "10 SAGA", range: "10 — 13 FLOW" },
+  "Sequence, ER & UML": { short: "14 SEQ", range: "14 — 16 SCHEMA" },
+  "Planning, Data & Systems": { short: "17 DATA", range: "17 — 24 CHARTS" },
+  "Importers (D2, DOT, PlantUML)": { short: "25 DSL", range: "25 — 27 IMPORT" },
+};
+
 const state = loadInitialState();
 let lastValidSvg = "";
 let lastValidHtml = "";
@@ -133,6 +150,7 @@ let hasFittedOnce = false;
 let currentDiagnostics: Diagnostic[] = [];
 let renderRev = 0;
 let debounceHandle: number | null = null;
+let importedLabel: string | null = null;
 
 const svgController = new InteractiveSvgController(el.svgStage, el.svgViewport, {
   onOverrideChange(count) {
@@ -207,13 +225,14 @@ function renderDiagnostics(diags: Diagnostic[]): void {
   currentDiagnostics = diags;
   updateGutter();
   if (diags.length === 0) {
-    el.diagSummary.textContent = "0 issues";
+    el.diagSummary.textContent = "✓ 0 issues";
     el.diagSummary.className = "pill pill-good";
     el.diagList.innerHTML = "";
     return;
   }
   const hasErr = diags.some((d) => d.severity === "error");
-  el.diagSummary.textContent = `${diags.length} ${diags.length === 1 ? "issue" : "issues"}`;
+  const icon = hasErr ? "✕" : "▲";
+  el.diagSummary.textContent = `${icon} ${diags.length} ${diags.length === 1 ? "issue" : "issues"}`;
   el.diagSummary.className = `pill ${hasErr ? "pill-bad" : "pill-warn"}`;
   el.diagList.innerHTML = "";
   for (const d of diags) {
@@ -245,10 +264,16 @@ function jumpToLine(line1Based: number): void {
 }
 
 function currentOptions(): Record<string, unknown> {
+  const resolvedTheme =
+    state.theme === "auto"
+      ? state.studio === "dark"
+        ? "dark"
+        : "light"
+      : state.theme;
   const opts: Record<string, unknown> = {
     edgeStyle: state.edgeStyle,
     motion: state.motion,
-    theme: state.theme,
+    theme: resolvedTheme,
   };
   if (state.preset) opts.preset = state.preset;
   if (state.layout && state.layout !== "auto") opts.layout = state.layout;
@@ -298,19 +323,24 @@ function handleRenderResult(msg: WorkerResultMsg): void {
       const finalHtml = svgController.bakeOverridesIntoHtml(msg.output);
       el.htmlIframe.srcdoc = finalHtml;
       el.htmlSourceCode.textContent = finalHtml;
+      updatePlateCaption(msg.title);
     } else {
       lastValidSvg = msg.output;
       svgController.mountSvg(msg.output, !hasFittedOnce);
       hasFittedOnce = true;
+      const svgEl = el.svgViewport.querySelector("svg");
+      const nodeCount = svgEl ? svgEl.querySelectorAll("g.node, g.er-entity").length : 0;
+      const edgeCount = svgEl ? svgEl.querySelectorAll("g.edge").length : 0;
+      updatePlateCaption(msg.title, nodeCount, edgeCount);
     }
 
     if (msg.recovered) {
       el.staleBanner.hidden = false;
-      el.staleBanner.textContent = "Partial diagram recovered while skipping incomplete line(s).";
-      setStatus(`Recovered · ${msg.durationMs} ms`, "pill-warn");
+      el.staleBanner.textContent = "▲ Partial diagram recovered while skipping incomplete line(s).";
+      setStatus(`▲ Recovered · ${msg.durationMs} ms`, "pill-warn");
     } else {
       el.staleBanner.hidden = true;
-      const tag = msg.cached ? "Cached" : "Ready";
+      const tag = msg.cached ? "✓ Cached" : "✓ Ready";
       setStatus(`${tag} · ${msg.durationMs} ms`, "pill-good");
     }
     return;
@@ -319,8 +349,8 @@ function handleRenderResult(msg: WorkerResultMsg): void {
   // Unrecoverable error: preserve last valid output on screen cleanly.
   el.staleBanner.hidden = false;
   const firstMsg = msg.diagnostics?.[0]?.message ?? "Parse error";
-  el.staleBanner.textContent = `Syntax error (showing last valid diagram): ${firstMsg}`;
-  setStatus("Error — showing last valid", "pill-bad");
+  el.staleBanner.textContent = `✕ Syntax error (showing last valid diagram): ${firstMsg}`;
+  setStatus("✕ Error — showing last valid", "pill-bad");
 }
 
 function switchTab(nextTab: "svg" | "html"): void {
@@ -380,24 +410,107 @@ function detectFormatFromFilename(name: string): string {
 
 async function importDiagramFile(file: File): Promise<void> {
   const text = await file.text();
+  importedLabel = file.name;
   state.source = text;
   state.from = detectFormatFromFilename(file.name);
   el.editor.value = text;
   el.fromSelect.value = state.from;
   hasFittedOnce = false;
   svgController.resetOverrides();
+  updateLexiconChrome();
   updateGutter();
   scheduleRender(true);
 }
 
-function syncControlsFromState(): void {
+function getGroupedExamples(): Array<[string, typeof EXAMPLES]> {
   const groups = new Map<string, typeof EXAMPLES>();
   for (const ex of EXAMPLES) {
     const bucket = groups.get(ex.group);
     if (bucket) bucket.push(ex);
     else groups.set(ex.group, [ex]);
   }
-  el.exampleSelect.innerHTML = Array.from(groups.entries())
+  return Array.from(groups.entries());
+}
+
+function ensureShoulderRail(): void {
+  if (el.shoulderRail.childElementCount > 0) return;
+  for (const [grp, items] of getGroupedExamples()) {
+    const meta = RAIL_META[grp] ?? { short: grp.slice(0, 8).toUpperCase(), range: grp.toUpperCase() };
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "rail-tab";
+    btn.dataset.group = grp;
+    btn.dataset.firstId = items[0].id;
+    btn.title = `${grp} (${items.length} plates)`;
+    btn.innerHTML = `<span class="rail-tab-dot" aria-hidden="true"></span><span class="rail-tab-label">${meta.short}</span>`;
+    btn.addEventListener("click", () => {
+      const targetId = btn.dataset.firstId;
+      if (targetId) selectExampleById(targetId);
+    });
+    el.shoulderRail.appendChild(btn);
+  }
+}
+
+function updateLexiconChrome(): void {
+  const idx = EXAMPLES.findIndex((ex) => ex.id === state.exampleId);
+  const active = idx >= 0 ? EXAMPLES[idx] : EXAMPLES[0];
+  const plateNum = String(idx >= 0 ? idx + 1 : 1).padStart(2, "0");
+  const totalStr = String(EXAMPLES.length).padStart(2, "0");
+  const meta = RAIL_META[active.group];
+  const rangeText = meta ? meta.range : active.group.toUpperCase();
+  el.guideWords.textContent = importedLabel
+    ? `IMPORT · ${importedLabel.toUpperCase()}`
+    : `${rangeText} · PLATE ${plateNum} / ${totalStr}`;
+
+  for (const node of el.shoulderRail.querySelectorAll<HTMLButtonElement>(".rail-tab")) {
+    const isActive = !importedLabel && node.dataset.group === active.group;
+    node.classList.toggle("is-active", isActive);
+    node.setAttribute("aria-pressed", String(isActive));
+  }
+}
+
+function updatePlateCaption(renderedTitle: string | null, nodeCount = 0, edgeCount = 0): void {
+  const idx = EXAMPLES.findIndex((ex) => ex.id === state.exampleId);
+  const active = idx >= 0 ? EXAMPLES[idx] : EXAMPLES[0];
+  const plateNum = String(idx >= 0 ? idx + 1 : 1).padStart(2, "0");
+  const title = importedLabel || renderedTitle || active.label.replace(/\s*\([^)]*\)\s*$/, "");
+  const prefix = importedLabel
+    ? `Imported Specimen — ${title}`
+    : state.activeTab === "html"
+      ? `Plate ${plateNum} (HTML Standalone) — ${title}`
+      : `Plate ${plateNum}. ${title}`;
+  const metrics = nodeCount > 0 ? ` — ${nodeCount} nodes, ${edgeCount} edges.` : ".";
+  el.plateCaption.textContent = `${prefix}${metrics}`;
+
+  const resolvedTheme =
+    state.theme === "auto"
+      ? state.studio === "dark"
+        ? "dark"
+        : "light"
+      : state.theme;
+  const presetTag = (state.preset || "default").toUpperCase();
+  const layoutTag = (state.layout || "auto").toUpperCase();
+  el.plateColophon.textContent = `${presetTag} · ${layoutTag} · ${resolvedTheme.toUpperCase()}`;
+}
+
+function selectExampleById(exampleId: string): void {
+  const picked = EXAMPLES.find((ex) => ex.id === exampleId);
+  if (!picked) return;
+  importedLabel = null;
+  state.exampleId = picked.id;
+  state.source = picked.source;
+  state.from = picked.from;
+  state.preset = picked.preset;
+  state.layout = picked.layout;
+  hasFittedOnce = false;
+  svgController.resetOverrides();
+  syncControlsFromState();
+  scheduleRender(true);
+}
+
+function syncControlsFromState(): void {
+  ensureShoulderRail();
+  el.exampleSelect.innerHTML = getGroupedExamples()
     .map(([grp, items]) => {
       const opts = items
         .map((ex) => `<option value="${ex.id}">${ex.label}</option>`)
@@ -414,11 +527,33 @@ function syncControlsFromState(): void {
   el.motionSelect.value = state.motion;
   el.themeSelect.value = state.theme;
   document.body.dataset.studio = state.studio;
-  el.studioBtn.textContent = state.studio === "dark" ? "Studio: Dark" : "Studio: Paper";
+  el.studioBtn.textContent = state.studio === "dark" ? "Studio: Night" : "Studio: Alabaster";
+  updateLexiconChrome();
+  updatePlateCaption(null);
   updateGutter();
 }
 
 function bindEvents(): void {
+  const setMobileView = (view: "plate" | "source"): void => {
+    el.workspace.dataset.mobileView = view;
+    const isPlate = view === "plate";
+    el.mobileViewPlate.classList.toggle("active", isPlate);
+    el.mobileViewPlate.setAttribute("aria-selected", String(isPlate));
+    el.mobileViewSource.classList.toggle("active", !isPlate);
+    el.mobileViewSource.setAttribute("aria-selected", String(!isPlate));
+    if (isPlate && state.activeTab === "svg") {
+      window.requestAnimationFrame(() => svgController.fit());
+    }
+  };
+
+  el.mobileViewPlate.addEventListener("click", () => setMobileView("plate"));
+  el.mobileViewSource.addEventListener("click", () => setMobileView("source"));
+  el.mobileParamsBtn.addEventListener("click", () => {
+    const nextOpen = !el.toolbarControls.classList.contains("is-open");
+    el.toolbarControls.classList.toggle("is-open", nextOpen);
+    el.mobileParamsBtn.setAttribute("aria-expanded", String(nextOpen));
+  });
+
   el.editor.addEventListener("input", () => {
     state.source = el.editor.value;
     updateGutter();
@@ -443,17 +578,7 @@ function bindEvents(): void {
   });
 
   el.exampleSelect.addEventListener("change", () => {
-    const picked = EXAMPLES.find((ex) => ex.id === el.exampleSelect.value);
-    if (!picked) return;
-    state.exampleId = picked.id;
-    state.source = picked.source;
-    state.from = picked.from;
-    state.preset = picked.preset;
-    state.layout = picked.layout;
-    hasFittedOnce = false;
-    svgController.resetOverrides();
-    syncControlsFromState();
-    scheduleRender(true);
+    selectExampleById(el.exampleSelect.value);
   });
 
   const bindSelect = (select: HTMLSelectElement, key: keyof AppState) => {
@@ -472,7 +597,10 @@ function bindEvents(): void {
   el.studioBtn.addEventListener("click", () => {
     state.studio = state.studio === "paper" ? "dark" : "paper";
     document.body.dataset.studio = state.studio;
-    el.studioBtn.textContent = state.studio === "dark" ? "Studio: Dark" : "Studio: Paper";
+    el.studioBtn.textContent = state.studio === "dark" ? "Studio: Night" : "Studio: Alabaster";
+    if (state.theme === "auto") {
+      scheduleRender(true);
+    }
   });
 
   el.shareBtn.addEventListener("click", async () => {
@@ -514,7 +642,7 @@ function bindEvents(): void {
     await navigator.clipboard.writeText(text);
     el.copyOutputBtn.textContent = "Copied";
     window.setTimeout(() => {
-      el.copyOutputBtn.textContent = "Copy Active Output";
+      el.copyOutputBtn.textContent = "Copy Output";
     }, 1500);
   });
 
@@ -594,6 +722,14 @@ function bindEvents(): void {
   };
   el.splitResizer.addEventListener("pointerup", stopResize);
   el.splitResizer.addEventListener("pointercancel", stopResize);
+  el.splitResizer.addEventListener("keydown", (ev) => {
+    if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+    ev.preventDefault();
+    const cur = parseFloat(el.workspace.style.getPropertyValue("--editor-width") || "41");
+    const delta = ev.key === "ArrowRight" ? 2 : -2;
+    const next = Math.min(72, Math.max(24, cur + delta));
+    el.workspace.style.setProperty("--editor-width", `${next.toFixed(1)}%`);
+  });
 }
 
 syncControlsFromState();
