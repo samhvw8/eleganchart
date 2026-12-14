@@ -1,5 +1,8 @@
 # Update Log
 
+## 2026-12-14
+* 15:37 **Update**: Redesign web workbench in Chromolithograph Lexicon (DESIGN.md, self-hosted fonts), add CLI PNG proof plates, and rewrite README
+
 ## 2026-12-13
 * 23:02 **Update**: Add resilient parser/IncrementalSession, publish-ready crates/npm/PyPI packages, Mermaid-Live-style web playground, and GitHub Actions CI/Pages/Release workflows
 * 22:18 **Update**: Phase 2+1 visual & lossless perf: eliminate wide300-bands node piercings (89->0) and complex-chart foreign-pill piercings; optimize parallel track span cancellation, GridIndex 1D node strips, and SegGrid pill hit checks (559.8ms -> 506.2ms median, 13.80x vs Rung 0)
