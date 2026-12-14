@@ -1,6 +1,7 @@
 # Update Log
 
 ## 2026-12-14
+* 17:59 **Update**: Add eleganchart formats subcommand and expand CLI/JS help and skill format docs
 * 15:37 **Update**: Redesign web workbench in Chromolithograph Lexicon (DESIGN.md, self-hosted fonts), add CLI PNG proof plates, and rewrite README
 
 ## 2026-12-13

@@ -8,11 +8,18 @@ function usage() {
 
 Usage:
   eleganchart render <file|-> [options]
+  eleganchart mermaid <file|-> [options]
+  eleganchart json <file|-> [options]
   eleganchart presets [--json]
 
-Options:
+Formats:
   --from <auto|mermaid|json|dot|d2|puml|excalidraw>
   --format <svg|html|excalidraw|drafftink|drawio|text|ascii>
+  Families (15): flowchart, stateDiagram-v2, patternmap, mindmap, sequenceDiagram,
+    erDiagram, classDiagram, timeline, layers, gantt, sankey-beta, quadrantChart,
+    gitGraph, deltaDiagram (%% diff:), swimlane, packet-beta, xychart-beta, pie
+
+Options:
   --preset <name>
   --layout <auto|flow|bands|columns|atlas|organic>
   --edge-style <rounded|sharp|curved>

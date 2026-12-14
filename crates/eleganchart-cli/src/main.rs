@@ -22,13 +22,32 @@ fn usage() -> String {
 
 Usage:
   eleganchart render <file|-> [options]     Auto-detect input (.mmd, .json, .dot, .d2, .puml, .excalidraw)
-  eleganchart mermaid <file|-> [options]    Render Mermaid (flowchart, state, seq, er, class, timeline, gantt, sankey, quadrant, gitGraph, delta, swimlane, packet, xychart, pie)
-  eleganchart json <file|-> [options]       Render typed IR JSON (section, page, sequence, er, timeline, layers, gantt, sankey, quadrant, gitgraph, delta, swimlane, packet, xychart, pie)
+  eleganchart mermaid <file|-> [options]    Render Mermaid / DSL diagram (15 families)
+  eleganchart json <file|-> [options]       Render typed IR JSON (15 families)
+  eleganchart formats [name] [--json]       List supported formats & print starter example for [name]
   eleganchart recommend <file|-> [options]  Score & rank layout/style variants with dimensions & CLI flags
   eleganchart compare <file|-> [options]    Generate self-contained interactive HTML variant picker
   eleganchart tla <Spec.tla> [options]      Check TLA+ spec with everystate & draw statechart
   eleganchart lean <File.lean> <THM>        Audit Lean 4 theorem & draw proof tree
   eleganchart presets [--json]              List built-in presets, profiles, layout/edge guides & targets
+
+Supported Formats:
+  Inputs (--from):
+    auto (default), mermaid, json, dot, d2, puml, excalidraw
+    Formal pipelines: tla (.tla + .cfg + .view.json|.mjs), lean (.lean + Theorem)
+  Diagram families (15):
+    Graph / C4 / State : flowchart, stateDiagram-v2, patternmap, mindmap (+ JSON section, page)
+    Specs & Flows      : sequenceDiagram, erDiagram, classDiagram, swimlane, deltaDiagram / %% diff:
+    Planning & Charts  : timeline, layers (JSON), gantt, sankey-beta, quadrantChart, gitGraph,
+                         packet-beta, xychart-beta, pie
+  Outputs (--format):
+    svg (default), html, png, excalidraw, drafftink, drawio, text, ascii
+
+Quick Examples:
+  eleganchart formats                       # List input/output formats & copy-paste starter keys
+  eleganchart formats swimlane              # Print starter swimlane source to stdout
+  eleganchart formats delta | eleganchart render - --out delta.svg
+  eleganchart render arch.d2 --from d2 --preset c4 --format svg --out arch.svg
 
 Render options:
   --from <auto|mermaid|json|dot|d2|puml|excalidraw> Input format override (default: auto)
@@ -280,6 +299,243 @@ fn write_out(output: &str, out_file: Option<&str>) -> Result<(), String> {
             .map_err(|e| format!("Failed writing stdout: {e}"))?;
     }
     Ok(())
+}
+
+struct FormatExample {
+    name: &'static str,
+    from: &'static str,
+    family: &'static str,
+    description: &'static str,
+    command: &'static str,
+    source: &'static str,
+}
+
+fn builtin_format_examples() -> Vec<FormatExample> {
+    vec![
+        FormatExample {
+            name: "patternmap",
+            from: "mermaid",
+            family: "concept-atlas",
+            description: "Stratified pattern & concept atlas DSL (patternmap)",
+            command: "eleganchart formats patternmap | eleganchart render - --preset pattern --layout atlas --out atlas.svg",
+            source: "%% title: Concept Atlas — Resilience Patterns\npatternmap LR\n--- Foundations ---\nCircuit Breaker ->|isolates| Downstream Fault\nBulkhead ->|bounds| Thread Exhaustion\n\n--- Composition ---\nCircuit Breaker <->|pairs with| Fallback Cache\nIdempotency Key ->|guards| Retry Backoff\nRetry Backoff -.->|can amplify without| Circuit Breaker\n",
+        },
+        FormatExample {
+            name: "delta",
+            from: "mermaid",
+            family: "delta",
+            description: "Architecture delta DSL with added/removed/changed nodes (deltaDiagram)",
+            command: "eleganchart formats delta | eleganchart render - --out delta.svg",
+            source: "deltaDiagram LR\n  title Checkout v2 Architecture Delta\n  subgraph Edge\n    gw[API Gateway]\n  end\n  subgraph Core\n    added ledger[Double-Entry Ledger]\n    removed legacy_pay[Monolith Billing]\n    changed auth[Auth Service]\n  end\n  gw --> ledger : gRPC\n  gw -.-> legacy_pay : deprecated\n  ledger --> auth : verify token\n",
+        },
+        FormatExample {
+            name: "delta-diff",
+            from: "mermaid",
+            family: "delta",
+            description: "Flowchart header with %% diff: status directive",
+            command: "eleganchart formats delta-diff | eleganchart render - --out delta-diff.svg",
+            source: "flowchart TD\n  %% title: Auth Token Migration\n  %% diff: cache=added, session_db=removed, token_svc=changed\n  gw[Gateway] --> token_svc[Token Service]\n  token_svc --> cache[(Redis Cache)]\n  token_svc -.-> session_db[(Legacy Session DB)]\n",
+        },
+        FormatExample {
+            name: "delta-json",
+            from: "json",
+            family: "delta",
+            description: "Typed JSON IR (kind: \"delta\") computing structural before/after diffs",
+            command: "eleganchart formats delta-json | eleganchart render - --from json --out delta-json.svg",
+            source: "{\n  \"kind\": \"delta\",\n  \"title\": \"Payments Migration Delta\",\n  \"direction\": \"LR\",\n  \"before\": {\n    \"nodes\": [\n      { \"id\": \"gw\", \"label\": \"API Gateway\", \"zone\": \"Edge\" },\n      { \"id\": \"legacy\", \"label\": \"Batch CSV\", \"zone\": \"External\" }\n    ],\n    \"edges\": [\n      { \"from\": \"gw\", \"to\": \"legacy\", \"label\": \"nightly\" }\n    ]\n  },\n  \"after\": {\n    \"nodes\": [\n      { \"id\": \"gw\", \"label\": \"API Gateway\", \"zone\": \"Edge\", \"sublabel\": \"gRPC\" },\n      { \"id\": \"outbox\", \"label\": \"Settlement Outbox\", \"zone\": \"Core\", \"shape\": \"queue\" }\n    ],\n    \"edges\": [\n      { \"from\": \"gw\", \"to\": \"outbox\", \"label\": \"event\" }\n    ]\n  }\n}\n",
+        },
+        FormatExample {
+            name: "swimlane",
+            from: "mermaid",
+            family: "swimlane",
+            description: "Cross-functional swimlane workflow (swimlane LR|TD)",
+            command: "eleganchart formats swimlane | eleganchart render - --out swimlane.svg",
+            source: "swimlane LR\n  title Order Checkout & Fulfillment\n  lane \"Customer\" #blue {\n    submit((Submit Cart))\n    receipt[View Confirmation]\n  }\n  lane \"Checkout API\" #teal {\n    reserve[Reserve Stock]\n    capture[Capture Payment]\n  }\n  lane \"Fulfillment\" #purple {\n    ship((Dispatched))\n  }\n  submit --> reserve : POST /orders\n  reserve --> capture : stock locked\n  capture --> ship : dispatch label\n  ship --> receipt : webhook\n",
+        },
+        FormatExample {
+            name: "packet",
+            from: "mermaid",
+            family: "packet",
+            description: "Bit-field wire & header diagram (packet-beta)",
+            command: "eleganchart formats packet | eleganchart render - --out packet.svg",
+            source: "packet-beta\n  title TCP Header (RFC 9293)\n  bits: 32\n  0-15: \"Source Port\"\n  +16: \"Destination Port\"\n  32-63: \"Sequence Number\"\n  64-95: \"Acknowledgment Number\"\n  04: \"Offset\"\n  04: \"Rsrvd\"\n  1: \"CWR\"\n  1: \"ECE\"\n  1: \"URG\"\n  1: \"ACK\"\n  1: \"PSH\"\n  1: \"RST\"\n  1: \"SYN\"\n  1: \"FIN\"\n  16: \"Window Size\"\n",
+        },
+        FormatExample {
+            name: "xychart",
+            from: "mermaid",
+            family: "xychart",
+            description: "Bar & line chart (xychart-beta)",
+            command: "eleganchart formats xychart | eleganchart render - --out xychart.svg",
+            source: "xychart-beta\n  title \"Quarterly ARR vs Plan ($M)\"\n  x-axis \"Quarter\" [Q1, Q2, Q3, Q4]\n  y-axis \"ARR ($M)\" 0 --> 120\n  bar \"Actual\" [48, 64, 83, 108]\n  line \"Plan\" [45, 60, 78, 100]\n",
+        },
+        FormatExample {
+            name: "pie",
+            from: "mermaid",
+            family: "pie",
+            description: "Proportional pie chart (pie [showData])",
+            command: "eleganchart formats pie | eleganchart render - --out pie.svg",
+            source: "pie showData\n  title Gateway Traffic Breakdown\n  \"Public REST API\" : 44.2\n  \"Web Dashboard\" : 26.8\n  \"Mobile Apps\" : 17.5\n  \"Webhooks\" : 11.5\n",
+        },
+        FormatExample {
+            name: "mindmap",
+            from: "mermaid",
+            family: "mindmap",
+            description: "Mindmap with graph cross-links (mindmap + --> / <--> / -.->)",
+            command: "eleganchart formats mindmap | eleganchart render - --layout organic --out mindmap.svg",
+            source: "mindmap\n  root((Core Platform))\n    edge{{Edge Perimeter}}\n      waf(WAF Guard) --> gw\n      gw[API Gateway] <--> auth\n    sec))Trust & Auth((\n      auth[OIDC Token Auth]\n      audit[(Audit Log)]\n    data[Data Plane]\n      pg[(Primary OLTP)] -.->|CDC| ch[(ClickHouse)]\n",
+        },
+        FormatExample {
+            name: "d2",
+            from: "d2",
+            family: "graph",
+            description: "D2 architecture importer (--from d2 or .d2)",
+            command: "eleganchart formats d2 | eleganchart render - --from d2 --preset c4 --out arch-d2.svg",
+            source: "direction: right\ntitle: Edge Checkout Topology\nclient: Shopper { shape: person }\nedge: Edge Cloud {\n  gw: API Gateway { shape: hexagon; style.fill: blue }\n}\ncore: Core {\n  pay: Payment Service { style.fill: teal }\n  db: Ledger DB { shape: cylinder; style.fill: orange }\n}\nclient -> edge.gw: HTTPS\nedge.gw -> core.pay: gRPC\ncore.pay -> core.db: Commit TX\n",
+        },
+        FormatExample {
+            name: "dot",
+            from: "dot",
+            family: "graph",
+            description: "Graphviz DOT importer (--from dot or .dot/.gv)",
+            command: "eleganchart formats dot | eleganchart render - --from dot --out mesh-dot.svg",
+            source: "digraph mesh {\n  rankdir=LR;\n  label=\"Service Mesh\";\n  client [label=\"Client\", shape=person, fillcolor=tan];\n  subgraph cluster_api {\n    label=\"API Pods\";\n    gw [label=\"Envoy\", shape=hexagon, fillcolor=blue];\n    orders [label=\"Orders API\", fillcolor=teal];\n  }\n  client -> gw [label=\"HTTPS\"];\n  gw -> orders [label=\"gRPC\"];\n}\n",
+        },
+        FormatExample {
+            name: "puml",
+            from: "puml",
+            family: "sequence",
+            description: "PlantUML sequence & class importer (--from puml or .puml)",
+            command: "eleganchart formats puml | eleganchart render - --from puml --out seq-puml.svg",
+            source: "@startuml\ntitle Payment Sequence\nautonumber\nactor Buyer as u\nparticipant \"API\" as api\ndatabase \"Ledger\" as db\nu -> api : POST /checkout\nactivate api\napi -> db : INSERT tx\ndb --> api : ok\napi --> u : 200 Confirmed\ndeactivate api\n@enduml\n",
+        },
+    ]
+}
+
+fn run_formats(rest: &[String]) -> Result<i32, String> {
+    if rest.iter().any(|a| a == "-h" || a == "--help") {
+        println!(
+            "Usage: eleganchart formats [name] [--json]\n\nList supported inputs, diagram families, outputs, and print starter examples.\nPipe an example directly into render:\n  eleganchart formats swimlane | eleganchart render - --out swimlane.svg"
+        );
+        return Ok(0);
+    }
+
+    let json_flag = rest.iter().any(|a| a == "--json");
+    let mut name_arg: Option<&str> = None;
+    for arg in rest {
+        if arg == "--json" {
+            continue;
+        }
+        if arg.starts_with('-') {
+            return Err(format!("Unknown option \"{arg}\" for formats."));
+        }
+        if name_arg.is_none() {
+            name_arg = Some(arg.as_str());
+        } else {
+            return Err(format!("Unexpected positional argument \"{arg}\" for formats."));
+        }
+    }
+
+    let examples = builtin_format_examples();
+    let input_formats = ["auto", "mermaid", "json", "dot", "d2", "puml", "excalidraw"];
+    let diagram_families = [
+        "graph (flowchart / stateDiagram-v2 / C4 / section / page)",
+        "patternmap (concept-atlas)",
+        "mindmap",
+        "sequence (sequenceDiagram)",
+        "er (erDiagram)",
+        "class (classDiagram)",
+        "timeline",
+        "layers (JSON stack)",
+        "gantt",
+        "sankey (sankey-beta)",
+        "quadrant (quadrantChart)",
+        "gitgraph (gitGraph)",
+        "delta (deltaDiagram / %% diff: / JSON before+after)",
+        "swimlane",
+        "packet (packet-beta)",
+        "xychart (xychart-beta)",
+        "pie",
+    ];
+    let output_formats = [
+        "svg",
+        "html",
+        "png",
+        "excalidraw",
+        "drafftink",
+        "drawio",
+        "text",
+        "ascii",
+    ];
+
+    if let Some(target) = name_arg {
+        let Some(ex) = examples.iter().find(|e| e.name.eq_ignore_ascii_case(target)) else {
+            let names: Vec<&str> = examples.iter().map(|e| e.name).collect();
+            return Err(format!(
+                "Unknown format example \"{target}\". Available: {}",
+                names.join(", ")
+            ));
+        };
+        if json_flag {
+            let payload = serde_json::json!({
+                "name": ex.name,
+                "from": ex.from,
+                "family": ex.family,
+                "description": ex.description,
+                "command": ex.command,
+                "source": ex.source,
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
+            );
+        } else {
+            print!("{}", ex.source);
+        }
+        return Ok(0);
+    }
+
+    if json_flag {
+        let ex_json: Vec<serde_json::Value> = examples
+            .iter()
+            .map(|e| {
+                serde_json::json!({
+                    "name": e.name,
+                    "from": e.from,
+                    "family": e.family,
+                    "description": e.description,
+                    "command": e.command,
+                    "source": e.source,
+                })
+            })
+            .collect();
+        let payload = serde_json::json!({
+            "inputFormats": input_formats,
+            "diagramFamilies": diagram_families,
+            "outputFormats": output_formats,
+            "formalSubcommands": ["tla", "lean"],
+            "examples": ex_json,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!("Input formats (--from): {}", input_formats.join(", "));
+        println!("Output formats (--format): {}", output_formats.join(", "));
+        println!("Formal verification subcommands: tla, lean");
+        println!("\nDiagram families:");
+        for fam in diagram_families {
+            println!("  - {fam}");
+        }
+        println!("\nStarter examples (run `eleganchart formats <name>` to print source):");
+        for ex in &examples {
+            println!("  {:<12} [--from {:<7}] {}", ex.name, ex.from, ex.description);
+        }
+        println!("\nPipe directly into render:");
+        println!("  eleganchart formats swimlane | eleganchart render - --out swimlane.svg");
+        println!("  eleganchart formats delta | eleganchart render - --format drafftink --out delta.drafftink");
+    }
+    Ok(0)
 }
 
 fn run_presets(rest: &[String]) -> Result<i32, String> {
@@ -719,6 +975,7 @@ fn dispatch() -> Result<i32, String> {
     let rest = &argv[1..];
     match cmd {
         "presets" => run_presets(rest),
+        "formats" => run_formats(rest),
         "recommend" => run_recommend(rest),
         "compare" => run_compare(rest),
         "tla" => run_tla(rest),

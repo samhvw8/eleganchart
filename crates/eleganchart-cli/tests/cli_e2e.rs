@@ -389,3 +389,81 @@ fn cli_formal_tla_and_lean_work() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn cli_help_lists_formats_and_subcommand() {
+    let out = Command::new(bin_path())
+        .arg("--help")
+        .output()
+        .expect("Failed running eleganchart --help");
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    for expected in [
+        "formats",
+        "patternmap",
+        "deltaDiagram",
+        "swimlane",
+        "packet-beta",
+        "xychart-beta",
+        "pie",
+        "drafftink",
+        "drawio",
+        "png",
+    ] {
+        assert!(stdout.contains(expected), "--help missing `{expected}`");
+    }
+}
+
+#[test]
+fn cli_formats_json_and_all_examples_render_to_svg() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let out = Command::new(bin_path())
+        .args(["formats", "--json"])
+        .output()
+        .expect("Failed running eleganchart formats --json");
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["inputFormats"].as_array().unwrap().len(), 7);
+    assert_eq!(v["outputFormats"].as_array().unwrap().len(), 8);
+    let examples = v["examples"].as_array().unwrap();
+    assert!(examples.len() >= 12);
+
+    for ex in examples {
+        let name = ex["name"].as_str().unwrap();
+        let from = ex["from"].as_str().unwrap();
+
+        let src_out = Command::new(bin_path())
+            .args(["formats", name])
+            .output()
+            .expect("Failed fetching starter example");
+        assert!(src_out.status.success(), "eleganchart formats {name} failed");
+
+        let mut child = Command::new(bin_path())
+            .args(["render", "-", "--from", from, "--format", "svg"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("Failed spawning render for format example");
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(&src_out.stdout)
+            .unwrap();
+        let rendered = child.wait_with_output().unwrap();
+        assert!(
+            rendered.status.success(),
+            "Starter example `{name}` failed to render: {}",
+            String::from_utf8_lossy(&rendered.stderr)
+        );
+        let svg = String::from_utf8(rendered.stdout).unwrap();
+        assert!(
+            svg.contains("<svg"),
+            "Starter example `{name}` did not produce SVG"
+        );
+    }
+}
