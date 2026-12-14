@@ -346,7 +346,7 @@ export const EXAMPLES: StarterExample[] = [
     group: "Statecharts, Flows & Swimlanes",
     label: "Product Growth Flywheel (Loop)",
     from: "mermaid",
-    preset: "editorial-focus",
+    preset: "editorial-cool",
     layout: "auto",
     source: `flywheel
   title Product Growth Flywheel

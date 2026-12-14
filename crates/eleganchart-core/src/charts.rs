@@ -363,7 +363,9 @@ fn wcag_contrast_ink(bg_hex: &str, dark_ink: &str, light_ink: &str) -> String {
     let light_lum = hex_to_rgb(light_ink)
         .map(|(lr, lg, lb)| wcag_relative_luminance(lr, lg, lb))
         .unwrap_or(0.95);
-    if contrast_ratio(bg_lum, light_lum) >= contrast_ratio(bg_lum, dark_lum) {
+    let light_c = contrast_ratio(bg_lum, light_lum);
+    let dark_c = contrast_ratio(bg_lum, dark_lum);
+    if light_c >= 3.8 || light_c >= dark_c {
         light_ink.to_string()
     } else {
         dark_ink.to_string()
@@ -381,16 +383,6 @@ fn series_svg_color(idx: usize, theme: ThemeMode) -> String {
         SERIES_PALETTE_LIGHT[slot]
     };
     format!("var(--sc-series-{}, {fallback})", slot + 1)
-}
-
-fn bus_svg_color(idx: usize, theme: ThemeMode) -> String {
-    let slot = idx % SERIES_PALETTE_LIGHT.len();
-    let fallback = if theme == ThemeMode::Dark {
-        SERIES_PALETTE_DARK[slot]
-    } else {
-        SERIES_PALETTE_LIGHT[slot]
-    };
-    format!("var(--sc-bus-{slot}, {fallback})")
 }
 
 fn emit_title_subtitle(out: &mut Vec<String>, title: Option<&str>, subtitle: Option<&str>) {
@@ -2674,7 +2666,7 @@ fn render_heatmap_svg_inner(
             let fill = if b.is_unallocated {
                 "var(--sc-grid)".to_string()
             } else {
-                bus_svg_color(bi, resolved.theme)
+                series_svg_color(bi, resolved.theme)
             };
             out.push(format!(
                 "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"4\" fill=\"{fill}\" fill-opacity=\"{}\"><title>{}: {:.1}%</title></rect>",
@@ -2695,7 +2687,7 @@ fn render_heatmap_svg_inner(
             let fill = if b.is_unallocated {
                 "var(--sc-grid)".to_string()
             } else {
-                bus_svg_color(bi, resolved.theme)
+                series_svg_color(bi, resolved.theme)
             };
             out.push(format!(
                 "<rect x=\"{}\" y=\"{}\" width=\"14\" height=\"14\" rx=\"3.5\" fill=\"{fill}\"/>",
@@ -3920,11 +3912,11 @@ fn layout_funnel(diagram: &TreemapFunnelDiagram, density: LayoutDensity) -> Funn
             let f1 = ((i + 1) as f64) / (n as f64);
             (round4(max_tier_w * f0), round4(max_tier_w * f1))
         } else {
-            let f_cur = (it.value / max_val).clamp(0.18, 1.0);
+            let f_cur = (it.value / max_val).clamp(0.28, 1.0);
             let f_next = if i + 1 < n {
-                (diagram.items[i + 1].value / max_val).clamp(0.16, 1.0)
+                (diagram.items[i + 1].value / max_val).clamp(0.24, 1.0)
             } else {
-                (f_cur * 0.80).max(0.14)
+                (f_cur * 0.84).max(0.22)
             };
             (round4(max_tier_w * f_cur), round4(max_tier_w * f_next))
         };
@@ -4199,8 +4191,8 @@ fn render_treemap_funnel_svg_inner(
         ));
 
         // Center tier percentage/value if wide enough
-        let min_w = tier.top_w.min(tier.bot_w);
-        if min_w >= 62.0 {
+        let avg_w = (tier.top_w + tier.bot_w) * 0.5;
+        if avg_w >= 48.0 {
             out.push(format!(
                 "  <text class=\"tnum\" x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"11\" font-weight=\"700\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\">{:.1}%</text>",
                 fmt_num(layout.cx),
@@ -4737,6 +4729,14 @@ pyramid
         assert_valid_svg_viewbox(&ug_svg);
         assert!(ug_svg.svg.contains("unit-grid-cells"));
 
+        let focus_opts = RenderOptions {
+            preset: Some("editorial-focus".to_string()),
+            ..RenderOptions::default()
+        };
+        let ug_focus = render_heatmap_svg(&ug, Some(&focus_opts)).expect("unitgrid focus svg");
+        assert!(ug_focus.svg.contains("var(--sc-accent"));
+        assert!(ug_focus.svg.contains("var(--sc-series-1"));
+
         let ug_html = render_heatmap_html(&ug, None).expect("unitgrid html");
         assert!(ug_html.contains("ELEGANCHART · UNIT GRID"));
 
@@ -4794,14 +4794,20 @@ pyramid
 
         let json_fn = r#"{
           "kind": "funnel",
-          "title": "Signup",
+          "title": "CLI Adoption Funnel",
           "stages": [
-            { "label": "Visit", "value": 1000 },
-            { "label": "Signup", "value": 250 }
+            { "label": "Visited Docs", "value": 10000 },
+            { "label": "Opened Workbench", "value": 4200 },
+            { "label": "Rendered SVG", "value": 2850 },
+            { "label": "Exported", "value": 1400 }
           ]
         }"#;
         let jfn = parse_json_treemap_funnel(json_fn).expect("json funnel");
         assert_eq!(jfn.variant, TreemapFunnelKind::Funnel);
-        assert!(render_treemap_funnel_svg(&jfn, None).is_ok());
+        let jfn_svg = render_treemap_funnel_svg(&jfn, None).expect("json funnel svg");
+        assert!(jfn_svg.svg.contains(">100.0%</text>"));
+        assert!(jfn_svg.svg.contains(">42.0%</text>"));
+        assert!(jfn_svg.svg.contains(">28.5%</text>"));
+        assert!(jfn_svg.svg.contains(">14.0%</text>"));
     }
 }

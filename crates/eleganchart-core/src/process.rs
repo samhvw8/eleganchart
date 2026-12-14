@@ -4918,7 +4918,11 @@ fn render_kanban_svg_inner(
     for cut in &layout.release_cuts {
         let x1 = 16.0;
         let x2 = layout.svg_w - 16.0;
-        let lbl = format!("Release: {}", cut.label);
+        let lbl = if cut.label.to_ascii_lowercase().starts_with("release") {
+            cut.label.clone()
+        } else {
+            format!("Release: {}", cut.label)
+        };
         let lw = ceil4(text_width(&lbl, 9.5, true, 0.0) + 18.0);
         out.push("<g class=\"kanban-release-cut\">".to_string());
         out.push(format!(
@@ -5221,7 +5225,11 @@ pub fn build_kanban_excalidraw_doc(
         );
         let cid = format!("kb-cut-pill-{ri}");
         let ctid = format!("kb-cut-txt-{ri}");
-        let lbl = format!("Release: {}", cut.label);
+        let lbl = if cut.label.to_ascii_lowercase().starts_with("release") {
+            cut.label.clone()
+        } else {
+            format!("Release: {}", cut.label)
+        };
         let lw = ceil4(text_width(&lbl, 9.5, true, 0.0) + 18.0);
         doc.rect(
             cid.clone(),
@@ -6785,7 +6793,8 @@ kanban
         assert_valid_svg(&svg.svg);
         assert!(svg.svg.contains("WIP: 2/1 !"));
         assert!(svg.svg.contains("BLOCKED"));
-        assert!(svg.svg.contains("Release: Release v1.0"));
+        assert!(svg.svg.contains("Release v1.0"));
+        assert!(!svg.svg.contains("Release: Release"));
 
         let html = render_kanban_html(&diag, None).unwrap();
         assert_valid_html(&html);
