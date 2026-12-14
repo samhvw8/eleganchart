@@ -1,6 +1,12 @@
 use std::borrow::Cow;
 
 use crate::ascii::render_document_text;
+use crate::charts::{
+    build_heatmap_excalidraw_doc, build_radar_excalidraw_doc, build_treemap_funnel_excalidraw_doc,
+    build_waterfall_excalidraw_doc, render_heatmap_html, render_heatmap_svg, render_radar_html,
+    render_radar_svg, render_treemap_funnel_html, render_treemap_funnel_svg, render_waterfall_html,
+    render_waterfall_svg, HeatmapDiagram, RadarDiagram, TreemapFunnelDiagram, WaterfallDiagram,
+};
 use crate::delta::{
     build_delta_excalidraw_doc, render_delta_html, render_delta_svg, DeltaDiagram,
 };
@@ -19,6 +25,14 @@ use crate::gitgraph::{
     build_gitgraph_excalidraw_doc, render_gitgraph_html, render_gitgraph_svg, GitGraphDiagram,
 };
 use crate::packet::{build_packet_excalidraw_doc, render_packet_html, render_packet_svg, PacketDiagram};
+use crate::process::{
+    build_fishbone_excalidraw_doc, build_kanban_excalidraw_doc, build_loop_excalidraw_doc,
+    build_security_matrix_excalidraw_doc, build_traceability_excalidraw_doc, render_fishbone_html,
+    render_fishbone_svg, render_kanban_html, render_kanban_svg, render_loop_html, render_loop_svg,
+    render_security_matrix_html, render_security_matrix_svg, render_traceability_html,
+    render_traceability_svg, FishboneDiagram, KanbanDiagram, LoopDiagram, SecurityMatrixDiagram,
+    TraceabilityDiagram,
+};
 use crate::profiles::{
     resolve_render_options, LayoutDensity, PresentationTarget, ProfileSpec, RenderOptions,
     ThemeMode,
@@ -38,6 +52,14 @@ use crate::sequence::{
 };
 use crate::swimlane::{
     build_swimlane_excalidraw_doc, render_swimlane_html, render_swimlane_svg, SwimlaneDiagram,
+};
+use crate::systems::{
+    build_deployment_excalidraw_doc, build_event_model_excalidraw_doc, build_pert_excalidraw_doc,
+    build_service_blueprint_excalidraw_doc, build_wardley_excalidraw_doc, render_deployment_html,
+    render_deployment_svg, render_event_model_html, render_event_model_svg, render_pert_html,
+    render_pert_svg, render_service_blueprint_html, render_service_blueprint_svg,
+    render_wardley_html, render_wardley_svg, DeploymentDiagram, EventModelDiagram, PertDiagram,
+    ServiceBlueprintDiagram, WardleyDiagram,
 };
 use crate::timeline::{
     build_layer_stack_excalidraw_doc, build_timeline_excalidraw_doc, render_layer_stack_html,
@@ -111,6 +133,20 @@ pub enum DiagramDocument {
     Packet(PacketDiagram),
     XyChart(XyChartDiagram),
     Pie(PieChartDiagram),
+    Wardley(WardleyDiagram),
+    EventModel(EventModelDiagram),
+    Deployment(DeploymentDiagram),
+    Pert(PertDiagram),
+    ServiceBlueprint(ServiceBlueprintDiagram),
+    Fishbone(FishboneDiagram),
+    Traceability(TraceabilityDiagram),
+    SecurityMatrix(SecurityMatrixDiagram),
+    Kanban(KanbanDiagram),
+    Loop(LoopDiagram),
+    Waterfall(WaterfallDiagram),
+    Radar(RadarDiagram),
+    Heatmap(HeatmapDiagram),
+    TreemapFunnel(TreemapFunnelDiagram),
 }
 
 fn looks_like_dot(trimmed: &str) -> bool {
@@ -155,6 +191,32 @@ fn looks_like_d2(trimmed: &str) -> bool {
         "packet",
         "xychart",
         "pie",
+        "wardleymap",
+        "wardley",
+        "eventmodel",
+        "eventmodeling",
+        "deployment",
+        "deploymentdiagram",
+        "pert",
+        "schedulenetwork",
+        "serviceblueprint",
+        "fishbone",
+        "ishikawa",
+        "traceability",
+        "securitymatrix",
+        "rbacmatrix",
+        "kanban",
+        "storymap",
+        "loop",
+        "flywheel",
+        "waterfall",
+        "radarchart",
+        "radar",
+        "heatmap",
+        "unitgrid",
+        "treemap",
+        "funnel",
+        "pyramid",
     ]
     .iter()
     .any(|kw| {
@@ -249,6 +311,20 @@ impl DiagramDocument {
             DiagramDocument::Packet(_) => "packet",
             DiagramDocument::XyChart(_) => "xychart",
             DiagramDocument::Pie(_) => "pie",
+            DiagramDocument::Wardley(_) => "wardley",
+            DiagramDocument::EventModel(_) => "eventmodel",
+            DiagramDocument::Deployment(_) => "deployment",
+            DiagramDocument::Pert(_) => "pert",
+            DiagramDocument::ServiceBlueprint(_) => "blueprint",
+            DiagramDocument::Fishbone(_) => "fishbone",
+            DiagramDocument::Traceability(_) => "traceability",
+            DiagramDocument::SecurityMatrix(_) => "matrix",
+            DiagramDocument::Kanban(_) => "kanban",
+            DiagramDocument::Loop(_) => "loop",
+            DiagramDocument::Waterfall(_) => "waterfall",
+            DiagramDocument::Radar(_) => "radar",
+            DiagramDocument::Heatmap(_) => "heatmap",
+            DiagramDocument::TreemapFunnel(_) => "treemap",
         }
     }
 
@@ -273,6 +349,20 @@ impl DiagramDocument {
             DiagramDocument::Packet(d) => d.title.as_deref().unwrap_or("Packet Layout"),
             DiagramDocument::XyChart(d) => d.title.as_deref().unwrap_or("XY Chart"),
             DiagramDocument::Pie(d) => d.title.as_deref().unwrap_or("Pie Chart"),
+            DiagramDocument::Wardley(d) => d.title.as_deref().unwrap_or("Wardley Map"),
+            DiagramDocument::EventModel(d) => d.title.as_deref().unwrap_or("Event Model"),
+            DiagramDocument::Deployment(d) => d.title.as_deref().unwrap_or("Deployment Topology"),
+            DiagramDocument::Pert(d) => d.title.as_deref().unwrap_or("Schedule Network (PERT)"),
+            DiagramDocument::ServiceBlueprint(d) => d.title.as_deref().unwrap_or("Service Blueprint"),
+            DiagramDocument::Fishbone(d) => d.title.as_deref().unwrap_or("Fishbone Diagram"),
+            DiagramDocument::Traceability(d) => d.title.as_deref().unwrap_or("Requirement Traceability"),
+            DiagramDocument::SecurityMatrix(d) => d.title.as_deref().unwrap_or("Security Matrix"),
+            DiagramDocument::Kanban(d) => d.title.as_deref().unwrap_or("Kanban Board"),
+            DiagramDocument::Loop(d) => d.title.as_deref().unwrap_or("Loop / Flywheel"),
+            DiagramDocument::Waterfall(d) => d.title.as_deref().unwrap_or("Waterfall Chart"),
+            DiagramDocument::Radar(d) => d.title.as_deref().unwrap_or("Radar Chart"),
+            DiagramDocument::Heatmap(d) => d.title.as_deref().unwrap_or("Heatmap / Unit Grid"),
+            DiagramDocument::TreemapFunnel(d) => d.title.as_deref().unwrap_or("Treemap / Funnel"),
         }
     }
 
@@ -291,6 +381,8 @@ impl DiagramDocument {
                 d.section.direction = dir;
             }
             DiagramDocument::Swimlane(d) => d.direction = dir,
+            DiagramDocument::Deployment(d) => d.direction = dir,
+            DiagramDocument::Pert(d) => d.direction = dir,
             _ => {}
         }
         self
@@ -316,6 +408,20 @@ impl DiagramDocument {
             DiagramDocument::Packet(d) => d.title = Some(title),
             DiagramDocument::XyChart(d) => d.title = Some(title),
             DiagramDocument::Pie(d) => d.title = Some(title),
+            DiagramDocument::Wardley(d) => d.title = Some(title),
+            DiagramDocument::EventModel(d) => d.title = Some(title),
+            DiagramDocument::Deployment(d) => d.title = Some(title),
+            DiagramDocument::Pert(d) => d.title = Some(title),
+            DiagramDocument::ServiceBlueprint(d) => d.title = Some(title),
+            DiagramDocument::Fishbone(d) => d.title = Some(title),
+            DiagramDocument::Traceability(d) => d.title = Some(title),
+            DiagramDocument::SecurityMatrix(d) => d.title = Some(title),
+            DiagramDocument::Kanban(d) => d.title = Some(title),
+            DiagramDocument::Loop(d) => d.title = Some(title),
+            DiagramDocument::Waterfall(d) => d.title = Some(title),
+            DiagramDocument::Radar(d) => d.title = Some(title),
+            DiagramDocument::Heatmap(d) => d.title = Some(title),
+            DiagramDocument::TreemapFunnel(d) => d.title = Some(title),
         }
         self
     }
@@ -349,6 +455,20 @@ impl DiagramDocument {
             DiagramDocument::Packet(d) => build_packet_excalidraw_doc(d, opts),
             DiagramDocument::XyChart(d) => build_xychart_excalidraw_doc(d, opts),
             DiagramDocument::Pie(d) => build_pie_excalidraw_doc(d, opts),
+            DiagramDocument::Wardley(d) => build_wardley_excalidraw_doc(d, opts, None),
+            DiagramDocument::EventModel(d) => build_event_model_excalidraw_doc(d, opts, None),
+            DiagramDocument::Deployment(d) => build_deployment_excalidraw_doc(d, opts, None),
+            DiagramDocument::Pert(d) => build_pert_excalidraw_doc(d, opts, None),
+            DiagramDocument::ServiceBlueprint(d) => build_service_blueprint_excalidraw_doc(d, opts, None),
+            DiagramDocument::Fishbone(d) => build_fishbone_excalidraw_doc(d, opts),
+            DiagramDocument::Traceability(d) => build_traceability_excalidraw_doc(d, opts),
+            DiagramDocument::SecurityMatrix(d) => build_security_matrix_excalidraw_doc(d, opts),
+            DiagramDocument::Kanban(d) => build_kanban_excalidraw_doc(d, opts),
+            DiagramDocument::Loop(d) => build_loop_excalidraw_doc(d, opts),
+            DiagramDocument::Waterfall(d) => build_waterfall_excalidraw_doc(d, opts),
+            DiagramDocument::Radar(d) => build_radar_excalidraw_doc(d, opts),
+            DiagramDocument::Heatmap(d) => build_heatmap_excalidraw_doc(d, opts),
+            DiagramDocument::TreemapFunnel(d) => build_treemap_funnel_excalidraw_doc(d, opts),
         }
     }
 
@@ -524,6 +644,76 @@ impl DiagramDocument {
                 OutputFormat::Html => render_pie_html(d, opts),
                 _ => unreachable!(),
             },
+            DiagramDocument::Wardley(d) => match format {
+                OutputFormat::Svg => Ok(render_wardley_svg(d, opts, None)?.svg),
+                OutputFormat::Html => render_wardley_html(d, opts, None),
+                _ => unreachable!(),
+            },
+            DiagramDocument::EventModel(d) => match format {
+                OutputFormat::Svg => Ok(render_event_model_svg(d, opts, None)?.svg),
+                OutputFormat::Html => render_event_model_html(d, opts, None),
+                _ => unreachable!(),
+            },
+            DiagramDocument::Deployment(d) => match format {
+                OutputFormat::Svg => Ok(render_deployment_svg(d, opts, None)?.svg),
+                OutputFormat::Html => render_deployment_html(d, opts, None),
+                _ => unreachable!(),
+            },
+            DiagramDocument::Pert(d) => match format {
+                OutputFormat::Svg => Ok(render_pert_svg(d, opts, None)?.svg),
+                OutputFormat::Html => render_pert_html(d, opts, None),
+                _ => unreachable!(),
+            },
+            DiagramDocument::ServiceBlueprint(d) => match format {
+                OutputFormat::Svg => Ok(render_service_blueprint_svg(d, opts, None)?.svg),
+                OutputFormat::Html => render_service_blueprint_html(d, opts, None),
+                _ => unreachable!(),
+            },
+            DiagramDocument::Fishbone(d) => match format {
+                OutputFormat::Svg => Ok(render_fishbone_svg(d, opts)?.svg),
+                OutputFormat::Html => render_fishbone_html(d, opts),
+                _ => unreachable!(),
+            },
+            DiagramDocument::Traceability(d) => match format {
+                OutputFormat::Svg => Ok(render_traceability_svg(d, opts)?.svg),
+                OutputFormat::Html => render_traceability_html(d, opts),
+                _ => unreachable!(),
+            },
+            DiagramDocument::SecurityMatrix(d) => match format {
+                OutputFormat::Svg => Ok(render_security_matrix_svg(d, opts)?.svg),
+                OutputFormat::Html => render_security_matrix_html(d, opts),
+                _ => unreachable!(),
+            },
+            DiagramDocument::Kanban(d) => match format {
+                OutputFormat::Svg => Ok(render_kanban_svg(d, opts)?.svg),
+                OutputFormat::Html => render_kanban_html(d, opts),
+                _ => unreachable!(),
+            },
+            DiagramDocument::Loop(d) => match format {
+                OutputFormat::Svg => Ok(render_loop_svg(d, opts)?.svg),
+                OutputFormat::Html => render_loop_html(d, opts),
+                _ => unreachable!(),
+            },
+            DiagramDocument::Waterfall(d) => match format {
+                OutputFormat::Svg => Ok(render_waterfall_svg(d, opts)?.svg),
+                OutputFormat::Html => render_waterfall_html(d, opts),
+                _ => unreachable!(),
+            },
+            DiagramDocument::Radar(d) => match format {
+                OutputFormat::Svg => Ok(render_radar_svg(d, opts)?.svg),
+                OutputFormat::Html => render_radar_html(d, opts),
+                _ => unreachable!(),
+            },
+            DiagramDocument::Heatmap(d) => match format {
+                OutputFormat::Svg => Ok(render_heatmap_svg(d, opts)?.svg),
+                OutputFormat::Html => render_heatmap_html(d, opts),
+                _ => unreachable!(),
+            },
+            DiagramDocument::TreemapFunnel(d) => match format {
+                OutputFormat::Svg => Ok(render_treemap_funnel_svg(d, opts)?.svg),
+                OutputFormat::Html => render_treemap_funnel_html(d, opts),
+                _ => unreachable!(),
+            },
         }
     }
 
@@ -567,6 +757,18 @@ impl DiagramDocument {
             DiagramDocument::Packet(d) => ("packet", render_packet_svg(d, None)?),
             DiagramDocument::XyChart(d) => ("xychart", render_xychart_svg(d, None)?),
             DiagramDocument::Pie(d) => ("pie", render_pie_svg(d, None)?),
+            DiagramDocument::Wardley(d) => ("wardley", render_wardley_svg(d, None, None)?),
+            DiagramDocument::EventModel(d) => ("eventmodel", render_event_model_svg(d, None, None)?),
+            DiagramDocument::ServiceBlueprint(d) => ("blueprint", render_service_blueprint_svg(d, None, None)?),
+            DiagramDocument::Fishbone(d) => ("fishbone", render_fishbone_svg(d, None)?),
+            DiagramDocument::Traceability(d) => ("traceability", render_traceability_svg(d, None)?),
+            DiagramDocument::SecurityMatrix(d) => ("matrix", render_security_matrix_svg(d, None)?),
+            DiagramDocument::Kanban(d) => ("kanban", render_kanban_svg(d, None)?),
+            DiagramDocument::Loop(d) => ("loop", render_loop_svg(d, None)?),
+            DiagramDocument::Waterfall(d) => ("waterfall", render_waterfall_svg(d, None)?),
+            DiagramDocument::Radar(d) => ("radar", render_radar_svg(d, None)?),
+            DiagramDocument::Heatmap(d) => ("heatmap", render_heatmap_svg(d, None)?),
+            DiagramDocument::TreemapFunnel(d) => ("treemap", render_treemap_funnel_svg(d, None)?),
             _ => unreachable!(),
         };
         let rec = recommend_non_graph_presentation(kind, built.width, built.height, rec_opts);
@@ -606,6 +808,22 @@ impl DiagramDocument {
             }
             DiagramDocument::Delta(d) => {
                 let (rec, svgs) = recommend_graph_presentation_with_svgs(&d.section, rec_opts)?;
+                let winner = svgs
+                    .into_iter()
+                    .find(|(id, _)| id == &rec.recommended.id)
+                    .map(|(_, svg)| svg);
+                Ok((rec, winner))
+            }
+            DiagramDocument::Deployment(d) => {
+                let (rec, svgs) = recommend_graph_presentation_with_svgs(&d.to_section(), rec_opts)?;
+                let winner = svgs
+                    .into_iter()
+                    .find(|(id, _)| id == &rec.recommended.id)
+                    .map(|(_, svg)| svg);
+                Ok((rec, winner))
+            }
+            DiagramDocument::Pert(d) => {
+                let (rec, svgs) = recommend_graph_presentation_with_svgs(&d.to_section(), rec_opts)?;
                 let winner = svgs
                     .into_iter()
                     .find(|(id, _)| id == &rec.recommended.id)
@@ -656,6 +874,12 @@ impl DiagramDocument {
             }
             DiagramDocument::Delta(d) => {
                 recommend_graph_presentation_with_svgs(&d.section, rec_opts)?
+            }
+            DiagramDocument::Deployment(d) => {
+                recommend_graph_presentation_with_svgs(&d.to_section(), rec_opts)?
+            }
+            DiagramDocument::Pert(d) => {
+                recommend_graph_presentation_with_svgs(&d.to_section(), rec_opts)?
             }
             other => {
                 let (rec, built) = other.recommend_non_graph_with_svg(rec_opts)?;

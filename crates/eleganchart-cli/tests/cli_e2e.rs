@@ -31,7 +31,9 @@ fn cli_presets_json_works() {
     let stdout = String::from_utf8(out.stdout).unwrap();
     let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     let presets = v["presets"].as_array().unwrap();
-    assert_eq!(presets.len(), 15);
+    assert_eq!(presets.len(), 19);
+    assert!(stdout.contains("terminal"));
+    assert!(stdout.contains("editorial-focus"));
     assert!(stdout.contains("spec-bands"));
     assert!(stdout.contains("pattern-ink"));
     assert!(stdout.contains("c4"));
@@ -406,6 +408,22 @@ fn cli_help_lists_formats_and_subcommand() {
         "packet-beta",
         "xychart-beta",
         "pie",
+        "wardleyMap",
+        "eventModel",
+        "deployment",
+        "pert",
+        "serviceBlueprint",
+        "fishbone",
+        "traceability",
+        "securityMatrix",
+        "kanban",
+        "flywheel",
+        "waterfall",
+        "radarChart",
+        "heatmap",
+        "unitGrid",
+        "treemap",
+        "funnel",
         "drafftink",
         "drawio",
         "png",
@@ -429,7 +447,7 @@ fn cli_formats_json_and_all_examples_render_to_svg() {
     assert_eq!(v["inputFormats"].as_array().unwrap().len(), 7);
     assert_eq!(v["outputFormats"].as_array().unwrap().len(), 8);
     let examples = v["examples"].as_array().unwrap();
-    assert!(examples.len() >= 12);
+    assert!(examples.len() >= 28);
 
     for ex in examples {
         let name = ex["name"].as_str().unwrap();

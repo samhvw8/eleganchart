@@ -1,4 +1,5 @@
 pub mod ascii;
+pub mod charts;
 pub mod delta;
 pub mod document;
 pub mod drafftink;
@@ -11,6 +12,7 @@ pub mod gantt;
 pub mod gitgraph;
 pub mod packet;
 mod parse_util;
+pub mod process;
 pub mod profiles;
 pub mod quadrant;
 pub mod recommend;
@@ -19,6 +21,7 @@ pub mod sankey;
 pub mod sequence;
 mod svg_util;
 pub mod swimlane;
+pub mod systems;
 pub mod timeline;
 pub mod xychart;
 
@@ -62,13 +65,55 @@ pub use packet::{
     parse_json_packet, parse_mermaid_packet, render_packet_excalidraw, render_packet_html,
     render_packet_svg, PacketDiagram, PacketField,
 };
+pub use charts::{
+    build_heatmap_excalidraw_doc, build_radar_excalidraw_doc, build_treemap_funnel_excalidraw_doc,
+    build_waterfall_excalidraw_doc, parse_json_heatmap, parse_json_radar,
+    parse_json_treemap_funnel, parse_json_waterfall, parse_mermaid_funnel, parse_mermaid_heatmap,
+    parse_mermaid_radar, parse_mermaid_treemap, parse_mermaid_unitgrid, parse_mermaid_waterfall,
+    render_heatmap_excalidraw, render_heatmap_html, render_heatmap_svg, render_radar_excalidraw,
+    render_radar_html, render_radar_svg, render_treemap_funnel_excalidraw,
+    render_treemap_funnel_html, render_treemap_funnel_svg, render_waterfall_excalidraw,
+    render_waterfall_html, render_waterfall_svg, ChartItem, HeatmapDiagram, HeatmapMode,
+    HeatmapRow, RadarDiagram, RadarSeries, TreemapFunnelDiagram, TreemapFunnelKind, UnitGridItem,
+    WaterfallDiagram, WaterfallStep, WaterfallStepKind,
+};
+pub use process::{
+    build_fishbone_excalidraw_doc, build_kanban_excalidraw_doc, build_loop_excalidraw_doc,
+    build_security_matrix_excalidraw_doc, build_traceability_excalidraw_doc, parse_json_fishbone,
+    parse_json_kanban, parse_json_loop, parse_json_security_matrix, parse_json_traceability,
+    parse_mermaid_fishbone, parse_mermaid_kanban, parse_mermaid_loop,
+    parse_mermaid_security_matrix, parse_mermaid_traceability, render_fishbone_excalidraw,
+    render_fishbone_html, render_fishbone_svg, render_kanban_excalidraw, render_kanban_html,
+    render_kanban_svg, render_loop_excalidraw, render_loop_html, render_loop_svg,
+    render_security_matrix_excalidraw, render_security_matrix_html, render_security_matrix_svg,
+    render_traceability_excalidraw, render_traceability_html, render_traceability_svg,
+    FishboneCategory, FishboneCause, FishboneDiagram, KanbanCard, KanbanColumn, KanbanDiagram,
+    LoopDiagram, LoopEdge, LoopHub, LoopStep, MatrixPermission, SecurityMatrixDiagram,
+    SecurityMatrixRow, TraceabilityColumn, TraceabilityDiagram, TraceabilityEdge,
+    TraceabilityItem,
+};
 pub use profiles::{
     builtin_preset, builtin_presets, builtin_profile, builtin_profile_names,
     parse_theme_profile_json, resolve_edge_style, resolve_layout_density, resolve_layout_mode,
     resolve_layout_option, resolve_motion_mode, resolve_presentation_target,
     resolve_render_options, DiagramPreset, EdgeStyle, LayoutDensity, LayoutMode, LayoutOption,
     MotionMode, PresentationTarget, ProfileSpec, RenderOptions, ResolvedRenderOptions, ThemeMode,
-    ThemeProfile, ThemeTokens,
+    ThemeProfile, ThemeTokens, SERIES_PALETTE_DARK, SERIES_PALETTE_LIGHT,
+};
+pub use systems::{
+    build_deployment_excalidraw_doc, build_event_model_excalidraw_doc, build_pert_excalidraw_doc,
+    build_service_blueprint_excalidraw_doc, build_wardley_excalidraw_doc, parse_json_deployment,
+    parse_json_event_model, parse_json_pert, parse_json_service_blueprint, parse_json_wardley,
+    parse_mermaid_deployment, parse_mermaid_event_model, parse_mermaid_pert,
+    parse_mermaid_service_blueprint, parse_mermaid_wardley, render_deployment_excalidraw,
+    render_deployment_html, render_deployment_svg, render_event_model_excalidraw,
+    render_event_model_html, render_event_model_svg, render_pert_excalidraw, render_pert_html,
+    render_pert_svg, render_service_blueprint_excalidraw, render_service_blueprint_html,
+    render_service_blueprint_svg, render_wardley_excalidraw, render_wardley_html,
+    render_wardley_svg, BlueprintLayer, DeploymentDiagram, DeploymentEdge, DeploymentNode,
+    EventModelDiagram, EventModelEdge, EventModelLaneKind, EventModelNode, PertDiagram, PertEdge,
+    PertTask, ServiceBlueprintDiagram, ServiceBlueprintEdge, ServiceBlueprintNode, WardleyDiagram,
+    WardleyEdge, WardleyNode, WardleyStage,
 };
 pub use quadrant::{
     parse_json_quadrant, parse_mermaid_quadrant, render_quadrant_excalidraw, render_quadrant_html,

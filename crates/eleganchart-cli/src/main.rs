@@ -22,8 +22,8 @@ fn usage() -> String {
 
 Usage:
   eleganchart render <file|-> [options]     Auto-detect input (.mmd, .json, .dot, .d2, .puml, .excalidraw)
-  eleganchart mermaid <file|-> [options]    Render Mermaid / DSL diagram (15 families)
-  eleganchart json <file|-> [options]       Render typed IR JSON (15 families)
+  eleganchart mermaid <file|-> [options]    Render Mermaid / DSL diagram (29 families)
+  eleganchart json <file|-> [options]       Render typed IR JSON (29 families)
   eleganchart formats [name] [--json]       List supported formats & print starter example for [name]
   eleganchart recommend <file|-> [options]  Score & rank layout/style variants with dimensions & CLI flags
   eleganchart compare <file|-> [options]    Generate self-contained interactive HTML variant picker
@@ -35,11 +35,14 @@ Supported Formats:
   Inputs (--from):
     auto (default), mermaid, json, dot, d2, puml, excalidraw
     Formal pipelines: tla (.tla + .cfg + .view.json|.mjs), lean (.lean + Theorem)
-  Diagram families (15):
+  Diagram families (29):
     Graph / C4 / State : flowchart, stateDiagram-v2, patternmap, mindmap (+ JSON section, page)
-    Specs & Flows      : sequenceDiagram, erDiagram, classDiagram, swimlane, deltaDiagram / %% diff:
+    Systems & Arch     : wardleyMap, eventModel, deployment, pert, serviceBlueprint
+    Specs & Process    : sequenceDiagram, erDiagram, classDiagram, swimlane, deltaDiagram / %% diff:,
+                         fishbone, traceability, securityMatrix, kanban / storyMap, loop / flywheel
     Planning & Charts  : timeline, layers (JSON), gantt, sankey-beta, quadrantChart, gitGraph,
-                         packet-beta, xychart-beta, pie
+                         packet-beta, xychart-beta, pie, waterfall, radarChart, heatmap, unitGrid,
+                         treemap, funnel / pyramid
   Outputs (--format):
     svg (default), html, png, excalidraw, drafftink, drawio, text, ascii
 
@@ -408,6 +411,134 @@ fn builtin_format_examples() -> Vec<FormatExample> {
             command: "eleganchart formats puml | eleganchart render - --from puml --out seq-puml.svg",
             source: "@startuml\ntitle Payment Sequence\nautonumber\nactor Buyer as u\nparticipant \"API\" as api\ndatabase \"Ledger\" as db\nu -> api : POST /checkout\nactivate api\napi -> db : INSERT tx\ndb --> api : ok\napi --> u : 200 Confirmed\ndeactivate api\n@enduml\n",
         },
+        FormatExample {
+            name: "wardley",
+            from: "mermaid",
+            family: "wardley",
+            description: "Wardley value-chain evolution map (wardleyMap / wardley)",
+            command: "eleganchart formats wardley | eleganchart render - --out wardley.svg",
+            source: "wardleyMap\n  title Cloud Platform Strategy\n  anchor \"End User\" [0.95]\n  component \"Web Portal\" [0.82, 0.60]\n  component \"Auth Engine\" [0.65, 0.35] inertia\n  component Compute [0.30, 0.72]\n  evolve \"Auth Engine\" -> 0.68\n  End User -> Web Portal\n  Web Portal -> Auth Engine\n  Auth Engine -.-> Compute : hosts\n",
+        },
+        FormatExample {
+            name: "eventmodel",
+            from: "mermaid",
+            family: "eventmodel",
+            description: "Event Modeling slices across UI/Command/Event/View/Automation lanes",
+            command: "eleganchart formats eventmodel | eleganchart render - --out eventmodel.svg",
+            source: "eventModel\n  title Order Checkout Event Model\n  slice \"Place Order\" {\n    ui cart[Cart Screen]\n    cmd place[PlaceOrder]\n    event placed[OrderPlaced]\n    view summary[Order Summary]\n    auto notify[Send Receipt]\n    cart -> place : submit\n    place -> placed : emit\n    placed -> summary : project\n    placed -> notify : trigger\n  }\n",
+        },
+        FormatExample {
+            name: "deployment",
+            from: "mermaid",
+            family: "deployment",
+            description: "Deployment topology with zones, hosts, replicas & ports (deployment)",
+            command: "eleganchart formats deployment | eleganchart render - --preset terminal --out deployment.svg",
+            source: "deployment LR\n  title Multi-Region Checkout Deployment\n  zone \"AWS VPC\" {\n    host \"Edge Cluster\" {\n      artifact gw \"API Gateway\" [replicas:3] [port:443]\n      api[Core API x2 :8080]\n    }\n    host \"Data Tier\" {\n      pg[(Postgres x2 :5432)]\n    }\n  }\n  gw --> api : gRPC :8080\n  api --> pg : TLS :5432\n",
+        },
+        FormatExample {
+            name: "pert",
+            from: "mermaid",
+            family: "pert",
+            description: "Schedule Network / PERT with exact CPM critical path & float (pert)",
+            command: "eleganchart formats pert | eleganchart render - --out pert.svg",
+            source: "pert LR\n  title Launch Schedule\n  task A \"API Spec\" 3d\n  task B \"Backend\" 4d after A\n  task C \"Docs\" 2d after A\n  task D \"Launch\" 1d after B, C\n",
+        },
+        FormatExample {
+            name: "blueprint",
+            from: "mermaid",
+            family: "blueprint",
+            description: "Service Blueprint across customer, frontstage, backstage & fail points",
+            command: "eleganchart formats blueprint | eleganchart render - --out blueprint.svg",
+            source: "serviceBlueprint\n  title Clinic Visit Experience\n  stage \"Check-in\" {\n    evidence \"Lobby Kiosk\"\n    customer c1 \"Scan QR Code\"\n    frontstage f1 \"Greet & Verify ID\"\n    backstage b1 \"Pull Patient Record\"\n    support s1 \"EHR Database\"\n    fail f1\n  }\n  stage \"Consult\" {\n    evidence \"Exam Room\"\n    customer c2 \"Describe Symptoms\"\n    frontstage f2 \"Run Exam\"\n    backstage b2 \"Update Chart\"\n    support s2 \"Lab Gateway\"\n  }\n  c1 -> c2 : walk in\n  f1 -> b1 : lookup\n",
+        },
+        FormatExample {
+            name: "fishbone",
+            from: "mermaid",
+            family: "fishbone",
+            description: "Ishikawa root-cause fishbone spine & ribs (fishbone / ishikawa)",
+            command: "eleganchart formats fishbone | eleganchart render - --out fishbone.svg",
+            source: "ishikawa\n  title Checkout Latency Investigation\n  effect \"High P99 Latency\"\n  category \"Database\" { \"Lock contention\", \"Missing composite index\" }\n  category \"Network\": Cross-AZ hops, TLS handshake overhead\n  category \"Application\"\n    - N+1 ORM queries\n    - GC pause spikes\n  category \"Infrastructure\" { \"CPU throttling on pods\" }\n",
+        },
+        FormatExample {
+            name: "traceability",
+            from: "mermaid",
+            family: "traceability",
+            description: "Requirement -> Design -> Test traceability with gap detection",
+            command: "eleganchart formats traceability | eleganchart render - --out traceability.svg",
+            source: "traceability\n  title Auth & Rate-Limit Traceability\n  column \"Requirements\" {\n    REQ-1 \"Rate Limit\"\n    REQ-2 \"Audit Trail\"\n  }\n  column \"Design\" {\n    DES-1 \"Token Bucket\"\n    DES-2 \"Event Sink\"\n  }\n  column \"Tests\" {\n    TST-1 \"Burst E2E\"\n  }\n  REQ-1 -> DES-1\n  REQ-2 -> DES-2\n  DES-1 -> TST-1\n",
+        },
+        FormatExample {
+            name: "matrix",
+            from: "mermaid",
+            family: "matrix",
+            description: "Role-by-component security & RBAC permissions matrix (securityMatrix)",
+            command: "eleganchart formats matrix | eleganchart render - --out matrix.svg",
+            source: "securityMatrix\n  title Platform RBAC Matrix\n  roles: Viewer, Operator, Security, Admin\n  group \"Edge\"\n  Component \"API Gateway\": R, RW, AUDIT, ADMIN\n  Component \"WAF Rules\": R, -, RW, ADMIN\n  group \"Data\"\n  Component \"Secrets Vault\": DENY, R, AUDIT, RWX\n",
+        },
+        FormatExample {
+            name: "kanban",
+            from: "mermaid",
+            family: "kanban",
+            description: "Kanban & Story Map board with WIP limits & release cut lines",
+            command: "eleganchart formats kanban | eleganchart render - --out kanban.svg",
+            source: "kanban\n  title Q3 Platform Delivery\n  column \"Todo\" [wip:3] {\n    K-1 \"Schema migration\" [tag:db] [owner:sam]\n    --- Release v1.0 ---\n    K-2 \"Multi-region failover\" [tag:infra] [blocked]\n  }\n  column \"Doing\" [wip:1] {\n    K-3 \"Rate limiter\" [tag:edge] [owner:lin]\n  }\n  column \"Done\" {\n    K-4 \"Canary rollback\" [tag:ops]\n  }\n",
+        },
+        FormatExample {
+            name: "loop",
+            from: "mermaid",
+            family: "loop",
+            description: "Reinforcing flywheel / feedback loop around central hub (loop / flywheel)",
+            command: "eleganchart formats loop | eleganchart render - --out loop.svg",
+            source: "flywheel\n  title Product Growth Flywheel\n  hub \"Compounding Value\" | \"Self-reinforcing\"\n  1 \"Acquire\" ->|converts| \"Activate\"\n  \"Activate\" ->|delivers| \"Retain\"\n  \"Retain\" ->|refers| \"Acquire\"\n",
+        },
+        FormatExample {
+            name: "waterfall",
+            from: "mermaid",
+            family: "waterfall",
+            description: "Signed waterfall bridge chart (waterfall)",
+            command: "eleganchart formats waterfall | eleganchart render - --out waterfall.svg",
+            source: "waterfall\n  title Annual Recurring Revenue Bridge\n  unit: \"$M\"\n  start \"Opening ARR\" 120\n  add \"New Logos\" 48\n  + \"Expansion\" 26\n  sub \"Churn\" 18\n  total \"Closing ARR\"\n",
+        },
+        FormatExample {
+            name: "radar",
+            from: "mermaid",
+            family: "radar",
+            description: "Multi-series spider / radar scoring chart (radarChart / radar)",
+            command: "eleganchart formats radar | eleganchart render - --out radar.svg",
+            source: "radarChart\n  title \"Diagram Engine Benchmark\"\n  axis [\"Latency\", \"Cost\", \"Scale\", \"Safety\", \"DX\"]\n  max: 10\n  series \"eleganchart\" [9, 10, 9, 10, 9]\n  series \"Default Mermaid\" [4, 7, 5, 3, 6]\n",
+        },
+        FormatExample {
+            name: "heatmap",
+            from: "mermaid",
+            family: "heatmap",
+            description: "2D numeric intensity heatmap with auto-contrast labels (heatmap)",
+            command: "eleganchart formats heatmap | eleganchart render - --out heatmap.svg",
+            source: "heatmap\n  title \"Weekly Error Rate\"\n  x: [Mon, Tue, Wed, Thu, Fri]\n  min: 0\n  max: 100\n  row \"API\" [12, 45, 78, 34, 19]\n  row \"Worker\" [5, 22, 91, 60, 41]\n",
+        },
+        FormatExample {
+            name: "unitgrid",
+            from: "mermaid",
+            family: "heatmap",
+            description: "10x10 100-square waffle unit grid (unitGrid)",
+            command: "eleganchart formats unitgrid | eleganchart render - --out unitgrid.svg",
+            source: "unitGrid\n  title \"Migration Progress\"\n  total: 100\n  item \"Migrated\" 68\n  item \"Pending\" 24\n  item \"Blocked\" 8\n",
+        },
+        FormatExample {
+            name: "treemap",
+            from: "mermaid",
+            family: "treemap",
+            description: "Squarified proportional treemap with grouped categories (treemap)",
+            command: "eleganchart formats treemap | eleganchart render - --out treemap.svg",
+            source: "treemap\n  title \"Storage Footprint\"\n  unit: \"TB\"\n  group \"Relational\" { \"Postgres OLTP\" 42, \"Read Replicas\" 18 }\n  \"ClickHouse\" 28\n  \"Object Store\" 12\n",
+        },
+        FormatExample {
+            name: "funnel",
+            from: "mermaid",
+            family: "treemap",
+            description: "Centered conversion funnel & pyramid stages (funnel / pyramid)",
+            command: "eleganchart formats funnel | eleganchart render - --out funnel.svg",
+            source: "funnel\n  title \"CLI Adoption Funnel\"\n  \"Visited Docs\" 10000\n  \"Opened Workbench\" 4200\n  \"Rendered SVG\" 2850\n  \"Exported\" 1400\n",
+        },
     ]
 }
 
@@ -455,6 +586,21 @@ fn run_formats(rest: &[String]) -> Result<i32, String> {
         "packet (packet-beta)",
         "xychart (xychart-beta)",
         "pie",
+        "wardley (wardleyMap)",
+        "eventmodel (eventModel)",
+        "deployment",
+        "pert (scheduleNetwork)",
+        "blueprint (serviceBlueprint)",
+        "fishbone (ishikawa)",
+        "traceability",
+        "matrix (securityMatrix / rbacMatrix)",
+        "kanban (storyMap)",
+        "loop (flywheel)",
+        "waterfall",
+        "radar (radarChart)",
+        "heatmap",
+        "unitgrid (10x10 unitGrid)",
+        "treemap (treemap / funnel / pyramid)",
     ];
     let output_formats = [
         "svg",

@@ -134,14 +134,35 @@ function loadInitialState(): AppState {
   return base;
 }
 
-const RAIL_META: Record<string, { short: string; range: string }> = {
-  "Pattern & Concept Atlas": { short: "01 ATLAS", range: "01 — 04 ATLAS" },
-  "Architecture & C4": { short: "05 C4", range: "05 — 09 STACK" },
-  "Statecharts, Flows & Swimlanes": { short: "10 SAGA", range: "10 — 13 FLOW" },
-  "Sequence, ER & UML": { short: "14 SEQ", range: "14 — 16 SCHEMA" },
-  "Planning, Data & Systems": { short: "17 DATA", range: "17 — 24 CHARTS" },
-  "Importers (D2, DOT, PlantUML)": { short: "25 DSL", range: "25 — 27 IMPORT" },
+const RAIL_META: Record<string, { short: string; label: string }> = {
+  "Pattern & Concept Atlas": { short: "ATLAS", label: "ATLAS" },
+  "Architecture & C4": { short: "C4", label: "STACK" },
+  "Statecharts, Flows & Swimlanes": { short: "FLOW", label: "FLOW" },
+  "Sequence, ER & UML": { short: "SEQ", label: "SCHEMA" },
+  "Planning, Data & Systems": { short: "DATA", label: "CHARTS" },
+  "Importers (D2, DOT, PlantUML)": { short: "DSL", label: "IMPORT" },
 };
+
+function getGroupRange(grp: string): { short: string; range: string } {
+  const firstIdx = EXAMPLES.findIndex((ex) => ex.group === grp);
+  let lastIdx = firstIdx;
+  for (let i = EXAMPLES.length - 1; i >= 0; i--) {
+    if (EXAMPLES[i].group === grp) {
+      lastIdx = i;
+      break;
+    }
+  }
+  const meta = RAIL_META[grp] ?? {
+    short: grp.slice(0, 6).toUpperCase(),
+    label: grp.slice(0, 8).toUpperCase(),
+  };
+  const start = String(Math.max(1, firstIdx + 1)).padStart(2, "0");
+  const end = String(Math.max(1, lastIdx + 1)).padStart(2, "0");
+  return {
+    short: `${start} ${meta.short}`,
+    range: `${start} — ${end} ${meta.label}`,
+  };
+}
 
 const state = loadInitialState();
 let lastValidSvg = "";
@@ -435,7 +456,7 @@ function getGroupedExamples(): Array<[string, typeof EXAMPLES]> {
 function ensureShoulderRail(): void {
   if (el.shoulderRail.childElementCount > 0) return;
   for (const [grp, items] of getGroupedExamples()) {
-    const meta = RAIL_META[grp] ?? { short: grp.slice(0, 8).toUpperCase(), range: grp.toUpperCase() };
+    const meta = getGroupRange(grp);
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "rail-tab";
@@ -456,8 +477,8 @@ function updateLexiconChrome(): void {
   const active = idx >= 0 ? EXAMPLES[idx] : EXAMPLES[0];
   const plateNum = String(idx >= 0 ? idx + 1 : 1).padStart(2, "0");
   const totalStr = String(EXAMPLES.length).padStart(2, "0");
-  const meta = RAIL_META[active.group];
-  const rangeText = meta ? meta.range : active.group.toUpperCase();
+  const meta = getGroupRange(active.group);
+  const rangeText = meta.range;
   el.guideWords.textContent = importedLabel
     ? `IMPORT · ${importedLabel.toUpperCase()}`
     : `${rangeText} · PLATE ${plateNum} / ${totalStr}`;

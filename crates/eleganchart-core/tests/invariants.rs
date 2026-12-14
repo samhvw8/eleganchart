@@ -946,7 +946,7 @@ fn mindmap_and_patternmap_graph_invariants() {
     assert_eq!((col, pierce, pp, pn, drop), (0, 0, 0, 0, 0));
 
     // 2. Alexander pattern semi-lattice (Concept Atlas + Organic Ink)
-    assert_eq!(eleganchart_core::builtin_presets().len(), 15);
+    assert_eq!(eleganchart_core::builtin_presets().len(), 19);
     let alex_raw = fs::read_to_string(repo_root().join("examples/pattern-alexander.mmd")).unwrap();
     let DiagramDocument::Section(alex_sec) = parse_mermaid_any(&alex_raw, None).unwrap() else {
         panic!("Expected graph");

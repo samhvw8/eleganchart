@@ -138,6 +138,93 @@ export const EXAMPLES: StarterExample[] = [
     layout: "auto",
     source: cloudPlatformLayersRaw,
   },
+  {
+    id: "deployment",
+    group: "Architecture & C4",
+    label: "Multi-Region Cloud Topology (Deployment · Terminal)",
+    from: "mermaid",
+    preset: "terminal",
+    layout: "auto",
+    source: `deployment LR
+  title Multi-Region Checkout Deployment
+  zone "AWS VPC" {
+    host "Edge Cluster" {
+      artifact gw "API Gateway" [replicas:3] [port:443]
+      api[Core API x2 :8080]
+    }
+    host "Data Tier" {
+      pg[(Postgres x2 :5432)]
+    }
+  }
+  gw --> api : gRPC :8080
+  api --> pg : TLS :5432`,
+  },
+  {
+    id: "eventmodel",
+    group: "Architecture & C4",
+    label: "Order Checkout Slices (Event Model)",
+    from: "mermaid",
+    preset: "editorial-cool",
+    layout: "auto",
+    source: `eventModel
+  title Order Checkout Event Model
+  slice "Place Order" {
+    ui cart[Cart Screen]
+    cmd place[PlaceOrder]
+    event placed[OrderPlaced]
+    view summary[Order Summary]
+    auto notify[Send Receipt]
+    cart -> place : submit
+    place -> placed : emit
+    placed -> summary : project
+    placed -> notify : trigger
+  }`,
+  },
+  {
+    id: "wardley",
+    group: "Architecture & C4",
+    label: "Cloud Platform Evolution (Wardley Map)",
+    from: "mermaid",
+    preset: "editorial-focus",
+    layout: "auto",
+    source: `wardleyMap
+  title Cloud Platform Strategy
+  anchor "End User" [0.95]
+  component "Web Portal" [0.82, 0.60]
+  component "Auth Engine" [0.65, 0.35] inertia
+  component Compute [0.30, 0.72]
+  evolve "Auth Engine" -> 0.68
+  End User -> Web Portal
+  Web Portal -> Auth Engine
+  Auth Engine -.-> Compute : hosts`,
+  },
+  {
+    id: "blueprint",
+    group: "Architecture & C4",
+    label: "Clinic Visit Channels (Service Blueprint)",
+    from: "mermaid",
+    preset: "report",
+    layout: "auto",
+    source: `serviceBlueprint
+  title Clinic Visit Experience
+  stage "Check-in" {
+    evidence "Lobby Kiosk"
+    customer c1 "Scan QR Code"
+    frontstage f1 "Greet & Verify ID"
+    backstage b1 "Pull Patient Record"
+    support s1 "EHR Database"
+    fail f1
+  }
+  stage "Consult" {
+    evidence "Exam Room"
+    customer c2 "Describe Symptoms"
+    frontstage f2 "Run Exam"
+    backstage b2 "Update Chart"
+    support s2 "Lab Gateway"
+  }
+  c1 -> c2 : walk in
+  f1 -> b1 : lookup`,
+  },
 
   // 3. Statecharts, Flows & Swimlanes
   {
@@ -175,6 +262,98 @@ export const EXAMPLES: StarterExample[] = [
     preset: "report",
     layout: "flow",
     source: pipelineRaw,
+  },
+  {
+    id: "fishbone",
+    group: "Statecharts, Flows & Swimlanes",
+    label: "Latency Root-Cause Bones (Fishbone)",
+    from: "mermaid",
+    preset: "editorial-cool",
+    layout: "auto",
+    source: `ishikawa
+  title Checkout Latency Investigation
+  effect "High P99 Latency"
+  category "Database" { "Lock contention", "Missing composite index" }
+  category "Network": Cross-AZ hops, TLS handshake overhead
+  category "Application"
+    - N+1 ORM queries
+    - GC pause spikes
+  category "Infrastructure" { "CPU throttling on pods" }`,
+  },
+  {
+    id: "traceability",
+    group: "Statecharts, Flows & Swimlanes",
+    label: "Requirement Verification Links (Traceability)",
+    from: "mermaid",
+    preset: "formal",
+    layout: "auto",
+    source: `traceability
+  title Auth & Rate-Limit Traceability
+  column "Requirements" {
+    REQ-1 "Rate Limit"
+    REQ-2 "Audit Trail"
+  }
+  column "Design" {
+    DES-1 "Token Bucket"
+    DES-2 "Event Sink"
+  }
+  column "Tests" {
+    TST-1 "Burst E2E"
+  }
+  REQ-1 -> DES-1
+  REQ-2 -> DES-2
+  DES-1 -> TST-1`,
+  },
+  {
+    id: "security-matrix",
+    group: "Statecharts, Flows & Swimlanes",
+    label: "Platform RBAC Permissions (Security Matrix)",
+    from: "mermaid",
+    preset: "graphite",
+    layout: "auto",
+    source: `securityMatrix
+  title Platform RBAC Matrix
+  roles: Viewer, Operator, Security, Admin
+  group "Edge"
+  Component "API Gateway": R, RW, AUDIT, ADMIN
+  Component "WAF Rules": R, -, RW, ADMIN
+  group "Data"
+  Component "Secrets Vault": DENY, R, AUDIT, RWX`,
+  },
+  {
+    id: "kanban",
+    group: "Statecharts, Flows & Swimlanes",
+    label: "Q3 Delivery WIP Board (Kanban)",
+    from: "mermaid",
+    preset: "c4",
+    layout: "auto",
+    source: `kanban
+  title Q3 Platform Delivery
+  column "Todo" [wip:3] {
+    K-1 "Schema migration" [tag:db] [owner:sam]
+    --- Release v1.0 ---
+    K-2 "Multi-region failover" [tag:infra] [blocked]
+  }
+  column "Doing" [wip:1] {
+    K-3 "Rate limiter" [tag:edge] [owner:lin]
+  }
+  column "Done" {
+    K-4 "Canary rollback" [tag:ops]
+  }`,
+  },
+  {
+    id: "loop",
+    group: "Statecharts, Flows & Swimlanes",
+    label: "Product Growth Flywheel (Loop)",
+    from: "mermaid",
+    preset: "editorial-focus",
+    layout: "auto",
+    source: `flywheel
+  title Product Growth Flywheel
+  hub "Compounding Value" | "Self-reinforcing"
+  1 "Acquire" ->|converts| "Activate"
+  "Activate" ->|delivers| "Retain"
+  "Retain" ->|refers| "Acquire"`,
   },
 
   // 4. Sequence, ER & UML
@@ -278,6 +457,107 @@ export const EXAMPLES: StarterExample[] = [
     preset: "report",
     layout: "auto",
     source: trafficPieRaw,
+  },
+  {
+    id: "pert",
+    group: "Planning, Data & Systems",
+    label: "Launch Critical Path Network (PERT · Graphite)",
+    from: "mermaid",
+    preset: "graphite",
+    layout: "auto",
+    source: `pert LR
+  title Launch Schedule
+  task A "API Spec" 3d
+  task B "Backend" 4d after A
+  task C "Docs" 2d after A
+  task D "Launch" 1d after B, C`,
+  },
+  {
+    id: "waterfall",
+    group: "Planning, Data & Systems",
+    label: "Annual Recurring Revenue Bridge (Waterfall)",
+    from: "mermaid",
+    preset: "slides",
+    layout: "auto",
+    source: `waterfall
+  title Annual Recurring Revenue Bridge
+  unit: "$M"
+  start "Opening ARR" 120
+  add "New Logos" 48
+  + "Expansion" 26
+  sub "Churn" 18
+  total "Closing ARR"`,
+  },
+  {
+    id: "radar",
+    group: "Planning, Data & Systems",
+    label: "Diagram Engine Benchmark (Radar)",
+    from: "mermaid",
+    preset: "editorial-cool",
+    layout: "auto",
+    source: `radarChart
+  title "Diagram Engine Benchmark"
+  axis ["Latency", "Cost", "Scale", "Safety", "DX"]
+  max: 10
+  series "eleganchart" [9, 10, 9, 10, 9]
+  series "Default Mermaid" [4, 7, 5, 3, 6]`,
+  },
+  {
+    id: "heatmap",
+    group: "Planning, Data & Systems",
+    label: "Weekly Service Error Matrix (Heatmap)",
+    from: "mermaid",
+    preset: "report",
+    layout: "auto",
+    source: `heatmap
+  title "Weekly Error Rate"
+  x: [Mon, Tue, Wed, Thu, Fri]
+  min: 0
+  max: 100
+  row "API" [12, 45, 78, 34, 19]
+  row "Worker" [5, 22, 91, 60, 41]`,
+  },
+  {
+    id: "unitgrid",
+    group: "Planning, Data & Systems",
+    label: "Cluster Migration Waffles (10x10 Unit Grid)",
+    from: "mermaid",
+    preset: "editorial-focus",
+    layout: "auto",
+    source: `unitGrid
+  title "Migration Progress"
+  total: 100
+  item "Migrated" 68
+  item "Pending" 24
+  item "Blocked" 8`,
+  },
+  {
+    id: "treemap",
+    group: "Planning, Data & Systems",
+    label: "Cluster Storage Footprint (Treemap)",
+    from: "mermaid",
+    preset: "c4",
+    layout: "auto",
+    source: `treemap
+  title "Storage Footprint"
+  unit: "TB"
+  group "Relational" { "Postgres OLTP" 42, "Read Replicas" 18 }
+  "ClickHouse" 28
+  "Object Store" 12`,
+  },
+  {
+    id: "funnel",
+    group: "Planning, Data & Systems",
+    label: "CLI Conversion Drop-Off (Funnel)",
+    from: "mermaid",
+    preset: "executive",
+    layout: "auto",
+    source: `funnel
+  title "CLI Adoption Funnel"
+  "Visited Docs" 10000
+  "Opened Workbench" 4200
+  "Rendered SVG" 2850
+  "Exported" 1400`,
   },
 
   // 6. Importers (D2, DOT, PlantUML)

@@ -1,5 +1,9 @@
 use std::collections::BTreeMap;
 
+use crate::charts::{
+    parse_mermaid_funnel, parse_mermaid_heatmap, parse_mermaid_radar, parse_mermaid_treemap,
+    parse_mermaid_unitgrid, parse_mermaid_waterfall,
+};
 use crate::delta::parse_mermaid_delta;
 use crate::document::DiagramDocument;
 use crate::editorial::types::{
@@ -10,10 +14,18 @@ use crate::er::{parse_mermaid_class, parse_mermaid_er};
 use crate::gantt::parse_mermaid_gantt;
 use crate::gitgraph::parse_mermaid_gitgraph;
 use crate::packet::parse_mermaid_packet;
+use crate::process::{
+    parse_mermaid_fishbone, parse_mermaid_kanban, parse_mermaid_loop,
+    parse_mermaid_security_matrix, parse_mermaid_traceability,
+};
 use crate::quadrant::parse_mermaid_quadrant;
 use crate::sankey::parse_mermaid_sankey;
 use crate::sequence::parse_mermaid_sequence;
 use crate::swimlane::parse_mermaid_swimlane;
+use crate::systems::{
+    parse_mermaid_deployment, parse_mermaid_event_model, parse_mermaid_pert,
+    parse_mermaid_service_blueprint, parse_mermaid_wardley,
+};
 use crate::timeline::parse_mermaid_timeline;
 use crate::parse_util::{
     parse_direction_stmt, slugify_ident, split_quoted_delims, split_top_level_delims, strip_quotes,
@@ -1137,6 +1149,94 @@ pub fn parse_mermaid_any(
     }
     if header_lower == "pie" || header_lower.starts_with("pie ") || header_lower.starts_with("pie:") {
         return Ok(DiagramDocument::Pie(parse_mermaid_pie(input, opts)?));
+    }
+    if header_lower == "wardleymap"
+        || header_lower == "wardley"
+        || header_lower.starts_with("wardleymap ")
+        || header_lower.starts_with("wardley ")
+    {
+        return Ok(DiagramDocument::Wardley(parse_mermaid_wardley(input, opts)?));
+    }
+    if header_lower == "eventmodel"
+        || header_lower == "eventmodeling"
+        || header_lower.starts_with("eventmodel ")
+        || header_lower.starts_with("eventmodeling ")
+    {
+        return Ok(DiagramDocument::EventModel(parse_mermaid_event_model(input, opts)?));
+    }
+    if header_lower == "deployment"
+        || header_lower == "deploymentdiagram"
+        || header_lower.starts_with("deployment ")
+        || header_lower.starts_with("deploymentdiagram ")
+    {
+        return Ok(DiagramDocument::Deployment(parse_mermaid_deployment(input, opts)?));
+    }
+    if header_lower == "pert"
+        || header_lower == "schedulenetwork"
+        || header_lower.starts_with("pert ")
+        || header_lower.starts_with("schedulenetwork ")
+    {
+        return Ok(DiagramDocument::Pert(parse_mermaid_pert(input, opts)?));
+    }
+    if header_lower == "serviceblueprint" || header_lower.starts_with("serviceblueprint ") {
+        return Ok(DiagramDocument::ServiceBlueprint(parse_mermaid_service_blueprint(input, opts)?));
+    }
+    if header_lower == "fishbone"
+        || header_lower == "ishikawa"
+        || header_lower.starts_with("fishbone ")
+        || header_lower.starts_with("ishikawa ")
+    {
+        return Ok(DiagramDocument::Fishbone(parse_mermaid_fishbone(input, opts)?));
+    }
+    if header_lower == "traceability" || header_lower.starts_with("traceability ") {
+        return Ok(DiagramDocument::Traceability(parse_mermaid_traceability(input, opts)?));
+    }
+    if header_lower == "securitymatrix"
+        || header_lower == "rbacmatrix"
+        || header_lower.starts_with("securitymatrix ")
+        || header_lower.starts_with("rbacmatrix ")
+    {
+        return Ok(DiagramDocument::SecurityMatrix(parse_mermaid_security_matrix(input, opts)?));
+    }
+    if header_lower == "kanban"
+        || header_lower == "storymap"
+        || header_lower.starts_with("kanban ")
+        || header_lower.starts_with("storymap ")
+    {
+        return Ok(DiagramDocument::Kanban(parse_mermaid_kanban(input, opts)?));
+    }
+    if header_lower == "loop"
+        || header_lower == "flywheel"
+        || header_lower.starts_with("loop ")
+        || header_lower.starts_with("flywheel ")
+    {
+        return Ok(DiagramDocument::Loop(parse_mermaid_loop(input, opts)?));
+    }
+    if header_lower == "waterfall" || header_lower.starts_with("waterfall ") {
+        return Ok(DiagramDocument::Waterfall(parse_mermaid_waterfall(input, opts)?));
+    }
+    if header_lower == "radar"
+        || header_lower == "radarchart"
+        || header_lower.starts_with("radar ")
+        || header_lower.starts_with("radarchart ")
+    {
+        return Ok(DiagramDocument::Radar(parse_mermaid_radar(input, opts)?));
+    }
+    if header_lower == "heatmap" || header_lower.starts_with("heatmap ") {
+        return Ok(DiagramDocument::Heatmap(parse_mermaid_heatmap(input, opts)?));
+    }
+    if header_lower == "unitgrid" || header_lower.starts_with("unitgrid ") {
+        return Ok(DiagramDocument::Heatmap(parse_mermaid_unitgrid(input, opts)?));
+    }
+    if header_lower == "treemap" || header_lower.starts_with("treemap ") {
+        return Ok(DiagramDocument::TreemapFunnel(parse_mermaid_treemap(input, opts)?));
+    }
+    if header_lower == "funnel"
+        || header_lower == "pyramid"
+        || header_lower.starts_with("funnel ")
+        || header_lower.starts_with("pyramid ")
+    {
+        return Ok(DiagramDocument::TreemapFunnel(parse_mermaid_funnel(input, opts)?));
     }
 
     for future in ["journey"] {

@@ -15,9 +15,12 @@ Usage:
 Formats:
   --from <auto|mermaid|json|dot|d2|puml|excalidraw>
   --format <svg|html|excalidraw|drafftink|drawio|text|ascii>
-  Families (15): flowchart, stateDiagram-v2, patternmap, mindmap, sequenceDiagram,
+  Families (29): flowchart, stateDiagram-v2, patternmap, mindmap, sequenceDiagram,
     erDiagram, classDiagram, timeline, layers, gantt, sankey-beta, quadrantChart,
-    gitGraph, deltaDiagram (%% diff:), swimlane, packet-beta, xychart-beta, pie
+    gitGraph, deltaDiagram (%% diff:), swimlane, packet-beta, xychart-beta, pie,
+    wardleyMap, eventModel, deployment, pert, serviceBlueprint, fishbone,
+    traceability, securityMatrix, kanban, flywheel/loop, waterfall, radarChart,
+    heatmap, unitGrid, treemap, funnel/pyramid
 
 Options:
   --preset <name>

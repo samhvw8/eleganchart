@@ -1,6 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 
+use crate::charts::{
+    HeatmapDiagram, HeatmapMode, RadarDiagram, TreemapFunnelDiagram, WaterfallDiagram,
+    WaterfallStepKind,
+};
 use crate::delta::DeltaDiagram;
 use crate::document::DiagramDocument;
 use crate::editorial::types::{
@@ -10,12 +14,16 @@ use crate::er::{ErDiagram, ErRelationKind};
 use crate::gantt::{GanttDiagram, GanttStatus};
 use crate::gitgraph::{GitCommitType, GitGraphDiagram};
 use crate::packet::PacketDiagram;
+use crate::process::{
+    FishboneDiagram, KanbanDiagram, LoopDiagram, SecurityMatrixDiagram, TraceabilityDiagram,
+};
 use crate::quadrant::QuadrantDiagram;
 use crate::sankey::SankeyDiagram;
 use crate::sequence::{
     SequenceArrowKind, SequenceDiagram, SequenceEvent, SequenceNotePlacement,
 };
 use crate::swimlane::{SwimlaneDiagram, SwimlaneNodeShape};
+use crate::systems::{EventModelDiagram, ServiceBlueprintDiagram, WardleyDiagram, WardleyStage};
 use crate::timeline::{LayerStackDiagram, TimelineDiagram};
 use crate::xychart::{PieChartDiagram, XyChartDiagram, XySeriesKind};
 
@@ -1731,6 +1739,208 @@ fn render_pie_text(d: &PieChartDiagram, g: Glyphs, ascii_only: bool) -> String {
     out
 }
 
+fn render_wardley_text(d: &WardleyDiagram, g: Glyphs, ascii_only: bool) -> String {
+    let mut out = String::new();
+    let title = d.title.as_deref().unwrap_or("Wardley Map");
+    let _ = writeln!(out, "{}", clean_text(title, ascii_only));
+    let _ = writeln!(out, "{}", repeat_char(g.rule, char_len(title).max(20)));
+    for stage in [WardleyStage::Genesis, WardleyStage::CustomBuilt, WardleyStage::Product, WardleyStage::Commodity] {
+        let items: Vec<String> = d
+            .nodes
+            .iter()
+            .filter(|n| WardleyStage::from_evolution(n.evolution.unwrap_or(0.5)) == stage)
+            .map(|n| format!("{} (vis {:.2}, evo {:.2})", clean_text(&n.label, ascii_only), n.visibility, n.evolution.unwrap_or(0.5)))
+            .collect();
+        if !items.is_empty() {
+            let _ = writeln!(out, "  {:<12}: {}", stage.short_label(), items.join(" | "));
+        }
+    }
+    for e in &d.edges {
+        let _ = writeln!(out, "  {} {} {}", clean_text(&e.from, ascii_only), g.arrow_r_head, clean_text(&e.to, ascii_only));
+    }
+    out
+}
+
+fn render_event_model_text(d: &EventModelDiagram, g: Glyphs, ascii_only: bool) -> String {
+    let mut out = String::new();
+    let title = d.title.as_deref().unwrap_or("Event Model");
+    let _ = writeln!(out, "{}", clean_text(title, ascii_only));
+    let _ = writeln!(out, "{}", repeat_char(g.rule, char_len(title).max(20)));
+    for lane in crate::systems::EventModelLaneKind::all() {
+        let items: Vec<String> = d
+            .nodes
+            .iter()
+            .filter(|n| n.lane == lane)
+            .map(|n| clean_text(&n.label, ascii_only))
+            .collect();
+        if !items.is_empty() {
+            let _ = writeln!(out, "  {:<13}: {}", lane.label(), items.join(" | "));
+        }
+    }
+    out
+}
+
+fn render_service_blueprint_text(d: &ServiceBlueprintDiagram, g: Glyphs, ascii_only: bool) -> String {
+    let mut out = String::new();
+    let title = d.title.as_deref().unwrap_or("Service Blueprint");
+    let _ = writeln!(out, "{}", clean_text(title, ascii_only));
+    let _ = writeln!(out, "{}", repeat_char(g.rule, char_len(title).max(20)));
+    for layer in crate::systems::BlueprintLayer::all() {
+        let items: Vec<String> = d
+            .nodes
+            .iter()
+            .filter(|n| n.layer == layer)
+            .map(|n| {
+                let lbl = clean_text(&n.label, ascii_only);
+                if n.fail { format!("{lbl} [FAIL]") } else { lbl }
+            })
+            .collect();
+        if !items.is_empty() {
+            let _ = writeln!(out, "  {:<14}: {}", layer.label(), items.join(" | "));
+        }
+    }
+    out
+}
+
+fn render_fishbone_text(d: &FishboneDiagram, g: Glyphs, ascii_only: bool) -> String {
+    let mut out = String::new();
+    let title = d.title.as_deref().unwrap_or("Fishbone Diagram");
+    let _ = writeln!(out, "{} -> {}", clean_text(title, ascii_only), clean_text(&d.effect, ascii_only));
+    let _ = writeln!(out, "{}", repeat_char(g.rule, char_len(&d.effect).max(20)));
+    for cat in &d.categories {
+        let _ = writeln!(out, "  [{}]", clean_text(&cat.label, ascii_only));
+        for c in &cat.causes {
+            let _ = writeln!(out, "    - {}", clean_text(&c.label, ascii_only));
+        }
+    }
+    out
+}
+
+fn render_traceability_text(d: &TraceabilityDiagram, g: Glyphs, ascii_only: bool) -> String {
+    let mut out = String::new();
+    let title = d.title.as_deref().unwrap_or("Traceability Matrix");
+    let _ = writeln!(out, "{}", clean_text(title, ascii_only));
+    let _ = writeln!(out, "{}", repeat_char(g.rule, char_len(title).max(20)));
+    for col in &d.columns {
+        let items: Vec<String> = col
+            .items
+            .iter()
+            .map(|it| {
+                let tag = if it.gap { " [GAP]" } else { "" };
+                format!("{}: {}{}", clean_text(&it.id, ascii_only), clean_text(&it.label, ascii_only), tag)
+            })
+            .collect();
+        let _ = writeln!(out, "  {}: {}", clean_text(&col.label, ascii_only), items.join(" | "));
+    }
+    out
+}
+
+fn render_security_matrix_text(d: &SecurityMatrixDiagram, g: Glyphs, ascii_only: bool) -> String {
+    let mut out = String::new();
+    let title = d.title.as_deref().unwrap_or("Security Matrix");
+    let _ = writeln!(out, "{}", clean_text(title, ascii_only));
+    let _ = writeln!(out, "{}", repeat_char(g.rule, char_len(title).max(20)));
+    let roles: Vec<String> = d.roles.iter().map(|r| clean_text(r, ascii_only)).collect();
+    let _ = writeln!(out, "  {:<22} | {}", "Component", roles.join(" | "));
+    for r in &d.rows {
+        let perms: Vec<String> = r.cells.iter().map(|c| c.display_label().to_string()).collect();
+        let _ = writeln!(out, "  {:<22} | {}", truncate_chars(&clean_text(&r.label, ascii_only), 22), perms.join(" | "));
+    }
+    out
+}
+
+fn render_kanban_text(d: &KanbanDiagram, g: Glyphs, ascii_only: bool) -> String {
+    let mut out = String::new();
+    let title = d.title.as_deref().unwrap_or("Kanban Board");
+    let _ = writeln!(out, "{}", clean_text(title, ascii_only));
+    let _ = writeln!(out, "{}", repeat_char(g.rule, char_len(title).max(20)));
+    for col in &d.columns {
+        let wip = col.wip_limit.map(|w| format!(" (WIP {}/{w})", col.cards.len())).unwrap_or_default();
+        let cards: Vec<String> = col.cards.iter().map(|c| clean_text(&c.title, ascii_only)).collect();
+        let _ = writeln!(out, "  {}{}: {}", clean_text(&col.title, ascii_only), wip, cards.join(", "));
+    }
+    out
+}
+
+fn render_loop_text(d: &LoopDiagram, g: Glyphs, ascii_only: bool) -> String {
+    let mut out = String::new();
+    let title = d.title.as_deref().unwrap_or("Loop / Flywheel");
+    let _ = writeln!(out, "{}", clean_text(title, ascii_only));
+    let _ = writeln!(out, "{}", repeat_char(g.rule, char_len(title).max(20)));
+    if let Some(hub) = &d.hub {
+        let _ = writeln!(out, "  Hub: {}", clean_text(&hub.title, ascii_only));
+    }
+    for s in &d.steps {
+        let _ = writeln!(out, "  * {}", clean_text(&s.label, ascii_only));
+    }
+    out
+}
+
+fn render_waterfall_text(d: &WaterfallDiagram, g: Glyphs, ascii_only: bool) -> String {
+    let mut out = String::new();
+    let title = d.title.as_deref().unwrap_or("Waterfall Chart");
+    let _ = writeln!(out, "{}", clean_text(title, ascii_only));
+    let _ = writeln!(out, "{}", repeat_char(g.rule, char_len(title).max(20)));
+    let mut running = 0.0_f64;
+    for s in &d.steps {
+        let v = s.value.unwrap_or(running);
+        let tag = match s.kind {
+            WaterfallStepKind::Start => { running = v; format!("{v:.1}") }
+            WaterfallStepKind::Add => { running += v; format!("+{v:.1}") }
+            WaterfallStepKind::Sub => { running -= v; format!("-{v:.1}") }
+            WaterfallStepKind::Total => { let tot = s.value.unwrap_or(running); running = tot; format!("={tot:.1}") }
+        };
+        let _ = writeln!(out, "  {:<18} {:>8} (running {running:.1})", truncate_chars(&clean_text(&s.label, ascii_only), 18), tag);
+    }
+    out
+}
+
+fn render_radar_text(d: &RadarDiagram, g: Glyphs, ascii_only: bool) -> String {
+    let mut out = String::new();
+    let title = d.title.as_deref().unwrap_or("Radar Chart");
+    let _ = writeln!(out, "{}", clean_text(title, ascii_only));
+    let _ = writeln!(out, "{}", repeat_char(g.rule, char_len(title).max(20)));
+    for s in &d.series {
+        let pairs: Vec<String> = d.axes.iter().zip(&s.values).map(|(a, v)| format!("{}: {v:.1}", clean_text(a, ascii_only))).collect();
+        let _ = writeln!(out, "  {}: {}", clean_text(&s.label, ascii_only), pairs.join(", "));
+    }
+    out
+}
+
+fn render_heatmap_text(d: &HeatmapDiagram, g: Glyphs, ascii_only: bool) -> String {
+    let mut out = String::new();
+    let title = d.title.as_deref().unwrap_or("Heatmap");
+    let _ = writeln!(out, "{}", clean_text(title, ascii_only));
+    let _ = writeln!(out, "{}", repeat_char(g.rule, char_len(title).max(20)));
+    match d.mode {
+        HeatmapMode::UnitGrid => {
+            let total: f64 = d.total.unwrap_or_else(|| d.items.iter().map(|i| i.value).sum::<f64>()).max(1e-9);
+            for it in &d.items {
+                let pct = (it.value / total) * 100.0;
+                let _ = writeln!(out, "  {:<18} {:.1}% ({:.1})", truncate_chars(&clean_text(&it.label, ascii_only), 18), pct, it.value);
+            }
+        }
+        HeatmapMode::Matrix => {
+            for r in &d.rows {
+                let vals: Vec<String> = r.values.iter().map(|v| format!("{v:.1}")).collect();
+                let _ = writeln!(out, "  {:<14} | {}", truncate_chars(&clean_text(&r.label, ascii_only), 14), vals.join(" | "));
+            }
+        }
+    }
+    out
+}
+
+fn render_treemap_funnel_text(d: &TreemapFunnelDiagram, g: Glyphs, ascii_only: bool) -> String {
+    let mut out = String::new();
+    let title = d.title.as_deref().unwrap_or("Treemap / Funnel");
+    let _ = writeln!(out, "{}", clean_text(title, ascii_only));
+    let _ = writeln!(out, "{}", repeat_char(g.rule, char_len(title).max(20)));
+    for it in &d.items {
+        let _ = writeln!(out, "  {:<22} {:.1}", truncate_chars(&clean_text(&it.label, ascii_only), 22), it.value);
+    }
+    out
+}
+
 /// Render any `DiagramDocument` to readable Unicode box-drawing or strict 7-bit ASCII text.
 pub fn render_document_text(doc: &DiagramDocument, ascii_only: bool) -> String {
     let g = glyphs(ascii_only);
@@ -1750,6 +1960,20 @@ pub fn render_document_text(doc: &DiagramDocument, ascii_only: bool) -> String {
         DiagramDocument::Packet(d) => render_packet_text(d, g, ascii_only),
         DiagramDocument::XyChart(d) => render_xychart_text(d, g, ascii_only),
         DiagramDocument::Pie(d) => render_pie_text(d, g, ascii_only),
+        DiagramDocument::Wardley(d) => render_wardley_text(d, g, ascii_only),
+        DiagramDocument::EventModel(d) => render_event_model_text(d, g, ascii_only),
+        DiagramDocument::Deployment(d) => render_section_text(&d.to_section(), g, ascii_only),
+        DiagramDocument::Pert(d) => render_section_text(&d.to_section(), g, ascii_only),
+        DiagramDocument::ServiceBlueprint(d) => render_service_blueprint_text(d, g, ascii_only),
+        DiagramDocument::Fishbone(d) => render_fishbone_text(d, g, ascii_only),
+        DiagramDocument::Traceability(d) => render_traceability_text(d, g, ascii_only),
+        DiagramDocument::SecurityMatrix(d) => render_security_matrix_text(d, g, ascii_only),
+        DiagramDocument::Kanban(d) => render_kanban_text(d, g, ascii_only),
+        DiagramDocument::Loop(d) => render_loop_text(d, g, ascii_only),
+        DiagramDocument::Waterfall(d) => render_waterfall_text(d, g, ascii_only),
+        DiagramDocument::Radar(d) => render_radar_text(d, g, ascii_only),
+        DiagramDocument::Heatmap(d) => render_heatmap_text(d, g, ascii_only),
+        DiagramDocument::TreemapFunnel(d) => render_treemap_funnel_text(d, g, ascii_only),
     }
 }
 

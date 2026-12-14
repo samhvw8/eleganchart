@@ -10,21 +10,89 @@ use crate::editorial::geometry::{
 use crate::editorial::html_shell::{html_metric, render_single_diagram_html, SingleDiagramHtml};
 use crate::editorial::theme::{phase_palette, svg_theme_style};
 use crate::editorial::types::EditorialPhaseColor;
-use crate::excalidraw::{resolve_hex_palette, ExcalidrawDoc};
+use crate::excalidraw::{resolve_hex_palette, ExcalidrawDoc, HexPalette};
 use crate::frontends::MermaidParseOptions;
 use crate::parse_util::{slugify, strip_inline_comment, strip_quotes};
-use crate::profiles::{resolve_render_options, LayoutDensity, RenderOptions};
+use crate::profiles::{
+    resolve_render_options, LayoutDensity, RenderOptions, ThemeMode, SERIES_PALETTE_DARK,
+    SERIES_PALETTE_LIGHT,
+};
 use crate::svg_util::{next_svg_seq, push_svg_preamble, SvgHeaderSpec, SVG_PAPER_RECT};
 
-const SERIES_PHASES: [EditorialPhaseColor; 7] = [
-    EditorialPhaseColor::Blue,
-    EditorialPhaseColor::Teal,
-    EditorialPhaseColor::Orange,
-    EditorialPhaseColor::Purple,
-    EditorialPhaseColor::Pink,
-    EditorialPhaseColor::Tan,
-    EditorialPhaseColor::Yellow,
-];
+struct SeriesSvgPaint {
+    stroke: String,
+    fill_attr: String,
+}
+
+fn series_svg_paint(explicit_phase: Option<EditorialPhaseColor>, idx: usize) -> SeriesSvgPaint {
+    if let Some(pc) = explicit_phase {
+        let pal = phase_palette(pc);
+        return SeriesSvgPaint {
+            stroke: pal.stroke.to_string(),
+            fill_attr: format!("fill=\"{}\"", pal.pill_fill),
+        };
+    }
+    if idx == 0 {
+        return SeriesSvgPaint {
+            stroke: "var(--sc-accent)".to_string(),
+            fill_attr: "fill=\"var(--sc-tone-focal-fill)\"".to_string(),
+        };
+    }
+    let slot = ((idx - 1) % SERIES_PALETTE_LIGHT.len()) + 1;
+    let var = format!("var(--sc-series-{slot})");
+    SeriesSvgPaint {
+        fill_attr: format!("fill=\"{var}\" fill-opacity=\"0.22\""),
+        stroke: var,
+    }
+}
+
+fn parse_hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
+    let h = hex.strip_prefix('#')?;
+    if h.len() != 6 {
+        return None;
+    }
+    Some((
+        u8::from_str_radix(&h[0..2], 16).ok()?,
+        u8::from_str_radix(&h[2..4], 16).ok()?,
+        u8::from_str_radix(&h[4..6], 16).ok()?,
+    ))
+}
+
+fn blend_hex(fg: &str, bg: &str, alpha: f64) -> String {
+    match (parse_hex_rgb(fg), parse_hex_rgb(bg)) {
+        (Some((fr, fg_c, fb)), Some((br, bg_c, bb))) => {
+            let mix = |f: u8, b: u8| -> u8 {
+                ((f as f64) * alpha + (b as f64) * (1.0 - alpha))
+                    .round()
+                    .clamp(0.0, 255.0) as u8
+            };
+            format!("#{:02x}{:02x}{:02x}", mix(fr, br), mix(fg_c, bg_c), mix(fb, bb))
+        }
+        _ => bg.to_string(),
+    }
+}
+
+fn series_hex_paint(
+    explicit_phase: Option<EditorialPhaseColor>,
+    idx: usize,
+    theme: ThemeMode,
+    pal: &HexPalette,
+) -> (String, String) {
+    if let Some(pc) = explicit_phase {
+        let ht = pal.phase(pc);
+        return (ht.stroke.clone(), ht.pill_fill.clone());
+    }
+    if idx == 0 {
+        return (pal.tone_focal.stroke.clone(), pal.tone_focal.fill.clone());
+    }
+    let palette = if theme == ThemeMode::Dark {
+        &SERIES_PALETTE_DARK
+    } else {
+        &SERIES_PALETTE_LIGHT
+    };
+    let stroke = palette[(idx - 1) % palette.len()];
+    (stroke.to_string(), blend_hex(stroke, &pal.paper, 0.22))
+}
 
 fn default_xychart_kind() -> String {
     "xychart".to_string()
@@ -709,10 +777,6 @@ fn layout_xychart(diagram: &XyChartDiagram, density: LayoutDensity) -> XyLayout 
     }
 }
 
-fn series_phase(s: &XySeries, idx: usize) -> EditorialPhaseColor {
-    s.phase_color.unwrap_or(SERIES_PHASES[idx % SERIES_PHASES.len()])
-}
-
 fn render_xychart_svg_inner(
     diagram: &XyChartDiagram,
     options: Option<&RenderOptions>,
@@ -765,17 +829,17 @@ fn render_xychart_svg_inner(
     let legend_y = layout.plot_y - 16.0;
     let mut lx = layout.plot_x + layout.plot_w;
     for (si, s) in diagram.series.iter().enumerate().rev() {
-        let pal = phase_palette(series_phase(s, si));
+        let paint = series_svg_paint(s.phase_color, si);
         let lbl_w = text_width(&s.label, 10.5, false, 0.0);
         let item_w = lbl_w + 26.0;
         lx -= item_w;
         if s.kind == XySeriesKind::Bar {
             out.push(format!(
-                "<rect x=\"{}\" y=\"{}\" width=\"11\" height=\"11\" rx=\"2.5\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.2\"/>",
+                "<rect x=\"{}\" y=\"{}\" width=\"11\" height=\"11\" rx=\"2.5\" {} stroke=\"{}\" stroke-width=\"1.2\"/>",
                 fmt_num(lx),
                 fmt_num(legend_y - 5.5),
-                pal.pill_fill,
-                pal.stroke
+                paint.fill_attr,
+                paint.stroke
             ));
         } else {
             out.push(format!(
@@ -784,13 +848,13 @@ fn render_xychart_svg_inner(
                 fmt_num(legend_y),
                 fmt_num(lx + 14.0),
                 fmt_num(legend_y),
-                pal.stroke
+                paint.stroke
             ));
             out.push(format!(
                 "<circle cx=\"{}\" cy=\"{}\" r=\"3.2\" fill=\"{}\" stroke=\"var(--sc-paper)\" stroke-width=\"1.2\"/>",
                 fmt_num(lx + 7.0),
                 fmt_num(legend_y),
-                pal.stroke
+                paint.stroke
             ));
         }
         out.push(format!(
@@ -888,7 +952,7 @@ fn render_xychart_svg_inner(
 
     for (bi, &si) in bar_indices.iter().enumerate() {
         let s = &diagram.series[si];
-        let pal = phase_palette(series_phase(s, si));
+        let paint = series_svg_paint(s.phase_color, si);
         out.push(format!("<g class=\"xy-bar-series\" data-series=\"{}\">", esc_xml(&s.label)));
         for (ci, &val) in s.values.iter().enumerate() {
             if ci >= layout.cat_count {
@@ -903,13 +967,13 @@ fn render_xychart_svg_inner(
                 (layout.zero_y, (vy - layout.zero_y).max(1.5))
             };
             out.push(format!(
-                "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"4\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.4\"><title>{}: {}</title></rect>",
+                "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"4\" {} stroke=\"{}\" stroke-width=\"1.4\"><title>{}: {}</title></rect>",
                 fmt_num(bx),
                 fmt_num(by),
                 fmt_num(bar_w),
                 fmt_num(bh),
-                pal.pill_fill,
-                pal.stroke,
+                paint.fill_attr,
+                paint.stroke,
                 esc_xml(&s.label),
                 fmt_num(val)
             ));
@@ -922,7 +986,7 @@ fn render_xychart_svg_inner(
         if s.kind != XySeriesKind::Line {
             continue;
         }
-        let pal = phase_palette(series_phase(s, si));
+        let paint = series_svg_paint(s.phase_color, si);
         let pts: Vec<(f64, f64, f64)> = s
             .values
             .iter()
@@ -945,7 +1009,7 @@ fn render_xychart_svg_inner(
             }
             out.push(format!(
                 "  <path d=\"{d}\" fill=\"none\" stroke=\"{}\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
-                pal.stroke
+                paint.stroke
             ));
         }
         for &(x, y, val) in &pts {
@@ -953,7 +1017,7 @@ fn render_xychart_svg_inner(
                 "  <circle cx=\"{}\" cy=\"{}\" r=\"4.2\" fill=\"{}\" stroke=\"var(--sc-paper)\" stroke-width=\"1.8\"><title>{}: {}</title></circle>",
                 fmt_num(x),
                 fmt_num(y),
-                pal.stroke,
+                paint.stroke,
                 esc_xml(&s.label),
                 fmt_num(val)
             ));
@@ -1143,7 +1207,7 @@ pub(crate) fn build_xychart_excalidraw_doc(
 
     for (bi, &si) in bar_indices.iter().enumerate() {
         let s = &diagram.series[si];
-        let ht = pal.phase(series_phase(s, si));
+        let (stroke, fill) = series_hex_paint(s.phase_color, si, resolved.theme, &pal);
         for (ci, &val) in s.values.iter().take(layout.cat_count).enumerate() {
             let slot_cx = layout.plot_x + (ci as f64 + 0.5) * layout.slot_w;
             let bx = round4(slot_cx - group_w * 0.5 + (bi as f64) * (bar_w + bar_gap));
@@ -1159,8 +1223,8 @@ pub(crate) fn build_xychart_excalidraw_doc(
                 by,
                 bar_w,
                 bh,
-                &ht.stroke,
-                &ht.pill_fill,
+                &stroke,
+                &fill,
             )
             .stroke_width(1.4);
         }
@@ -1170,7 +1234,7 @@ pub(crate) fn build_xychart_excalidraw_doc(
         if s.kind != XySeriesKind::Line {
             continue;
         }
-        let ht = pal.phase(series_phase(s, si));
+        let (stroke, _) = series_hex_paint(s.phase_color, si, resolved.theme, &pal);
         let pts: Vec<(f64, f64)> = s
             .values
             .iter()
@@ -1186,7 +1250,7 @@ pub(crate) fn build_xychart_excalidraw_doc(
         if pts.len() >= 2 {
             let p0 = pts[0];
             let rel: Vec<[f64; 2]> = pts.iter().map(|&(x, y)| [round4(x - p0.0), round4(y - p0.1)]).collect();
-            doc.polyline(format!("xy-line-{si}"), p0.0, p0.1, rel, &ht.stroke, 2.4, "solid");
+            doc.polyline(format!("xy-line-{si}"), p0.0, p0.1, rel, &stroke, 2.4, "solid");
         }
         for (ci, &(x, y)) in pts.iter().enumerate() {
             doc.ellipse(
@@ -1196,7 +1260,7 @@ pub(crate) fn build_xychart_excalidraw_doc(
                 8.0,
                 8.0,
                 &pal.paper,
-                &ht.stroke,
+                &stroke,
             )
             .stroke_width(1.4);
         }
@@ -1218,7 +1282,8 @@ struct PieWedge {
     pct: f64,
     start_angle: f64,
     end_angle: f64,
-    phase: EditorialPhaseColor,
+    phase: Option<EditorialPhaseColor>,
+    index: usize,
 }
 
 struct PieLayout {
@@ -1282,7 +1347,8 @@ fn layout_pie(diagram: &PieChartDiagram, density: LayoutDensity) -> PieLayout {
             pct: frac * 100.0,
             start_angle: angle,
             end_angle,
-            phase: s.phase_color.unwrap_or(SERIES_PHASES[i % SERIES_PHASES.len()]),
+            phase: s.phase_color,
+            index: i,
         });
         angle = end_angle;
     }
@@ -1357,7 +1423,7 @@ fn render_pie_svg_inner(
         if w.value <= 0.0 {
             continue;
         }
-        let pal = phase_palette(w.phase);
+        let paint = series_svg_paint(w.phase, w.index);
         let span = w.end_angle - w.start_angle;
         if span >= 2.0 * PI - 1e-4 {
             out.push(format!(
@@ -1365,7 +1431,7 @@ fn render_pie_svg_inner(
                 fmt_num(layout.cx),
                 fmt_num(layout.cy),
                 fmt_num(layout.outer_r),
-                pal.stroke,
+                paint.stroke,
                 esc_xml(&w.label),
                 fmt_num(w.value)
             ));
@@ -1402,7 +1468,7 @@ fn render_pie_svg_inner(
             );
             out.push(format!(
                 "<path class=\"pie-slice\" d=\"{d}\" fill=\"{}\" stroke=\"var(--sc-paper)\" stroke-width=\"2\"><title>{}: {} ({:.1}%)</title></path>",
-                pal.stroke,
+                paint.stroke,
                 esc_xml(&w.label),
                 fmt_num(w.value),
                 w.pct
@@ -1438,13 +1504,13 @@ fn render_pie_svg_inner(
 
     // Right-hand legend
     for (i, w) in layout.wedges.iter().enumerate() {
-        let pal = phase_palette(w.phase);
+        let paint = series_svg_paint(w.phase, w.index);
         let ry = layout.legend_y + (i as f64) * 26.0 + 10.0;
         out.push(format!(
             "<rect x=\"{}\" y=\"{}\" width=\"12\" height=\"12\" rx=\"3\" fill=\"{}\"/>",
             fmt_num(layout.legend_x),
             fmt_num(ry - 6.0),
-            pal.stroke
+            paint.stroke
         ));
         let txt = if diagram.show_data {
             format!("{} — {} ({:.1}%)", w.label, fmt_num(w.value), w.pct)
@@ -1573,7 +1639,7 @@ pub(crate) fn build_pie_excalidraw_doc(
     .stroke_width(1.6);
 
     for (i, w) in layout.wedges.iter().enumerate() {
-        let ht = pal.phase(w.phase);
+        let (stroke, _) = series_hex_paint(w.phase, w.index, resolved.theme, &pal);
         let x1 = round4(layout.cx + layout.inner_r * w.start_angle.cos());
         let y1 = round4(layout.cy + layout.inner_r * w.start_angle.sin());
         let x2 = round4(layout.cx + layout.outer_r * w.start_angle.cos());
@@ -1596,7 +1662,7 @@ pub(crate) fn build_pie_excalidraw_doc(
                 3,
                 "center",
                 "middle",
-                &ht.stroke,
+                &stroke,
                 None,
             );
         }
@@ -1604,7 +1670,7 @@ pub(crate) fn build_pie_excalidraw_doc(
         // Right-hand labeled proportional legend bar
         let ry = layout.legend_y + (i as f64) * 26.0;
         let swatch_id = format!("pie-swatch-{i}");
-        doc.rect(swatch_id, layout.legend_x, ry + 3.0, 14.0, 14.0, &ht.stroke, &ht.stroke)
+        doc.rect(swatch_id, layout.legend_x, ry + 3.0, 14.0, 14.0, &stroke, &stroke)
             .stroke_width(1.2);
         let txt = format!("{} — {} ({:.1}%)", w.label, fmt_num(w.value), w.pct);
         doc.text(
@@ -1762,5 +1828,43 @@ pie showData
         assert_eq!(pie.slices.len(), 5);
         let pie_svg = render_pie_svg(&pie, None).expect("pie svg ok");
         assert!(pie_svg.svg.contains("Edge Gateway Traffic Breakdown"));
+    }
+
+    #[test]
+    fn xychart_uses_accent_for_series_zero_and_series_palette_for_subsequent() {
+        let xy = parse_mermaid_xychart(
+            "xychart-beta\n  x-axis [A, B]\n  bar \"Primary\" [10, 20]\n  bar \"Secondary\" [15, 25]\n  line \"Trend\" [12, 22]",
+            None,
+        )
+        .expect("xychart parses");
+
+        let svg = render_xychart_svg(&xy, None).expect("svg ok");
+        assert!(svg.svg.contains("stroke=\"var(--sc-accent)\""));
+        assert!(svg.svg.contains("stroke=\"var(--sc-series-1)\""));
+        assert!(svg.svg.contains("stroke=\"var(--sc-series-2)\""));
+
+        let ex_light = render_xychart_excalidraw(
+            &xy,
+            Some(&RenderOptions {
+                preset: Some("editorial-cool".to_string()),
+                ..Default::default()
+            }),
+        )
+        .expect("light excalidraw ok");
+        assert!(ex_light.contains("#bf4520"));
+        assert!(ex_light.contains(SERIES_PALETTE_LIGHT[0]));
+        assert!(ex_light.contains(SERIES_PALETTE_LIGHT[1]));
+
+        let ex_dark = render_xychart_excalidraw(
+            &xy,
+            Some(&RenderOptions {
+                preset: Some("terminal".to_string()),
+                ..Default::default()
+            }),
+        )
+        .expect("dark excalidraw ok");
+        assert!(ex_dark.contains("#ff5a36"));
+        assert!(ex_dark.contains(SERIES_PALETTE_DARK[0]));
+        assert!(ex_dark.contains(SERIES_PALETTE_DARK[1]));
     }
 }

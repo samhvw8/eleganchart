@@ -208,7 +208,15 @@ pub struct ThemeProfile {
     pub light: Option<ThemeTokens>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dark: Option<ThemeTokens>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub focus_mode: bool,
 }
+
+/// Harmonious data-series palette for light backgrounds (series 1..5; series 0 uses `--sc-accent`).
+pub const SERIES_PALETTE_LIGHT: [&str; 5] = ["#7c8f6f", "#5e7a9b", "#b8915a", "#9c6b50", "#6e6479"];
+
+/// Harmonious data-series palette for dark backgrounds (series 1..5; series 0 uses `--sc-accent`).
+pub const SERIES_PALETTE_DARK: [&str; 5] = ["#9caf8f", "#82a0c0", "#d3ad7a", "#b88670", "#8d8298"];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -254,6 +262,9 @@ pub fn builtin_profile_names() -> &'static [&'static str] {
         "nord-frost",
         "forest-sage",
         "midnight-neon",
+        "terminal",
+        "graphite",
+        "editorial-cool",
     ]
 }
 
@@ -280,7 +291,7 @@ const PROFILE_ROWS: &[(&str, [&str; 15], [&str; 15])] = &[
     ),
     (
         "nord-frost",
-        ["#eceff4", "#cbd5e1", "#dce3ed", "#f8fafc", "#2e3440", "#4c566a", "#677691", "#434c5e", "#7b88a1", "#bf616a", "#f9ebec", "#5e81ac", "#ffffff", "#c5d0df", "#2e3440"],
+        ["#eceff4", "#cbd5e1", "#dce3ed", "#f8fafc", "#2e3440", "#4c566a", "#677691", "#434c5e", "#7b88a1", "#a35159", "#f9ebec", "#4e6c90", "#ffffff", "#c5d0df", "#2e3440"],
         ["#242933", "#3b4252", "#2e3440", "#2e3440", "#eceff4", "#d8dee9", "#9aa5b8", "#88c0d0", "#5e81ac", "#ebcb8b", "#3c3526", "#81a1c1", "#2e3440", "#4c566a", "#eceff4"],
     ),
     (
@@ -290,8 +301,23 @@ const PROFILE_ROWS: &[(&str, [&str; 15], [&str; 15])] = &[
     ),
     (
         "midnight-neon",
-        ["#faf9ff", "#ddd6fe", "#ede9fe", "#ffffff", "#1e1b4b", "#4c1d95", "#6d28d9", "#4338ca", "#818cf8", "#e11d48", "#ffe4e6", "#0284c7", "#ffffff", "#c4b5fd", "#1e1b4b"],
+        ["#faf9ff", "#ddd6fe", "#ede9fe", "#ffffff", "#1e1b4b", "#4c1d95", "#6d28d9", "#4338ca", "#818cf8", "#dc1c46", "#ffe4e6", "#0277b5", "#ffffff", "#c4b5fd", "#1e1b4b"],
         ["#09090f", "#272740", "#151526", "#111120", "#f1f5f9", "#a5b4fc", "#818cf8", "#38bdf8", "#6366f1", "#fb7185", "#3b1121", "#22d3ee", "#111120", "#312e81", "#f1f5f9"],
+    ),
+    (
+        "terminal",
+        ["#f5f5f5", "#d4d4d4", "#e5e5e5", "#ffffff", "#111111", "#525252", "#6b6b6b", "#525252", "#737373", "#c73a18", "#fff0ec", "#1d4ed8", "#ffffff", "#d4d4d4", "#111111"],
+        ["#0a0a0a", "#2b2b2b", "#1c1c1c", "#141414", "#f5f5f5", "#9a9a9a", "#808080", "#8c8c8c", "#666666", "#ff5a36", "#33150e", "#58a6ff", "#141414", "#2b2b2b", "#f5f5f5"],
+    ),
+    (
+        "graphite",
+        ["#f7f5f0", "#dcd7cd", "#e8e4db", "#fdfcf9", "#1f1e1c", "#5b5750", "#757067", "#5e5952", "#857f75", "#9c431d", "#faf0eb", "#2c5888", "#fdfcf9", "#d4cfc4", "#1f1e1c"],
+        ["#1c1b1a", "#363330", "#292725", "#252321", "#f3efe8", "#aba59c", "#8e887f", "#9e988e", "#706b63", "#e38b62", "#382319", "#7db0e8", "#252321", "#44403b", "#f3efe8"],
+    ),
+    (
+        "editorial-cool",
+        ["#f5f5f5", "#d8dce3", "#e2e6ed", "#ffffff", "#2d3142", "#4f5d75", "#6d7a91", "#556278", "#8792a6", "#bf4520", "#fdf0ec", "#2e5aa8", "#ffffff", "#cfd5df", "#2d3142"],
+        ["#14161f", "#2b3040", "#202433", "#1b1e2b", "#eef1f7", "#9aa6bd", "#7d889e", "#8e9bb3", "#647087", "#f08a59", "#361e14", "#739fdf", "#1b1e2b", "#373d52", "#eef1f7"],
     ),
 ];
 
@@ -322,6 +348,7 @@ pub fn builtin_profile(name: &str) -> Option<ThemeProfile> {
             name: "default".into(),
             light: None,
             dark: None,
+            focus_mode: false,
         });
     }
     PROFILE_ROWS
@@ -331,6 +358,7 @@ pub fn builtin_profile(name: &str) -> Option<ThemeProfile> {
             name: n.into(),
             light: Some(tokens_from_row(light)),
             dark: Some(tokens_from_row(dark)),
+            focus_mode: false,
         })
 }
 
@@ -371,6 +399,10 @@ pub fn builtin_presets() -> Vec<DiagramPreset> {
         make_preset("live", "default", ThemeMode::Auto, LayoutDensity::Compact, LayoutMode::Flow, EdgeStyle::Rounded, MotionMode::Flow),
         make_preset("pattern", "default", ThemeMode::Light, LayoutDensity::Compact, LayoutMode::Atlas, EdgeStyle::Curved, MotionMode::Off),
         make_preset("pattern-ink", "default", ThemeMode::Light, LayoutDensity::Compact, LayoutMode::Organic, EdgeStyle::Curved, MotionMode::Off),
+        make_preset("terminal", "terminal", ThemeMode::Dark, LayoutDensity::Compact, LayoutMode::Flow, EdgeStyle::Sharp, MotionMode::Off),
+        make_preset("graphite", "graphite", ThemeMode::Dark, LayoutDensity::Balanced, LayoutMode::Flow, EdgeStyle::Rounded, MotionMode::Off),
+        make_preset("editorial-cool", "editorial-cool", ThemeMode::Light, LayoutDensity::Balanced, LayoutMode::Flow, EdgeStyle::Rounded, MotionMode::Off),
+        make_preset("editorial-focus", "editorial-cool", ThemeMode::Light, LayoutDensity::Balanced, LayoutMode::Flow, EdgeStyle::Rounded, MotionMode::Off),
     ]
 }
 
@@ -609,7 +641,12 @@ pub fn resolve_render_options(options: Option<&RenderOptions>) -> Result<Resolve
     let profile_spec = opts
         .profile
         .or_else(|| preset.as_ref().map(|p| ProfileSpec::Name(p.profile.to_string())));
-    let profile = resolve_theme_profile(profile_spec.as_ref())?;
+    let mut profile = resolve_theme_profile(profile_spec.as_ref())?;
+    if preset.as_ref().map(|p| p.name) == Some("editorial-focus") {
+        if let Some(ref mut prof) = profile {
+            prof.focus_mode = true;
+        }
+    }
 
     Ok(ResolvedRenderOptions {
         theme,
@@ -645,8 +682,8 @@ fn push_svg_vars_block(out: &mut String, t: Option<&ThemeTokens>) {
         (&t.soft, &["--sc-soft"]),
         (&t.edge, &["--sc-edge", "--sc-arrow"]),
         (&t.edge_back, &["--sc-edge-back"]),
-        (&t.accent, &["--sc-tone-focal-stroke", "--sc-tone-focal-accent", "--sc-tone-focal-text"]),
-        (&t.accent_tint, &["--sc-tone-focal-fill"]),
+        (&t.accent, &["--sc-accent", "--sc-tone-focal-stroke", "--sc-tone-focal-accent", "--sc-tone-focal-text"]),
+        (&t.accent_tint, &["--sc-accent-tint", "--sc-tone-focal-fill"]),
         (&t.link, &["--sc-tone-link-stroke", "--sc-tone-link-accent", "--sc-tone-link-text"]),
         (&t.pill_bg, &["--sc-pill-bg"]),
         (&t.pill_border, &["--sc-pill-border"]),
@@ -777,4 +814,95 @@ pub fn theme_profile_html_css(profile: Option<&ThemeProfile>) -> String {
         );
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn srgb_channel_luminance(c: u8) -> f64 {
+        let v = (c as f64) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn relative_luminance(hex: &str) -> f64 {
+        let h = hex.trim_start_matches('#');
+        assert_eq!(h.len(), 6, "expected #rrggbb hex, got {hex}");
+        let r = u8::from_str_radix(&h[0..2], 16).unwrap();
+        let g = u8::from_str_radix(&h[2..4], 16).unwrap();
+        let b = u8::from_str_radix(&h[4..6], 16).unwrap();
+        0.2126 * srgb_channel_luminance(r)
+            + 0.7152 * srgb_channel_luminance(g)
+            + 0.0722 * srgb_channel_luminance(b)
+    }
+
+    fn contrast_ratio(a: &str, b: &str) -> f64 {
+        let la = relative_luminance(a);
+        let lb = relative_luminance(b);
+        let (l1, l2) = if la >= lb { (la, lb) } else { (lb, la) };
+        (l1 + 0.05) / (l2 + 0.05)
+    }
+
+    #[test]
+    fn wcag_contrast_all_builtin_profiles() {
+        assert_eq!(builtin_profile_names().len(), 11);
+        assert_eq!(builtin_presets().len(), 19);
+
+        for &(name, ref light, ref dark) in PROFILE_ROWS {
+            for (mode, row) in [("light", light), ("dark", dark)] {
+                let paper = row[0];
+                let card = row[3];
+                let ink = row[4];
+                let muted = row[5];
+                let edge = row[7];
+                let accent = row[9];
+                let link = row[11];
+                let pill_bg = row[12];
+                let pill_text = row[14];
+
+                for (fg_name, fg) in [
+                    ("ink", ink),
+                    ("muted", muted),
+                    ("accent", accent),
+                    ("link", link),
+                ] {
+                    for (bg_name, bg) in [("paper", paper), ("card", card)] {
+                        let cr = contrast_ratio(fg, bg);
+                        assert!(
+                            cr >= 4.5,
+                            "{name} ({mode}) {fg_name} ({fg}) vs {bg_name} ({bg}) failed WCAG AA: {cr:.2} < 4.50"
+                        );
+                    }
+                }
+
+                let pill_cr = contrast_ratio(pill_text, pill_bg);
+                assert!(
+                    pill_cr >= 4.5,
+                    "{name} ({mode}) pill_text ({pill_text}) vs pill_bg ({pill_bg}) failed WCAG AA: {pill_cr:.2} < 4.50"
+                );
+
+                let edge_cr = contrast_ratio(edge, paper);
+                assert!(
+                    edge_cr >= 3.0,
+                    "{name} ({mode}) edge ({edge}) vs paper ({paper}) failed WCAG 3:1: {edge_cr:.2} < 3.00"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn editorial_focus_preset_sets_focus_mode_on_editorial_cool() {
+        let opts = RenderOptions {
+            preset: Some("editorial-focus".to_string()),
+            ..Default::default()
+        };
+        let resolved = resolve_render_options(Some(&opts)).unwrap();
+        let prof = resolved.profile.expect("editorial-focus resolves profile");
+        assert_eq!(prof.name, "editorial-cool");
+        assert!(prof.focus_mode);
+    }
 }

@@ -3,6 +3,10 @@ use std::collections::BTreeSet;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::charts::{
+    parse_json_heatmap_value, parse_json_radar_value, parse_json_treemap_funnel_value,
+    parse_json_waterfall_value,
+};
 use crate::delta::{parse_json_delta_value};
 use crate::document::DiagramDocument;
 use crate::editorial::types::{
@@ -15,10 +19,18 @@ use crate::frontends::excalidraw_in::parse_excalidraw_value;
 use crate::gantt::parse_json_gantt;
 use crate::gitgraph::parse_json_gitgraph;
 use crate::packet::parse_json_packet_value;
+use crate::process::{
+    parse_json_fishbone_value, parse_json_kanban_value, parse_json_loop_value,
+    parse_json_security_matrix_value, parse_json_traceability_value,
+};
 use crate::quadrant::parse_json_quadrant;
 use crate::sankey::parse_json_sankey;
 use crate::sequence::parse_json_sequence;
 use crate::swimlane::parse_json_swimlane_value;
+use crate::systems::{
+    parse_json_deployment, parse_json_event_model, parse_json_pert, parse_json_service_blueprint,
+    parse_json_wardley,
+};
 use crate::timeline::{parse_json_layers, parse_json_timeline};
 use crate::xychart::{parse_json_pie_value, parse_json_xychart_value};
 
@@ -188,6 +200,20 @@ pub fn parse_json_input(raw: &str) -> Result<DiagramDocument, String> {
             "packet" => return Ok(DiagramDocument::Packet(parse_json_packet_value(&parsed)?)),
             "xychart" => return Ok(DiagramDocument::XyChart(parse_json_xychart_value(&parsed)?)),
             "pie" => return Ok(DiagramDocument::Pie(parse_json_pie_value(&parsed)?)),
+            "wardley" | "wardleymap" => return Ok(DiagramDocument::Wardley(parse_json_wardley(&parsed)?)),
+            "eventmodel" | "event_model" | "eventmodeling" => return Ok(DiagramDocument::EventModel(parse_json_event_model(&parsed)?)),
+            "deployment" => return Ok(DiagramDocument::Deployment(parse_json_deployment(&parsed)?)),
+            "pert" | "schedulenetwork" | "schedule" => return Ok(DiagramDocument::Pert(parse_json_pert(&parsed)?)),
+            "blueprint" | "serviceblueprint" | "service_blueprint" => return Ok(DiagramDocument::ServiceBlueprint(parse_json_service_blueprint(&parsed)?)),
+            "fishbone" | "ishikawa" => return Ok(DiagramDocument::Fishbone(parse_json_fishbone_value(&parsed)?)),
+            "traceability" => return Ok(DiagramDocument::Traceability(parse_json_traceability_value(&parsed)?)),
+            "matrix" | "securitymatrix" | "rbac" | "rbacmatrix" => return Ok(DiagramDocument::SecurityMatrix(parse_json_security_matrix_value(&parsed)?)),
+            "kanban" | "storymap" => return Ok(DiagramDocument::Kanban(parse_json_kanban_value(&parsed)?)),
+            "loop" | "flywheel" => return Ok(DiagramDocument::Loop(parse_json_loop_value(&parsed)?)),
+            "waterfall" => return Ok(DiagramDocument::Waterfall(parse_json_waterfall_value(&parsed)?)),
+            "radar" | "radarchart" => return Ok(DiagramDocument::Radar(parse_json_radar_value(&parsed)?)),
+            "heatmap" | "unitgrid" | "unit_grid" => return Ok(DiagramDocument::Heatmap(parse_json_heatmap_value(&parsed)?)),
+            "treemap" | "funnel" | "pyramid" => return Ok(DiagramDocument::TreemapFunnel(parse_json_treemap_funnel_value(&parsed)?)),
             _ => {}
         }
     }
