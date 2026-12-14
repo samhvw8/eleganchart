@@ -736,7 +736,7 @@ pub fn theme_profile_svg_css(root_id: &str, profile: Option<&ThemeProfile>) -> S
     if profile.light.is_none() && profile.dark.is_none() {
         return String::new();
     }
-    let is_mono = profile.name == "paper-mono";
+    let is_mono = profile.name == "paper-mono" || profile.name == "graphite";
     let mut out = String::new();
     let mut light_decls = String::with_capacity(512);
     push_svg_vars_block(&mut light_decls, profile.light.as_ref());
@@ -744,8 +744,7 @@ pub fn theme_profile_svg_css(root_id: &str, profile: Option<&ThemeProfile>) -> S
         push_mono_svg_overrides(&mut light_decls, false);
     }
     if !light_decls.is_empty() {
-        let _ = writeln!(out, "#{root_id} {{ {light_decls} }}");
-        let _ = write!(out, "#{root_id}[data-theme=\"light\"] {{ {light_decls} }}");
+        let _ = write!(out, "#{root_id},#{root_id}[data-theme=\"light\"]{{{light_decls}}}");
     }
     let mut dark_decls = String::with_capacity(512);
     push_svg_vars_block(&mut dark_decls, profile.dark.as_ref());
@@ -904,5 +903,9 @@ mod tests {
         let prof = resolved.profile.expect("editorial-focus resolves profile");
         assert_eq!(prof.name, "editorial-cool");
         assert!(prof.focus_mode);
+
+        let graphite = builtin_profile("graphite").expect("graphite profile");
+        let css = theme_profile_svg_css("root", Some(&graphite));
+        assert!(css.contains("--sc-phase-blue-stroke: #d4d4d8"));
     }
 }

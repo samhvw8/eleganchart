@@ -1,6 +1,7 @@
 # Update Log
 
 ## 2026-12-14
+* 23:59 **Update**: Delusional UI & perf pass: eliminate all 64/64 theme defects across Track A skins, shrink 28-format SVG output 65.79% (685KB -> 234KB) & WASM 28-format sweep 13.0ms -> 4.8ms via deferred base-theme variables and short IDs, speed up CLI PNG raster via 2D X-column tiling & targeted font/DEFLATE paths (mega 137.7ms -> 94.9ms, 28-sweep 776.9ms -> 457.1ms), and upgrade Web Playground with Cmd+K Plate Index, preset swatches, and 2x PNG export
 * 21:38 **Update**: Fix unitGrid editorial-focus series colors, heatmap mid-blue text contrast, funnel lower-stage label visibility, and kanban duplicate Release prefix
 * 19:55 **Update**: Add 14 diagram-design families, terminal/graphite/editorial-cool/editorial-focus profiles and presets, WCAG contrast gate, CLI/WASM/Web examples
 * 17:59 **Update**: Add eleganchart formats subcommand and expand CLI/JS help and skill format docs

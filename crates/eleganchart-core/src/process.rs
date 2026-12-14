@@ -6209,35 +6209,60 @@ fn render_loop_svg_inner(
     }
 
     // Step cards
+    let is_focus = resolved
+        .profile
+        .as_ref()
+        .is_some_and(|p| p.focus_mode || p.name == "editorial-focus");
     for step in &layout.steps {
-        let pal = resolve_svg_palette(step.raw.tone, Some(step.color));
+        let (card_fill, card_stroke, badge_fill, card_text): (String, String, String, String) =
+            if is_focus && step.raw.tone.is_none() {
+                if step.idx == 0 {
+                    (
+                        "var(--sc-accent-tint)".to_string(),
+                        "var(--sc-accent)".to_string(),
+                        "var(--sc-accent-tint)".to_string(),
+                        "var(--sc-ink)".to_string(),
+                    )
+                } else {
+                    let slot = ((step.idx - 1) % 5) + 1;
+                    (
+                        "var(--sc-pill-bg)".to_string(),
+                        format!("var(--sc-series-{slot})"),
+                        "var(--sc-paper)".to_string(),
+                        "var(--sc-ink)".to_string(),
+                    )
+                }
+            } else {
+                let pal = resolve_svg_palette(step.raw.tone, Some(step.color));
+                (
+                    pal.fill.to_string(),
+                    pal.stroke.to_string(),
+                    pal.pill_fill.to_string(),
+                    pal.text.to_string(),
+                )
+            };
         let r = step.rect;
         out.push(format!(
             "<g class=\"loop-step\" data-id=\"{}\">",
             esc_xml(&step.raw.id)
         ));
         out.push(format!(
-            "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"9\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.6\"/>",
+            "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"9\" fill=\"{card_fill}\" stroke=\"{card_stroke}\" stroke-width=\"1.6\"/>",
             fmt_num(r.x),
             fmt_num(r.y),
             fmt_num(r.w),
             fmt_num(r.h),
-            pal.fill,
-            pal.stroke
         ));
         // Step index badge at top-left corner
         out.push(format!(
-            "  <circle cx=\"{}\" cy=\"{}\" r=\"9.5\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1\"/>",
+            "  <circle cx=\"{}\" cy=\"{}\" r=\"9.5\" fill=\"{badge_fill}\" stroke=\"{card_stroke}\" stroke-width=\"1\"/>",
             fmt_num(r.x + 14.0),
             fmt_num(r.y),
-            pal.pill_fill,
-            pal.stroke
         ));
         out.push(format!(
-            "  <text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"9.5\" font-weight=\"700\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
+            "  <text x=\"{}\" y=\"{}\" fill=\"{card_text}\" font-size=\"9.5\" font-weight=\"700\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
             fmt_num(r.x + 14.0),
             fmt_num(r.y),
-            pal.text,
             step.idx + 1
         ));
 
@@ -6246,10 +6271,9 @@ fn render_loop_svg_inner(
         let mut ty = r.y + r.h * 0.5 - total_h * 0.5 + 8.0;
         for line in &step.title_lines {
             out.push(format!(
-                "  <text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"12\" font-weight=\"700\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
+                "  <text x=\"{}\" y=\"{}\" fill=\"{card_text}\" font-size=\"12\" font-weight=\"700\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
                 fmt_num(r.x + r.w * 0.5),
                 fmt_num(ty),
-                pal.text,
                 esc_xml(line)
             ));
             ty += 15.0;

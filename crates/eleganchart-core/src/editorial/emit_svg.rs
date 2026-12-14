@@ -1054,37 +1054,107 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
     svg.push_str(&m_prefix);
     svg.push_str("grid\" width=\"20\" height=\"20\" patternUnits=\"userSpaceOnUse\"><circle cx=\"1\" cy=\"1\" r=\"0.85\" fill=\"var(--sc-grid)\" opacity=\"0.45\"/></pattern>\n  <filter id=\"");
     svg.push_str(&m_prefix);
-    svg.push_str("shadow\" x=\"-6%\" y=\"-8%\" width=\"112%\" height=\"122%\"><feDropShadow dx=\"0\" dy=\"1.5\" stdDeviation=\"2.2\" flood-color=\"#000000\" flood-opacity=\"0.10\"/></filter>\n  <marker id=\"");
-    svg.push_str(&m_prefix);
-    svg.push_str("arrow\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-arrow)\"/></marker>\n  <marker id=\"");
-    svg.push_str(&m_prefix);
-    svg.push_str("arrow-back\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-arrow-back)\"/></marker>\n  <marker id=\"");
-    svg.push_str(&m_prefix);
-    svg.push_str("arrow-focal\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-tone-focal-stroke)\"/></marker>\n  <marker id=\"");
-    svg.push_str(&m_prefix);
-    svg.push_str("arrow-link\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-tone-link-stroke)\"/></marker>\n  <marker id=\"");
-    svg.push_str(&m_prefix);
-    svg.push_str("arrow-warn\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-tone-warn-stroke)\"/></marker>");
-    for bi in 0..6 {
-        let _ = write!(
-            svg,
-            "\n  <marker id=\"{m_prefix}arrow-bus-{bi}\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-bus-{bi})\"/></marker>"
-        );
+    let mut need_arrow = all_nodes.iter().any(|n| n.raw.start == Some(true));
+    let mut need_back = false;
+    let mut need_focal = false;
+    let mut need_link = false;
+    let mut need_warn = false;
+    let mut need_bus = [false; 6];
+    let mut need_start = [false; 5];
+    let mut need_start_bus = [false; 6];
+    for r in &routes {
+        let tone = r.ce.edge.tone.unwrap_or(EditorialTone::Muted);
+        let u_rank = node_rank.get(r.ce.u_id.as_str()).copied().unwrap_or(0);
+        let v_rank = node_rank.get(r.ce.v_id.as_str()).copied().unwrap_or(0);
+        let is_back = v_rank < u_rank && tone == EditorialTone::Muted;
+        let use_bus = r.ce.bus_color_idx.is_some() && tone == EditorialTone::Muted;
+        let bi_opt = r.ce.bus_color_idx;
+        let bidi = r.ce.edge.bidirectional == Some(true);
+        match tone {
+            EditorialTone::Focal => {
+                need_focal = true;
+                if bidi { need_start[2] = true; }
+            }
+            EditorialTone::Link => {
+                need_link = true;
+                if bidi { need_start[3] = true; }
+            }
+            EditorialTone::Warn => {
+                need_warn = true;
+                if bidi { need_start[4] = true; }
+            }
+            _ if use_bus => {
+                if let Some(bi) = bi_opt {
+                    if bi < 6 {
+                        need_bus[bi] = true;
+                        if bidi { need_start_bus[bi] = true; }
+                    }
+                }
+            }
+            _ if is_back => {
+                need_back = true;
+                if bidi { need_start[1] = true; }
+            }
+            _ => {
+                need_arrow = true;
+                if bidi { need_start[0] = true; }
+            }
+        }
     }
-    if routes.iter().any(|r| r.ce.edge.bidirectional == Some(true)) {
-        for (suffix, fill) in [
-            ("", "var(--sc-arrow)"),
-            ("-back", "var(--sc-arrow-back)"),
-            ("-focal", "var(--sc-tone-focal-stroke)"),
-            ("-link", "var(--sc-tone-link-stroke)"),
-            ("-warn", "var(--sc-tone-warn-stroke)"),
-        ] {
+    for (item, _, _) in &legend_rows {
+        if matches!(item.kind, Some(LegendKind::Edge)) {
+            match item.tone {
+                EditorialTone::Focal => need_focal = true,
+                EditorialTone::Link => need_link = true,
+                EditorialTone::Warn => need_warn = true,
+                _ => need_arrow = true,
+            }
+        }
+    }
+
+    svg.push_str("shadow\" x=\"-6%\" y=\"-8%\" width=\"112%\" height=\"122%\"><feDropShadow dx=\"0\" dy=\"1.5\" stdDeviation=\"2.2\" flood-color=\"#000000\" flood-opacity=\"0.10\"/></filter>");
+    if need_arrow {
+        let _ = write!(svg, "\n  <marker id=\"{m_prefix}arrow\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-arrow)\"/></marker>");
+    }
+    if need_back {
+        let _ = write!(svg, "\n  <marker id=\"{m_prefix}arrow-back\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-arrow-back)\"/></marker>");
+    }
+    if need_focal {
+        let _ = write!(svg, "\n  <marker id=\"{m_prefix}arrow-focal\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-tone-focal-stroke)\"/></marker>");
+    }
+    if need_link {
+        let _ = write!(svg, "\n  <marker id=\"{m_prefix}arrow-link\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-tone-link-stroke)\"/></marker>");
+    }
+    if need_warn {
+        let _ = write!(svg, "\n  <marker id=\"{m_prefix}arrow-warn\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-tone-warn-stroke)\"/></marker>");
+    }
+    for (bi, &used) in need_bus.iter().enumerate() {
+        if used {
+            let _ = write!(
+                svg,
+                "\n  <marker id=\"{m_prefix}arrow-bus-{bi}\" markerWidth=\"9\" markerHeight=\"7\" refX=\"7.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"0 0.5, 8.5 3.5, 0 6.5, 2 3.5\" fill=\"var(--sc-bus-{bi})\"/></marker>"
+            );
+        }
+    }
+    for (idx, (suffix, fill)) in [
+        ("", "var(--sc-arrow)"),
+        ("-back", "var(--sc-arrow-back)"),
+        ("-focal", "var(--sc-tone-focal-stroke)"),
+        ("-link", "var(--sc-tone-link-stroke)"),
+        ("-warn", "var(--sc-tone-warn-stroke)"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        if need_start[idx] {
             let _ = write!(
                 svg,
                 "\n  <marker id=\"{m_prefix}arrow-start{suffix}\" markerWidth=\"9\" markerHeight=\"7\" refX=\"1.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"8.5 0.5, 0 3.5, 8.5 6.5, 6.5 3.5\" fill=\"{fill}\"/></marker>"
             );
         }
-        for bi in 0..6 {
+    }
+    for (bi, &used) in need_start_bus.iter().enumerate() {
+        if used {
             let _ = write!(
                 svg,
                 "\n  <marker id=\"{m_prefix}arrow-start-bus-{bi}\" markerWidth=\"9\" markerHeight=\"7\" refX=\"1.5\" refY=\"3.5\" orient=\"auto\"><polygon points=\"8.5 0.5, 0 3.5, 8.5 6.5, 6.5 3.5\" fill=\"var(--sc-bus-{bi})\"/></marker>"
@@ -1817,9 +1887,47 @@ pub fn emit_section_svg(fin: FinalizedSection<'_>) -> BuiltSvg {
     }
 
     // Nodes
+    let is_focus_profile = fin
+        .profile
+        .is_some_and(|p| p.focus_mode || p.name == "editorial-focus");
+    let auto_focus_node_idx = if is_focus_profile
+        && !all_nodes.is_empty()
+        && !all_nodes
+            .iter()
+            .any(|n| n.raw.tone == Some(EditorialTone::Focal))
+        && !routes
+            .iter()
+            .any(|r| r.ce.edge.tone == Some(EditorialTone::Focal))
+    {
+        let mut best_idx = 0usize;
+        let mut best_deg = 0usize;
+        for (ni, n) in all_nodes.iter().enumerate() {
+            let deg = routes
+                .iter()
+                .filter(|r| r.ce.u_id == n.raw.id || r.ce.v_id == n.raw.id)
+                .count();
+            if ni == 0 || deg > best_deg {
+                best_idx = ni;
+                best_deg = deg;
+            }
+        }
+        Some(best_idx)
+    } else {
+        None
+    };
+
     for (ni, n) in all_nodes.iter().enumerate() {
-        let tone = n.raw.tone.unwrap_or(EditorialTone::Default);
-        let p = resolve_node_palette(&n.raw);
+        let is_auto_focal = auto_focus_node_idx == Some(ni);
+        let tone = if is_auto_focal {
+            EditorialTone::Focal
+        } else {
+            n.raw.tone.unwrap_or(EditorialTone::Default)
+        };
+        let p = if is_auto_focal {
+            tone_palette(EditorialTone::Focal)
+        } else {
+            resolve_node_palette(&n.raw)
+        };
         let shape = n.raw.shape.unwrap_or_default();
         let dash = if n.raw.dotted == Some(true) {
             " stroke-dasharray=\"3,3\""

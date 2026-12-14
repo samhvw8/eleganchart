@@ -4,6 +4,7 @@ import wasmInit, {
   list_presets_json,
   recommend_json_json,
   recommend_mermaid_json,
+  render_auto_svg,
   render_compare_json_html,
   render_compare_mermaid_html,
   render_diagram,
@@ -11,6 +12,7 @@ import wasmInit, {
 } from "../pkg/eleganchart_wasm.js";
 
 let initPromise = null;
+let initialized = false;
 
 function isNodeRuntime() {
   return typeof process !== "undefined" && Boolean(process.versions && process.versions.node);
@@ -21,6 +23,9 @@ function isNodeRuntime() {
  * Safe to call repeatedly; concurrent calls share one initialization promise.
  */
 export async function init(wasmInput) {
+  if (initialized && wasmInput === undefined) {
+    return;
+  }
   if (!initPromise) {
     initPromise = (async () => {
       if (wasmInput !== undefined) {
@@ -28,17 +33,24 @@ export async function init(wasmInput) {
           typeof wasmInput === "object" && wasmInput !== null && "module_or_path" in wasmInput
             ? wasmInput
             : { module_or_path: wasmInput };
-        return await wasmInit(arg);
+        const res = await wasmInit(arg);
+        initialized = true;
+        return res;
       }
       if (isNodeRuntime()) {
         const fs = await import("node:fs/promises");
         const wasmUrl = new URL("../pkg/eleganchart_wasm_bg.wasm", import.meta.url);
         const bytes = await fs.readFile(wasmUrl);
-        return initSync({ module: bytes });
+        const res = initSync({ module: bytes });
+        initialized = true;
+        return res;
       }
-      return await wasmInit();
+      const res = await wasmInit();
+      initialized = true;
+      return res;
     })().catch((err) => {
       initPromise = null;
+      initialized = false;
       throw err;
     });
   }
@@ -71,15 +83,24 @@ function looksLikeJson(input) {
 
 /** Render any supported diagram syntax to the chosen output format. */
 export async function render(input, options = {}) {
-  await init();
+  if (!initialized) await init();
   const from = options.from ?? "auto";
   const format = options.format ?? "svg";
   return render_diagram(String(input ?? ""), from, format, serializeOptions(options));
 }
 
 /** Render any supported diagram syntax directly to SVG markup. */
-export async function renderSvg(input, options = {}) {
-  return await render(input, { ...options, format: "svg" });
+export async function renderSvg(input, options) {
+  if (!initialized) await init();
+  if (!options) {
+    return render_auto_svg(String(input ?? ""));
+  }
+  return render_diagram(
+    String(input ?? ""),
+    options.from ?? "auto",
+    "svg",
+    serializeOptions(options),
+  );
 }
 
 /** Render any supported diagram syntax directly to a standalone interactive HTML document. */

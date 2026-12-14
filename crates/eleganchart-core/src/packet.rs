@@ -645,26 +645,44 @@ fn render_packet_svg_inner(
         8
     };
     out.push("<g class=\"packet-ruler\">".to_string());
+    let mut major_d = String::new();
+    let mut minor_d = String::new();
+    let mut ruler_texts = Vec::new();
+    let gy = fmt_num(layout.grid_y);
+    let ruler_y = fmt_num(layout.grid_y - 11.0);
     for bit in 0..=layout.row_bits {
         let bx = round4(layout.grid_x + (bit as f64) * layout.bit_w);
         let major = bit % 8 == 0 || bit == layout.row_bits;
         let tick_h = if major { 9.0 } else { 5.0 };
-        out.push(format!(
-            "  <line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"var(--sc-muted)\" stroke-width=\"{}\"/>",
+        let path_target = if major { &mut major_d } else { &mut minor_d };
+        use std::fmt::Write as _;
+        let _ = write!(
+            path_target,
+            "M{} {}V{}",
             fmt_num(bx),
             fmt_num(layout.grid_y - tick_h),
-            fmt_num(bx),
-            fmt_num(layout.grid_y),
-            if major { "1.3" } else { "0.8" }
-        ));
+            gy
+        );
         if bit < layout.row_bits && (bit % ruler_label_step == 0 || bit == layout.row_bits - 1) {
-            out.push(format!(
-                "  <text x=\"{}\" y=\"{}\" fill=\"var(--sc-muted)\" font-size=\"9.5\" font-weight=\"{}\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\">{bit}</text>",
-                fmt_num(bx + layout.bit_w * 0.5),
-                fmt_num(layout.grid_y - 11.0),
-                if bit % 8 == 0 { "700" } else { "500" }
+            let weight = if bit % 8 == 0 { " font-weight=\"700\"" } else { "" };
+            ruler_texts.push(format!(
+                "  <text x=\"{}\" y=\"{ruler_y}\"{weight}>{bit}</text>",
+                fmt_num(bx + layout.bit_w * 0.5)
             ));
         }
+    }
+    if !major_d.is_empty() {
+        out.push(format!("  <path d=\"{major_d}\" fill=\"none\" stroke=\"var(--sc-muted)\" stroke-width=\"1.3\"/>"));
+    }
+    if !minor_d.is_empty() {
+        out.push(format!("  <path d=\"{minor_d}\" fill=\"none\" stroke=\"var(--sc-muted)\" stroke-width=\"0.8\"/>"));
+    }
+    if !ruler_texts.is_empty() {
+        out.push(format!(
+            "  <g fill=\"var(--sc-muted)\" font-size=\"9.5\" font-weight=\"500\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\">"
+        ));
+        out.extend(ruler_texts);
+        out.push("  </g>".to_string());
     }
     out.push("</g>".to_string());
 
@@ -724,15 +742,23 @@ fn render_packet_svg_inner(
         ));
 
         // Internal subtle bit boundary ticks along bottom edge of multi-bit cells
-        for b in (cell.col_start + 1)..=cell.col_end {
-            let tx = round4(layout.grid_x + (b as f64) * layout.bit_w);
-            let tick_h = if b % 8 == 0 { 7.0 } else { 3.5 };
+        if cell.col_end > cell.col_start {
+            let mut tick_d = String::new();
+            let yb = fmt_num(cell.y + cell.h);
+            for b in (cell.col_start + 1)..=cell.col_end {
+                let tx = round4(layout.grid_x + (b as f64) * layout.bit_w);
+                let tick_h = if b % 8 == 0 { 7.0 } else { 3.5 };
+                use std::fmt::Write as _;
+                let _ = write!(
+                    tick_d,
+                    "M{} {}V{}",
+                    fmt_num(tx),
+                    fmt_num(cell.y + cell.h - tick_h),
+                    yb
+                );
+            }
             out.push(format!(
-                "  <line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{stroke}\" stroke-opacity=\"0.45\" stroke-width=\"0.9\"/>",
-                fmt_num(tx),
-                fmt_num(cell.y + cell.h - tick_h),
-                fmt_num(tx),
-                fmt_num(cell.y + cell.h)
+                "  <path d=\"{tick_d}\" fill=\"none\" stroke=\"{stroke}\" stroke-opacity=\"0.45\" stroke-width=\"0.9\"/>"
             ));
         }
 

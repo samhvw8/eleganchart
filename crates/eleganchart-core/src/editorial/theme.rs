@@ -1,12 +1,297 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use super::types::{
     EditorialLegendItem, EditorialNode, EditorialPhaseColor, EditorialTone, PaletteEntry,
 };
-use crate::profiles::{
-    theme_profile_svg_css, MotionMode, ThemeProfile, SERIES_PALETTE_DARK, SERIES_PALETTE_LIGHT,
-};
+use crate::profiles::{theme_profile_svg_css, MotionMode, ThemeMode, ThemeProfile};
+
+pub(crate) const BASE_THEME_CSS_MARKER: &str = "/*EC_BASE*/";
+
+thread_local! {
+    static DEFER_BASE_THEME: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) struct DeferBaseThemeGuard(bool);
+
+impl DeferBaseThemeGuard {
+    pub(crate) fn enter() -> Self {
+        let prev = DEFER_BASE_THEME.with(|flag| {
+            let old = flag.get();
+            flag.set(true);
+            old
+        });
+        Self(prev)
+    }
+}
+
+impl Drop for DeferBaseThemeGuard {
+    fn drop(&mut self) {
+        let prev = self.0;
+        DEFER_BASE_THEME.with(|flag| flag.set(prev));
+    }
+}
+
+pub(crate) const BASE_THEME_VARS: &[(&str, &str, &str)] = &[
+    ("--sc-paper", "#f8fafc", "#0f172a"),
+    ("--sc-paper-border", "#e2e8f0", "#334155"),
+    ("--sc-grid", "#cbd5e1", "#334155"),
+    ("--sc-ink", "#0f172a", "#f1f5f9"),
+    ("--sc-muted", "#475569", "#94a3b8"),
+    ("--sc-soft", "#64748b", "#94a3b8"),
+    ("--sc-edge", "#64748b", "#94a3b8"),
+    ("--sc-edge-back", "#94a3b8", "#7c8ba1"),
+    ("--sc-arrow", "#475569", "#cbd5e1"),
+    ("--sc-arrow-back", "#64748b", "#94a3b8"),
+    ("--sc-accent", "#dc2626", "#f87171"),
+    ("--sc-accent-tint", "#fef2f2", "#351419"),
+    ("--sc-series-1", "#7c8f6f", "#9caf8f"),
+    ("--sc-series-2", "#5e7a9b", "#82a0c0"),
+    ("--sc-series-3", "#b8915a", "#d3ad7a"),
+    ("--sc-series-4", "#9c6b50", "#b88670"),
+    ("--sc-series-5", "#6e6479", "#8d8298"),
+    ("--sc-bus-0", "#2563eb", "#60a5fa"),
+    ("--sc-bus-1", "#0d9488", "#2dd4bf"),
+    ("--sc-bus-2", "#7c3aed", "#a78bfa"),
+    ("--sc-bus-3", "#c2410c", "#fb923c"),
+    ("--sc-bus-4", "#be185d", "#f472b6"),
+    ("--sc-bus-5", "#047857", "#34d399"),
+    ("--sc-pill-bg", "#fff", "#1e293b"),
+    ("--sc-pill-zone-bg", "#f1f5f9", "#1e293b"),
+    ("--sc-pill-border", "#cbd5e1", "#475569"),
+    ("--sc-pill-text", "#334155", "#e2e8f0"),
+    ("--sc-start", "#0f172a", "#f8fafc"),
+    ("--sc-start-ring", "rgba(15,23,42,.08)", "rgba(248,250,252,.16)"),
+    ("--sc-zone-fill", "rgba(241,245,249,.78)", "rgba(30,41,59,.72)"),
+    ("--sc-zone-stroke", "rgba(100,116,139,.28)", "rgba(148,163,184,.32)"),
+    ("--sc-tag-bg", "rgba(255,255,255,.78)", "rgba(15,23,42,.72)"),
+    ("--sc-badge-fill", "#fee2e2", "#450a0a"),
+    ("--sc-badge-stroke", "#dc2626", "#f87171"),
+    ("--sc-badge-text", "#b91c1c", "#fecaca"),
+    ("--sc-badge-neutral-fill", "rgba(15,23,42,.06)", "rgba(248,250,252,.1)"),
+    ("--sc-shadow", "rgba(15,23,42,.06)", "rgba(0,0,0,.42)"),
+    ("--sc-tone-default-fill", "#fff", "#1e293b"),
+    ("--sc-tone-default-stroke", "#475569", "#64748b"),
+    ("--sc-tone-default-accent", "#64748b", "#94a3b8"),
+    ("--sc-tone-default-pill", "#f1f5f9", "#334155"),
+    ("--sc-tone-default-tag", "rgba(51,65,85,.32)", "rgba(148,163,184,.45)"),
+    ("--sc-tone-muted-fill", "#f8fafc", "#1e293b"),
+    ("--sc-tone-muted-stroke", "#64748b", "#64748b"),
+    ("--sc-tone-muted-accent", "#94a3b8", "#64748b"),
+    ("--sc-tone-muted-pill", "#f1f5f9", "#334155"),
+    ("--sc-tone-muted-tag", "rgba(71,85,105,.35)", "rgba(148,163,184,.4)"),
+    ("--sc-tone-focal-fill", "#fef2f2", "#351419"),
+    ("--sc-tone-focal-stroke", "#dc2626", "#f87171"),
+    ("--sc-tone-focal-text", "#b91c1c", "#fecaca"),
+    ("--sc-tone-focal-pill", "#fee2e2", "#450a0a"),
+    ("--sc-tone-focal-tag", "rgba(220,38,38,.45)", "rgba(248,113,113,.5)"),
+    ("--sc-tone-warn-fill", "#fffbeb", "#2d1f0d"),
+    ("--sc-tone-warn-stroke", "#d97706", "#fbbf24"),
+    ("--sc-tone-warn-text", "#b45309", "#fde68a"),
+    ("--sc-tone-warn-pill", "#fef3c7", "#451a03"),
+    ("--sc-tone-warn-tag", "rgba(217,119,6,.45)", "rgba(251,191,36,.5)"),
+    ("--sc-tone-link-fill", "#eff6ff", "#172554"),
+    ("--sc-tone-link-stroke", "#2563eb", "#60a5fa"),
+    ("--sc-tone-link-text", "#1d4ed8", "#bfdbfe"),
+    ("--sc-tone-link-pill", "#dbeafe", "#1e3a8a"),
+    ("--sc-tone-link-tag", "rgba(37,99,235,.45)", "rgba(96,165,250,.5)"),
+    ("--sc-tone-closed-fill", "#ecfdf5", "#0d2b22"),
+    ("--sc-tone-closed-stroke", "#059669", "#34d399"),
+    ("--sc-tone-closed-text", "#047857", "#a7f3d0"),
+    ("--sc-tone-closed-pill", "#d1fae5", "#064e3b"),
+    ("--sc-tone-closed-tag", "rgba(5,150,105,.45)", "rgba(52,211,153,.5)"),
+    ("--sc-phase-tan-fill", "#fdfaf5", "#27201a"),
+    ("--sc-phase-tan-stroke", "#b08968", "#d4a373"),
+    ("--sc-phase-tan-sub", "#8b5e3c", "#e6ccb2"),
+    ("--sc-phase-tan-pill", "#f5ebe0", "#3b2f24"),
+    ("--sc-phase-tan-tag", "rgba(176,137,104,.48)", "rgba(212,163,115,.45)"),
+    ("--sc-phase-blue-fill", "#f3f8ff", "#172542"),
+    ("--sc-phase-blue-stroke", "#3b82f6", "#60a5fa"),
+    ("--sc-phase-blue-sub", "#1d4ed8", "#93c5fd"),
+    ("--sc-phase-blue-pill", "#dbeafe", "#1e3a5f"),
+    ("--sc-phase-blue-tag", "rgba(59,130,246,.45)", "rgba(96,165,250,.45)"),
+    ("--sc-phase-teal-fill", "#f0fdf9", "#102a27"),
+    ("--sc-phase-teal-stroke", "#0f766e", "#2dd4bf"),
+    ("--sc-phase-teal-sub", "#0f766e", "#5eead4"),
+    ("--sc-phase-teal-pill", "#ccfbf1", "#134e4a"),
+    ("--sc-phase-teal-tag", "rgba(15,118,110,.45)", "rgba(45,212,191,.45)"),
+    ("--sc-phase-purple-fill", "#f7f5ff", "#23193d"),
+    ("--sc-phase-purple-stroke", "#7c3aed", "#a78bfa"),
+    ("--sc-phase-purple-sub", "#6d28d9", "#c4b5fd"),
+    ("--sc-phase-purple-pill", "#ede9fe", "#3b2667"),
+    ("--sc-phase-purple-tag", "rgba(124,58,237,.45)", "rgba(167,139,250,.45)"),
+    ("--sc-phase-yellow-fill", "#fefce8", "#2b240c"),
+    ("--sc-phase-yellow-stroke", "#ca8a04", "#facc15"),
+    ("--sc-phase-yellow-sub", "#854d0e", "#fde047"),
+    ("--sc-phase-yellow-pill", "#fef9c3", "#423710"),
+    ("--sc-phase-yellow-tag", "rgba(202,138,4,.45)", "rgba(250,204,21,.45)"),
+    ("--sc-phase-orange-fill", "#fff7ed", "#2f1a0d"),
+    ("--sc-phase-orange-stroke", "#ea580c", "#fb923c"),
+    ("--sc-phase-orange-sub", "#c2410c", "#fdba74"),
+    ("--sc-phase-orange-pill", "#ffedd5", "#4a2610"),
+    ("--sc-phase-orange-tag", "rgba(234,88,12,.45)", "rgba(251,146,60,.45)"),
+    ("--sc-phase-pink-fill", "#fdf2f8", "#301627"),
+    ("--sc-phase-pink-stroke", "#db2777", "#f472b6"),
+    ("--sc-phase-pink-sub", "#be185d", "#f9a8d4"),
+    ("--sc-phase-pink-pill", "#fce7f3", "#4c1d3d"),
+    ("--sc-phase-pink-tag", "rgba(219,39,119,.45)", "rgba(244,114,182,.45)"),
+];
+
+pub(crate) fn base_theme_var_index(name: &str) -> Option<usize> {
+    Some(match name {
+        "--sc-paper" => 0,
+        "--sc-paper-border" => 1,
+        "--sc-grid" => 2,
+        "--sc-ink" => 3,
+        "--sc-muted" => 4,
+        "--sc-soft" => 5,
+        "--sc-edge" => 6,
+        "--sc-edge-back" => 7,
+        "--sc-arrow" => 8,
+        "--sc-arrow-back" => 9,
+        "--sc-accent" => 10,
+        "--sc-accent-tint" => 11,
+        "--sc-series-1" => 12,
+        "--sc-series-2" => 13,
+        "--sc-series-3" => 14,
+        "--sc-series-4" => 15,
+        "--sc-series-5" => 16,
+        "--sc-bus-0" => 17,
+        "--sc-bus-1" => 18,
+        "--sc-bus-2" => 19,
+        "--sc-bus-3" => 20,
+        "--sc-bus-4" => 21,
+        "--sc-bus-5" => 22,
+        "--sc-pill-bg" => 23,
+        "--sc-pill-zone-bg" => 24,
+        "--sc-pill-border" => 25,
+        "--sc-pill-text" => 26,
+        "--sc-start" => 27,
+        "--sc-start-ring" => 28,
+        "--sc-zone-fill" => 29,
+        "--sc-zone-stroke" => 30,
+        "--sc-tag-bg" => 31,
+        "--sc-badge-fill" => 32,
+        "--sc-badge-stroke" => 33,
+        "--sc-badge-text" => 34,
+        "--sc-badge-neutral-fill" => 35,
+        "--sc-shadow" => 36,
+        "--sc-tone-default-fill" => 37,
+        "--sc-tone-default-stroke" => 38,
+        "--sc-tone-default-accent" => 39,
+        "--sc-tone-default-pill" => 40,
+        "--sc-tone-default-tag" => 41,
+        "--sc-tone-muted-fill" => 42,
+        "--sc-tone-muted-stroke" => 43,
+        "--sc-tone-muted-accent" => 44,
+        "--sc-tone-muted-pill" => 45,
+        "--sc-tone-muted-tag" => 46,
+        "--sc-tone-focal-fill" => 47,
+        "--sc-tone-focal-stroke" => 48,
+        "--sc-tone-focal-text" => 49,
+        "--sc-tone-focal-pill" => 50,
+        "--sc-tone-focal-tag" => 51,
+        "--sc-tone-warn-fill" => 52,
+        "--sc-tone-warn-stroke" => 53,
+        "--sc-tone-warn-text" => 54,
+        "--sc-tone-warn-pill" => 55,
+        "--sc-tone-warn-tag" => 56,
+        "--sc-tone-link-fill" => 57,
+        "--sc-tone-link-stroke" => 58,
+        "--sc-tone-link-text" => 59,
+        "--sc-tone-link-pill" => 60,
+        "--sc-tone-link-tag" => 61,
+        "--sc-tone-closed-fill" => 62,
+        "--sc-tone-closed-stroke" => 63,
+        "--sc-tone-closed-text" => 64,
+        "--sc-tone-closed-pill" => 65,
+        "--sc-tone-closed-tag" => 66,
+        "--sc-phase-tan-fill" => 67,
+        "--sc-phase-tan-stroke" => 68,
+        "--sc-phase-tan-sub" => 69,
+        "--sc-phase-tan-pill" => 70,
+        "--sc-phase-tan-tag" => 71,
+        "--sc-phase-blue-fill" => 72,
+        "--sc-phase-blue-stroke" => 73,
+        "--sc-phase-blue-sub" => 74,
+        "--sc-phase-blue-pill" => 75,
+        "--sc-phase-blue-tag" => 76,
+        "--sc-phase-teal-fill" => 77,
+        "--sc-phase-teal-stroke" => 78,
+        "--sc-phase-teal-sub" => 79,
+        "--sc-phase-teal-pill" => 80,
+        "--sc-phase-teal-tag" => 81,
+        "--sc-phase-purple-fill" => 82,
+        "--sc-phase-purple-stroke" => 83,
+        "--sc-phase-purple-sub" => 84,
+        "--sc-phase-purple-pill" => 85,
+        "--sc-phase-purple-tag" => 86,
+        "--sc-phase-yellow-fill" => 87,
+        "--sc-phase-yellow-stroke" => 88,
+        "--sc-phase-yellow-sub" => 89,
+        "--sc-phase-yellow-pill" => 90,
+        "--sc-phase-yellow-tag" => 91,
+        "--sc-phase-orange-fill" => 92,
+        "--sc-phase-orange-stroke" => 93,
+        "--sc-phase-orange-sub" => 94,
+        "--sc-phase-orange-pill" => 95,
+        "--sc-phase-orange-tag" => 96,
+        "--sc-phase-pink-fill" => 97,
+        "--sc-phase-pink-stroke" => 98,
+        "--sc-phase-pink-sub" => 99,
+        "--sc-phase-pink-pill" => 100,
+        "--sc-phase-pink-tag" => 101,
+        _ => return None,
+    })
+}
+
+fn emit_masked_vars(out: &mut String, mask: u128, dark: bool) {
+    let mut first = true;
+    for (idx, &(name, light_val, dark_val)) in BASE_THEME_VARS.iter().enumerate() {
+        if (mask & (1u128 << idx)) != 0 {
+            if !first {
+                out.push(';');
+            }
+            out.push_str(name);
+            out.push(':');
+            out.push_str(if dark { dark_val } else { light_val });
+            first = false;
+        }
+    }
+}
+
+pub(crate) fn emit_base_theme_css(
+    out: &mut String,
+    root_id: &str,
+    theme: ThemeMode,
+    mask: u128,
+) {
+    if mask == 0 {
+        return;
+    }
+    match theme {
+        ThemeMode::Light => {
+            let _ = write!(out, "#{root_id},#{root_id}[data-theme=\"light\"]{{");
+            emit_masked_vars(out, mask, false);
+            out.push('}');
+        }
+        ThemeMode::Dark => {
+            let _ = write!(out, "#{root_id},#{root_id}[data-theme=\"dark\"]{{");
+            emit_masked_vars(out, mask, true);
+            out.push('}');
+        }
+        ThemeMode::Auto => {
+            let _ = write!(out, "#{root_id},#{root_id}[data-theme=\"light\"]{{");
+            emit_masked_vars(out, mask, false);
+            let _ = write!(out, "}}@media (prefers-color-scheme: dark){{#{root_id}{{");
+            emit_masked_vars(out, mask, true);
+            let _ = write!(out, "}}}}#{root_id}[data-theme=\"dark\"]{{");
+            emit_masked_vars(out, mask, true);
+            out.push('}');
+        }
+    }
+}
 
 pub fn tone_palette(tone: EditorialTone) -> PaletteEntry {
     match tone {
@@ -148,17 +433,11 @@ pub fn phase_palette(phase: EditorialPhaseColor) -> PaletteEntry {
     }
 }
 
-fn series_vars_css(palette: &[&str; 5]) -> String {
-    let mut out = String::new();
-    for (i, hex) in palette.iter().enumerate() {
-        let _ = write!(out, "\n    --sc-series-{}: {hex};", i + 1);
-    }
-    out
-}
-
-fn focus_mode_css(root_id: &str) -> String {
-    let mut decls = String::from(
-        "--sc-tone-focal-pill: var(--sc-tone-focal-fill); \
+fn push_focus_mode_css(out: &mut String, root_id: &str) {
+    let _ = write!(
+        out,
+        "\n#{root_id}, #{root_id}[data-theme=\"light\"], #{root_id}[data-theme=\"dark\"] {{ \
+         --sc-tone-focal-pill: var(--sc-tone-focal-fill); \
          --sc-tone-focal-tag: var(--sc-tone-focal-stroke); \
          --sc-badge-fill: var(--sc-tone-focal-fill); \
          --sc-badge-stroke: var(--sc-tone-focal-stroke); \
@@ -170,7 +449,7 @@ fn focus_mode_css(root_id: &str) -> String {
          --sc-tone-link-fill: var(--sc-pill-bg); --sc-tone-link-stroke: var(--sc-muted); \
          --sc-tone-link-text: var(--sc-ink); --sc-tone-link-pill: var(--sc-paper); --sc-tone-link-tag: var(--sc-paper-border); \
          --sc-tone-closed-fill: var(--sc-paper); --sc-tone-closed-stroke: var(--sc-muted); \
-         --sc-tone-closed-text: var(--sc-muted); --sc-tone-closed-pill: var(--sc-grid); --sc-tone-closed-tag: var(--sc-paper-border);",
+         --sc-tone-closed-text: var(--sc-muted); --sc-tone-closed-pill: var(--sc-grid); --sc-tone-closed-tag: var(--sc-paper-border);"
     );
     for (i, p) in ["tan", "blue", "teal", "purple", "yellow", "orange", "pink"]
         .iter()
@@ -182,43 +461,48 @@ fn focus_mode_css(root_id: &str) -> String {
             ("var(--sc-paper)", "var(--sc-ink)", "var(--sc-grid)")
         };
         let _ = write!(
-            decls,
+            out,
             " --sc-phase-{p}-fill: {fill}; --sc-phase-{p}-stroke: {stroke}; --sc-phase-{p}-sub: var(--sc-muted); --sc-phase-{p}-pill: {pill}; --sc-phase-{p}-tag: var(--sc-paper-border);"
         );
     }
-    format!(
-        "\n#{root_id}, #{root_id}[data-theme=\"light\"], #{root_id}[data-theme=\"dark\"] {{ {decls} }}"
-    )
+    out.push_str(" }");
 }
 
 pub fn svg_theme_style(root_id: &str, profile: Option<&ThemeProfile>) -> String {
-    let light_series = series_vars_css(&SERIES_PALETTE_LIGHT);
-    let dark_series = series_vars_css(&SERIES_PALETTE_DARK);
-    let light_vars = format!(
-        "\n    --sc-paper: #f8fafc;\n    --sc-paper-border: #e2e8f0;\n    --sc-grid: #cbd5e1;\n    --sc-ink: #0f172a;\n    --sc-muted: #475569;\n    --sc-soft: #64748b;\n    --sc-edge: #64748b;\n    --sc-edge-back: #94a3b8;\n    --sc-arrow: #475569;\n    --sc-arrow-back: #64748b;\n    --sc-accent: #dc2626;\n    --sc-accent-tint: #fef2f2;{light_series}\n    --sc-bus-0: #2563eb;\n    --sc-bus-1: #0d9488;\n    --sc-bus-2: #7c3aed;\n    --sc-bus-3: #c2410c;\n    --sc-bus-4: #be185d;\n    --sc-bus-5: #047857;\n    --sc-pill-bg: #ffffff;\n    --sc-pill-zone-bg: #f1f5f9;\n    --sc-pill-border: #cbd5e1;\n    --sc-pill-text: #334155;\n    --sc-start: #0f172a;\n    --sc-start-ring: rgba(15,23,42,0.08);\n    --sc-zone-fill: rgba(241,245,249,0.78);\n    --sc-zone-stroke: rgba(100,116,139,0.28);\n    --sc-tag-bg: rgba(255,255,255,0.78);\n    --sc-badge-fill: #fee2e2;\n    --sc-badge-stroke: #dc2626;\n    --sc-badge-text: #b91c1c;\n    --sc-badge-neutral-fill: rgba(15,23,42,0.06);\n    --sc-shadow: rgba(15,23,42,0.06);\n    --sc-tone-default-fill: #ffffff;\n    --sc-tone-default-stroke: #475569;\n    --sc-tone-default-accent: #64748b;\n    --sc-tone-default-pill: #f1f5f9;\n    --sc-tone-default-tag: rgba(51,65,85,0.32);\n    --sc-tone-muted-fill: #f8fafc;\n    --sc-tone-muted-stroke: #64748b;\n    --sc-tone-muted-accent: #94a3b8;\n    --sc-tone-muted-pill: #f1f5f9;\n    --sc-tone-muted-tag: rgba(71,85,105,0.35);\n    --sc-tone-focal-fill: #fef2f2;\n    --sc-tone-focal-stroke: #dc2626;\n    --sc-tone-focal-text: #b91c1c;\n    --sc-tone-focal-pill: #fee2e2;\n    --sc-tone-focal-tag: rgba(220,38,38,0.45);\n    --sc-tone-warn-fill: #fffbeb;\n    --sc-tone-warn-stroke: #d97706;\n    --sc-tone-warn-text: #b45309;\n    --sc-tone-warn-pill: #fef3c7;\n    --sc-tone-warn-tag: rgba(217,119,6,0.45);\n    --sc-tone-link-fill: #eff6ff;\n    --sc-tone-link-stroke: #2563eb;\n    --sc-tone-link-text: #1d4ed8;\n    --sc-tone-link-pill: #dbeafe;\n    --sc-tone-link-tag: rgba(37,99,235,0.45);\n    --sc-tone-closed-fill: #ecfdf5;\n    --sc-tone-closed-stroke: #059669;\n    --sc-tone-closed-text: #047857;\n    --sc-tone-closed-pill: #d1fae5;\n    --sc-tone-closed-tag: rgba(5,150,105,0.45);\n    --sc-phase-tan-fill: #fdfaf5;\n    --sc-phase-tan-stroke: #b08968;\n    --sc-phase-tan-sub: #8b5e3c;\n    --sc-phase-tan-pill: #f5ebe0;\n    --sc-phase-tan-tag: rgba(176,137,104,0.48);\n    --sc-phase-blue-fill: #f3f8ff;\n    --sc-phase-blue-stroke: #3b82f6;\n    --sc-phase-blue-sub: #1d4ed8;\n    --sc-phase-blue-pill: #dbeafe;\n    --sc-phase-blue-tag: rgba(59,130,246,0.45);\n    --sc-phase-teal-fill: #f0fdf9;\n    --sc-phase-teal-stroke: #0f766e;\n    --sc-phase-teal-sub: #0f766e;\n    --sc-phase-teal-pill: #ccfbf1;\n    --sc-phase-teal-tag: rgba(15,118,110,0.45);\n    --sc-phase-purple-fill: #f7f5ff;\n    --sc-phase-purple-stroke: #7c3aed;\n    --sc-phase-purple-sub: #6d28d9;\n    --sc-phase-purple-pill: #ede9fe;\n    --sc-phase-purple-tag: rgba(124,58,237,0.45);\n    --sc-phase-yellow-fill: #fefce8;\n    --sc-phase-yellow-stroke: #ca8a04;\n    --sc-phase-yellow-sub: #854d0e;\n    --sc-phase-yellow-pill: #fef9c3;\n    --sc-phase-yellow-tag: rgba(202,138,4,0.45);\n    --sc-phase-orange-fill: #fff7ed;\n    --sc-phase-orange-stroke: #ea580c;\n    --sc-phase-orange-sub: #c2410c;\n    --sc-phase-orange-pill: #ffedd5;\n    --sc-phase-orange-tag: rgba(234,88,12,0.45);\n    --sc-phase-pink-fill: #fdf2f8;\n    --sc-phase-pink-stroke: #db2777;\n    --sc-phase-pink-sub: #be185d;\n    --sc-phase-pink-pill: #fce7f3;\n    --sc-phase-pink-tag: rgba(219,39,119,0.45);"
-    );
+    if DEFER_BASE_THEME.with(|flag| flag.get()) {
+        let profile_css = theme_profile_svg_css(root_id, profile);
+        let is_focus = profile.is_some_and(|p| p.focus_mode || p.name == "editorial-focus");
+        let mut out = String::with_capacity(
+            BASE_THEME_CSS_MARKER.len()
+                + profile_css.len()
+                + if is_focus { 1400 } else { 0 }
+                + 8,
+        );
+        out.push_str(BASE_THEME_CSS_MARKER);
+        if !profile_css.is_empty() {
+            out.push_str(&profile_css);
+        }
+        if is_focus {
+            push_focus_mode_css(&mut out, root_id);
+        }
+        return out;
+    }
 
-    let dark_vars = format!(
-        "\n    --sc-paper: #0f172a;\n    --sc-paper-border: #334155;\n    --sc-grid: #334155;\n    --sc-ink: #f1f5f9;\n    --sc-muted: #94a3b8;\n    --sc-soft: #94a3b8;\n    --sc-edge: #94a3b8;\n    --sc-edge-back: #7c8ba1;\n    --sc-arrow: #cbd5e1;\n    --sc-arrow-back: #94a3b8;\n    --sc-accent: #f87171;\n    --sc-accent-tint: #351419;{dark_series}\n    --sc-bus-0: #60a5fa;\n    --sc-bus-1: #2dd4bf;\n    --sc-bus-2: #a78bfa;\n    --sc-bus-3: #fb923c;\n    --sc-bus-4: #f472b6;\n    --sc-bus-5: #34d399;\n    --sc-pill-bg: #1e293b;\n    --sc-pill-zone-bg: #1e293b;\n    --sc-pill-border: #475569;\n    --sc-pill-text: #e2e8f0;\n    --sc-start: #f8fafc;\n    --sc-start-ring: rgba(248,250,252,0.16);\n    --sc-zone-fill: rgba(30,41,59,0.72);\n    --sc-zone-stroke: rgba(148,163,184,0.32);\n    --sc-tag-bg: rgba(15,23,42,0.72);\n    --sc-badge-fill: #450a0a;\n    --sc-badge-stroke: #f87171;\n    --sc-badge-text: #fecaca;\n    --sc-badge-neutral-fill: rgba(248,250,252,0.1);\n    --sc-shadow: rgba(0,0,0,0.42);\n    --sc-tone-default-fill: #1e293b;\n    --sc-tone-default-stroke: #64748b;\n    --sc-tone-default-accent: #94a3b8;\n    --sc-tone-default-pill: #334155;\n    --sc-tone-default-tag: rgba(148,163,184,0.45);\n    --sc-tone-muted-fill: #1e293b;\n    --sc-tone-muted-stroke: #64748b;\n    --sc-tone-muted-accent: #64748b;\n    --sc-tone-muted-pill: #334155;\n    --sc-tone-muted-tag: rgba(148,163,184,0.4);\n    --sc-tone-focal-fill: #351419;\n    --sc-tone-focal-stroke: #f87171;\n    --sc-tone-focal-text: #fecaca;\n    --sc-tone-focal-pill: #450a0a;\n    --sc-tone-focal-tag: rgba(248,113,113,0.5);\n    --sc-tone-warn-fill: #2d1f0d;\n    --sc-tone-warn-stroke: #fbbf24;\n    --sc-tone-warn-text: #fde68a;\n    --sc-tone-warn-pill: #451a03;\n    --sc-tone-warn-tag: rgba(251,191,36,0.5);\n    --sc-tone-link-fill: #172554;\n    --sc-tone-link-stroke: #60a5fa;\n    --sc-tone-link-text: #bfdbfe;\n    --sc-tone-link-pill: #1e3a8a;\n    --sc-tone-link-tag: rgba(96,165,250,0.5);\n    --sc-tone-closed-fill: #0d2b22;\n    --sc-tone-closed-stroke: #34d399;\n    --sc-tone-closed-text: #a7f3d0;\n    --sc-tone-closed-pill: #064e3b;\n    --sc-tone-closed-tag: rgba(52,211,153,0.5);\n    --sc-phase-tan-fill: #27201a;\n    --sc-phase-tan-stroke: #d4a373;\n    --sc-phase-tan-sub: #e6ccb2;\n    --sc-phase-tan-pill: #3b2f24;\n    --sc-phase-tan-tag: rgba(212,163,115,0.45);\n    --sc-phase-blue-fill: #172542;\n    --sc-phase-blue-stroke: #60a5fa;\n    --sc-phase-blue-sub: #93c5fd;\n    --sc-phase-blue-pill: #1e3a5f;\n    --sc-phase-blue-tag: rgba(96,165,250,0.45);\n    --sc-phase-teal-fill: #102a27;\n    --sc-phase-teal-stroke: #2dd4bf;\n    --sc-phase-teal-sub: #5eead4;\n    --sc-phase-teal-pill: #134e4a;\n    --sc-phase-teal-tag: rgba(45,212,191,0.45);\n    --sc-phase-purple-fill: #23193d;\n    --sc-phase-purple-stroke: #a78bfa;\n    --sc-phase-purple-sub: #c4b5fd;\n    --sc-phase-purple-pill: #3b2667;\n    --sc-phase-purple-tag: rgba(167,139,250,0.45);\n    --sc-phase-yellow-fill: #2b240c;\n    --sc-phase-yellow-stroke: #facc15;\n    --sc-phase-yellow-sub: #fde047;\n    --sc-phase-yellow-pill: #423710;\n    --sc-phase-yellow-tag: rgba(250,204,21,0.45);\n    --sc-phase-orange-fill: #2f1a0d;\n    --sc-phase-orange-stroke: #fb923c;\n    --sc-phase-orange-sub: #fdba74;\n    --sc-phase-orange-pill: #4a2610;\n    --sc-phase-orange-tag: rgba(251,146,60,0.45);\n    --sc-phase-pink-fill: #301627;\n    --sc-phase-pink-stroke: #f472b6;\n    --sc-phase-pink-sub: #f9a8d4;\n    --sc-phase-pink-pill: #4c1d3d;\n    --sc-phase-pink-tag: rgba(244,114,182,0.45);"
+    let mut out = String::with_capacity(6144);
+    emit_base_theme_css(&mut out, root_id, ThemeMode::Auto, u128::MAX);
+    let _ = write!(
+        out,
+        "\n#{root_id} .edge, #{root_id} .edge-label {{ cursor: pointer; }}\n#{root_id} .edge:hover path.edge-stroke {{ stroke-width: 2.8px; }}"
     );
-
     let profile_css = theme_profile_svg_css(root_id, profile);
-    let hover_css = format!(
-        "#{root_id} .edge, #{root_id} .edge-label {{ cursor: pointer; }}\n#{root_id} .edge:hover path.edge-stroke {{ stroke-width: 2.8px; }}"
-    );
-    let suffix = if profile_css.is_empty() {
-        String::new()
-    } else {
-        format!("\n{profile_css}")
-    };
-    let focus_suffix = if profile.is_some_and(|p| p.focus_mode || p.name == "editorial-focus") {
-        focus_mode_css(root_id)
-    } else {
-        String::new()
-    };
-    format!(
-        "#{root_id} {{{light_vars}\n}}\n@media (prefers-color-scheme: dark) {{\n  #{root_id} {{{dark_vars}\n  }}\n}}\n#{root_id}[data-theme=\"light\"] {{{light_vars}\n}}\n#{root_id}[data-theme=\"dark\"] {{{dark_vars}\n}}\n{hover_css}{suffix}{focus_suffix}"
-    )
+    if !profile_css.is_empty() {
+        out.push('\n');
+        out.push_str(&profile_css);
+    }
+    if profile.is_some_and(|p| p.focus_mode || p.name == "editorial-focus") {
+        push_focus_mode_css(&mut out, root_id);
+    }
+    out
 }
 
 fn css_attr_escape(s: &str) -> String {
@@ -390,5 +674,9 @@ mod tests {
         assert!(css.contains("--sc-phase-blue-fill: var(--sc-paper);"));
         assert!(css.contains("--sc-phase-tan-fill: var(--sc-pill-bg);"));
         assert!(css.contains("--sc-badge-stroke: var(--sc-tone-focal-stroke);"));
+        assert!(BASE_THEME_VARS.len() <= 128);
+        for (idx, &(name, _, _)) in BASE_THEME_VARS.iter().enumerate() {
+            assert_eq!(base_theme_var_index(name), Some(idx), "index mismatch for {name}");
+        }
     }
 }

@@ -2392,8 +2392,24 @@ pub fn parse_json_heatmap(input: &str) -> Result<HeatmapDiagram, String> {
     parse_json_heatmap_value(&val)
 }
 
-fn sample_heatmap_hex(t: f64, dark: bool) -> String {
-    let stops: [(u8, u8, u8); 4] = if dark {
+fn sample_heatmap_hex(t: f64, dark: bool, focus: bool) -> String {
+    let stops: [(u8, u8, u8); 4] = if focus {
+        if dark {
+            [
+                (30, 41, 59),    // #1e293b
+                (71, 85, 105),   // #475569
+                (248, 113, 113), // #f87171
+                (252, 165, 165), // #fca5a5
+            ]
+        } else {
+            [
+                (241, 245, 249), // #f1f5f9
+                (203, 213, 225), // #cbd5e1
+                (239, 68, 68),   // #ef4444
+                (191, 69, 32),   // #bf4520
+            ]
+        }
+    } else if dark {
         [
             (30, 41, 59),    // #1e293b
             (29, 78, 216),   // #1d4ed8
@@ -2615,6 +2631,10 @@ fn render_heatmap_svg_inner(
 ) -> Result<BuiltSvg, String> {
     let resolved = resolve_render_options(options)?;
     let is_dark = resolved.theme == ThemeMode::Dark;
+    let is_focus = resolved
+        .profile
+        .as_ref()
+        .is_some_and(|p| p.focus_mode || p.name == "editorial-focus");
     let seq = next_svg_seq();
     let root_id = format!("heatmap-{}-{seq}", slugify(&diagram.id, &diagram.kind));
     let title_id = format!("{root_id}-title");
@@ -2656,28 +2676,33 @@ fn render_heatmap_svg_inner(
         cell_owner.truncate(100);
 
         out.push("<g class=\"unit-grid-cells\">".to_string());
-        for idx in 0..100usize {
-            let row = idx / 10;
-            let col = idx % 10;
-            let cx = round4(layout.grid_x + (col as f64) * (layout.cell_size + layout.cell_gap));
-            let cy = round4(layout.grid_y + (row as f64) * (layout.cell_size + layout.cell_gap));
-            let bi = cell_owner.get(idx).copied().unwrap_or(0);
-            let b = &layout.buckets[bi];
+        for (bi, b) in layout.buckets.iter().enumerate() {
             let fill = if b.is_unallocated {
                 "var(--sc-grid)".to_string()
             } else {
                 series_svg_color(bi, resolved.theme)
             };
+            let op = if b.is_unallocated { "0.55" } else { "0.92" };
+            let cw = fmt_num(layout.cell_size);
             out.push(format!(
-                "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"4\" fill=\"{fill}\" fill-opacity=\"{}\"><title>{}: {:.1}%</title></rect>",
-                fmt_num(cx),
-                fmt_num(cy),
-                fmt_num(layout.cell_size),
-                fmt_num(layout.cell_size),
-                if b.is_unallocated { "0.55" } else { "0.92" },
+                "  <g fill=\"{fill}\" fill-opacity=\"{op}\"><title>{}: {:.1}%</title>",
                 esc_xml(&b.label),
                 b.pct
             ));
+            for (idx, &owner) in cell_owner.iter().enumerate() {
+                if owner == bi {
+                    let row = idx / 10;
+                    let col = idx % 10;
+                    let cx = round4(layout.grid_x + (col as f64) * (layout.cell_size + layout.cell_gap));
+                    let cy = round4(layout.grid_y + (row as f64) * (layout.cell_size + layout.cell_gap));
+                    out.push(format!(
+                        "    <rect x=\"{}\" y=\"{}\" width=\"{cw}\" height=\"{cw}\" rx=\"4\"/>",
+                        fmt_num(cx),
+                        fmt_num(cy)
+                    ));
+                }
+            }
+            out.push("  </g>".to_string());
         }
         out.push("</g>".to_string());
 
@@ -2788,8 +2813,17 @@ fn render_heatmap_svg_inner(
             } else {
                 ((val - layout.v_min) / span).clamp(0.0, 1.0)
             };
-            let bg_hex = sample_heatmap_hex(t, is_dark);
-            let txt_hex = wcag_contrast_ink(&bg_hex, "#0f172a", "#ffffff");
+            let bg_hex = sample_heatmap_hex(t, is_dark, is_focus);
+            let txt_hex = if is_dark {
+                wcag_contrast_ink(&bg_hex, "#090d14", "#eef2f6")
+            } else {
+                wcag_contrast_ink(&bg_hex, "#0f172a", "#ffffff")
+            };
+            let cell_stroke = if is_focus && t >= 0.72 {
+                "var(--sc-accent)"
+            } else {
+                "var(--sc-paper)"
+            };
             let col_lbl = diagram.x_labels.get(ci).map(String::as_str).unwrap_or("");
             let cell_txt = format!("{}{}", fmt_num(val), unit_str);
 
@@ -2799,7 +2833,7 @@ fn render_heatmap_svg_inner(
                 esc_xml(col_lbl)
             ));
             out.push(format!(
-                "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"4\" fill=\"{bg_hex}\" stroke=\"var(--sc-paper)\" stroke-width=\"2\"><title>{} · {}: {}</title></rect>",
+                "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"4\" fill=\"{bg_hex}\" stroke=\"{cell_stroke}\" stroke-width=\"2\"><title>{} · {}: {}</title></rect>",
                 fmt_num(cx),
                 fmt_num(ry),
                 fmt_num(layout.cell_w),
@@ -2825,7 +2859,7 @@ fn render_heatmap_svg_inner(
     let seg_w = bar_w / (segs as f64);
     for s in 0..segs {
         let t = (s as f64) / ((segs - 1) as f64);
-        let hex = sample_heatmap_hex(t, is_dark);
+        let hex = sample_heatmap_hex(t, is_dark, is_focus);
         out.push(format!(
             "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"10\" fill=\"{hex}\"/>",
             fmt_num(round4(bar_x + (s as f64) * seg_w)),
@@ -2833,8 +2867,13 @@ fn render_heatmap_svg_inner(
             fmt_num(round4(seg_w + 0.6))
         ));
     }
+    let bar_stroke = if is_focus {
+        "var(--sc-accent)"
+    } else {
+        "var(--sc-paper-border)"
+    };
     out.push(format!(
-        "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"10\" rx=\"2\" fill=\"none\" stroke=\"var(--sc-paper-border)\" stroke-width=\"1\"/>",
+        "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"10\" rx=\"2\" fill=\"none\" stroke=\"{bar_stroke}\" stroke-width=\"1\"/>",
         fmt_num(bar_x),
         fmt_num(layout.legend_y),
         fmt_num(bar_w)
@@ -3122,8 +3161,12 @@ pub fn build_heatmap_excalidraw_doc(
             } else {
                 ((val - layout.v_min) / span).clamp(0.0, 1.0)
             };
-            let bg_hex = sample_heatmap_hex(t, is_dark);
-            let txt_hex = wcag_contrast_ink(&bg_hex, "#0f172a", "#ffffff");
+            let bg_hex = sample_heatmap_hex(t, is_dark, false);
+            let txt_hex = if is_dark {
+                wcag_contrast_ink(&bg_hex, "#090d14", "#eef2f6")
+            } else {
+                wcag_contrast_ink(&bg_hex, "#0f172a", "#ffffff")
+            };
             let cid = format!("hm-cell-{ri}-{ci}");
             let tid = format!("hm-txt-{ri}-{ci}");
             doc.rect(cid.as_str(), cx, ry, layout.cell_w - 2.0, layout.cell_h - 2.0, &pal.paper, &bg_hex)
@@ -3965,6 +4008,10 @@ fn render_treemap_funnel_svg_inner(
     let desc_id = format!("{root_id}-desc");
     let css = charts_svg_css(&root_id, resolved.profile.as_ref());
     let unit_str = diagram.unit.as_deref().unwrap_or("");
+    let is_focus = resolved
+        .profile
+        .as_ref()
+        .is_some_and(|p| p.focus_mode || p.name == "editorial-focus");
 
     if diagram.variant == TreemapFunnelKind::Treemap {
         let layout = layout_treemap(diagram, resolved.density);
@@ -3992,6 +4039,7 @@ fn render_treemap_funnel_svg_inner(
         out.push(SVG_PAPER_RECT.to_string());
         emit_title_subtitle(&mut out, diagram.title.as_deref(), diagram.subtitle.as_deref());
 
+        let mut tile_idx = 0usize;
         for b in &layout.boxes {
             let pal = phase_palette(b.phase);
             if b.is_group {
@@ -4025,19 +4073,39 @@ fn render_treemap_funnel_svg_inner(
                 continue;
             }
 
+            let (tile_fill, tile_stroke, tile_sub): (String, String, String) = if is_focus {
+                let res = if tile_idx == 0 {
+                    (
+                        "var(--sc-accent-tint)".to_string(),
+                        "var(--sc-accent)".to_string(),
+                        "var(--sc-accent)".to_string(),
+                    )
+                } else {
+                    let slot = ((tile_idx - 1) % 5) + 1;
+                    let s_col = format!("var(--sc-series-{slot})");
+                    ("var(--sc-pill-bg)".to_string(), s_col.clone(), s_col)
+                };
+                tile_idx += 1;
+                res
+            } else {
+                (
+                    pal.fill.to_string(),
+                    pal.stroke.to_string(),
+                    pal.sub_text.to_string(),
+                )
+            };
+
             let val_txt = format!("{}{} ({:.1}%)", fmt_num(b.value), unit_str, b.pct);
             out.push(format!(
                 "<g class=\"treemap-tile\" data-label=\"{}\">",
                 esc_xml(&b.label)
             ));
             out.push(format!(
-                "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"5\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.5\"><title>{}: {}</title></rect>",
+                "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"5\" fill=\"{tile_fill}\" stroke=\"{tile_stroke}\" stroke-width=\"1.5\"><title>{}: {}</title></rect>",
                 fmt_num(b.x),
                 fmt_num(b.y),
                 fmt_num(b.w),
                 fmt_num(b.h),
-                pal.fill,
-                pal.stroke,
                 esc_xml(&b.label),
                 esc_xml(&val_txt)
             ));
@@ -4061,10 +4129,9 @@ fn render_treemap_funnel_svg_inner(
                         format!("{:.0}%", b.pct)
                     };
                     out.push(format!(
-                        "  <text class=\"tnum\" x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"10.5\" font-weight=\"600\" font-family=\"{FONT_MONO}\">{}</text>",
+                        "  <text class=\"tnum\" x=\"{}\" y=\"{}\" fill=\"{tile_sub}\" font-size=\"10.5\" font-weight=\"600\" font-family=\"{FONT_MONO}\">{}</text>",
                         fmt_num(b.x + 8.0),
                         fmt_num(ty + 2.0),
-                        pal.sub_text,
                         esc_xml(&metric_lbl)
                     ));
                 }
@@ -4123,6 +4190,25 @@ fn render_treemap_funnel_svg_inner(
 
     for (i, tier) in layout.tiers.iter().enumerate() {
         let pal = phase_palette(tier.phase);
+        let (tier_fill, tier_stroke, tier_sub): (String, String, String) = if is_focus {
+            if i == 0 {
+                (
+                    "var(--sc-accent-tint)".to_string(),
+                    "var(--sc-accent)".to_string(),
+                    "var(--sc-accent)".to_string(),
+                )
+            } else {
+                let slot = ((i - 1) % 5) + 1;
+                let s_col = format!("var(--sc-series-{slot})");
+                ("var(--sc-pill-bg)".to_string(), s_col.clone(), s_col)
+            }
+        } else {
+            (
+                pal.fill.to_string(),
+                pal.stroke.to_string(),
+                pal.sub_text.to_string(),
+            )
+        };
         let x_tl = round4(layout.cx - tier.top_w * 0.5);
         let x_tr = round4(layout.cx + tier.top_w * 0.5);
         let x_br = round4(layout.cx + tier.bot_w * 0.5);
@@ -4165,9 +4251,7 @@ fn render_treemap_funnel_svg_inner(
             esc_xml(&tier.label)
         ));
         out.push(format!(
-            "  <polygon points=\"{pts}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.6\" stroke-linejoin=\"round\"><title>{}</title></polygon>",
-            pal.fill,
-            pal.stroke,
+            "  <polygon points=\"{pts}\" fill=\"{tier_fill}\" stroke=\"{tier_stroke}\" stroke-width=\"1.6\" stroke-linejoin=\"round\"><title>{}</title></polygon>",
             esc_xml(&tip)
         ));
 
@@ -4194,10 +4278,9 @@ fn render_treemap_funnel_svg_inner(
         let avg_w = (tier.top_w + tier.bot_w) * 0.5;
         if avg_w >= 48.0 {
             out.push(format!(
-                "  <text class=\"tnum\" x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"11\" font-weight=\"700\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\">{:.1}%</text>",
+                "  <text class=\"tnum\" x=\"{}\" y=\"{}\" fill=\"{tier_sub}\" font-size=\"11\" font-weight=\"700\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\">{:.1}%</text>",
                 fmt_num(layout.cx),
                 fmt_num(y_mid),
-                pal.sub_text,
                 tier.pct_of_top
             ));
         }
@@ -4737,6 +4820,17 @@ pyramid
         assert!(ug_focus.svg.contains("var(--sc-accent"));
         assert!(ug_focus.svg.contains("var(--sc-series-1"));
 
+        let hm_dark = render_heatmap_svg(
+            &hm,
+            Some(&RenderOptions {
+                preset: Some("terminal".to_string()),
+                ..RenderOptions::default()
+            }),
+        )
+        .expect("heatmap terminal");
+        assert!(!hm_dark.svg.contains("fill=\"#ffffff\""));
+        assert!(!hm_dark.svg.contains("fill=\"#0f172a\""));
+
         let ug_html = render_heatmap_html(&ug, None).expect("unitgrid html");
         assert!(ug_html.contains("ELEGANCHART · UNIT GRID"));
 
@@ -4809,5 +4903,14 @@ pyramid
         assert!(jfn_svg.svg.contains(">42.0%</text>"));
         assert!(jfn_svg.svg.contains(">28.5%</text>"));
         assert!(jfn_svg.svg.contains(">14.0%</text>"));
+
+        let focus_opts = RenderOptions {
+            preset: Some("editorial-focus".to_string()),
+            ..RenderOptions::default()
+        };
+        let tm_focus = render_treemap_funnel_svg(&tm, Some(&focus_opts)).expect("treemap focus");
+        assert!(tm_focus.svg.contains("var(--sc-accent)") && tm_focus.svg.contains("var(--sc-series-1)"));
+        let fn_focus = render_treemap_funnel_svg(&jfn, Some(&focus_opts)).expect("funnel focus");
+        assert!(fn_focus.svg.contains("var(--sc-accent)") && fn_focus.svg.contains("var(--sc-series-1)"));
     }
 }

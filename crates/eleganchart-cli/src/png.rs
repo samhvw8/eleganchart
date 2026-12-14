@@ -452,52 +452,90 @@ fn needs_full_system_fonts(svg: &str) -> bool {
     })
 }
 
+fn needs_mono_font(svg: &str) -> bool {
+    svg.contains("monospace")
+        || svg.contains("Menlo")
+        || svg.contains("JetBrains")
+        || svg.contains("IBM Plex Mono")
+        || svg.contains("Monaco")
+        || svg.contains("Courier")
+        || svg.contains(".fm")
+}
+
+fn load_first_font_group(db: &mut usvg::fontdb::Database, paths: &[&str]) -> bool {
+    let mut loaded = false;
+    for p in paths {
+        let path = std::path::Path::new(p);
+        if path.exists() && db.load_font_file(path).is_ok() {
+            loaded = true;
+        }
+    }
+    loaded
+}
+
 fn load_targeted_fonts(db: &mut usvg::fontdb::Database, svg: &str) {
     if needs_full_system_fonts(svg) {
         db.load_system_fonts();
         return;
     }
-    const CANDIDATE_FONT_FILES: &[&str] = &[
-        "/System/Library/Fonts/HelveticaNeue.ttc",
-        "/System/Library/Fonts/Helvetica.ttc",
-        "/System/Library/Fonts/Menlo.ttc",
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+    const SANS_GROUPS: &[(&str, &[&str])] = &[
+        (
+            "Arial",
+            &[
+                "/System/Library/Fonts/Supplemental/Arial.ttf",
+                "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+            ],
+        ),
+        ("Helvetica", &["/System/Library/Fonts/Helvetica.ttc"]),
+        (
+            "DejaVu Sans",
+            &[
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            ],
+        ),
+        (
+            "Liberation Sans",
+            &[
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            ],
+        ),
     ];
-    for p in CANDIDATE_FONT_FILES {
-        let path = std::path::Path::new(p);
-        if path.exists() {
-            let _ = db.load_font_file(path);
+    for (family, files) in SANS_GROUPS {
+        if load_first_font_group(db, files) {
+            db.set_sans_serif_family(*family);
+            break;
+        }
+    }
+    if needs_mono_font(svg) {
+        const MONO_GROUPS: &[(&str, &[&str])] = &[
+            ("Menlo", &["/System/Library/Fonts/Menlo.ttc"]),
+            (
+                "DejaVu Sans Mono",
+                &["/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"],
+            ),
+            (
+                "Liberation Mono",
+                &["/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf"],
+            ),
+        ];
+        for (family, files) in MONO_GROUPS {
+            if load_first_font_group(db, files) {
+                db.set_monospace_family(*family);
+                break;
+            }
         }
     }
     if db.faces().next().is_none() {
         db.load_system_fonts();
-        return;
-    }
-    for sans in ["Helvetica Neue", "Helvetica", "Arial", "DejaVu Sans", "Liberation Sans"] {
-        if db.faces().any(|f| f.families.iter().any(|(name, _)| name == sans)) {
-            db.set_sans_serif_family(sans);
-            break;
-        }
-    }
-    for mono in ["Menlo", "DejaVu Sans Mono", "Liberation Mono"] {
-        if db.faces().any(|f| f.families.iter().any(|(name, _)| name == mono)) {
-            db.set_monospace_family(mono);
-            break;
-        }
     }
 }
 
 const ADLER_MOD: u32 = 65521;
 
-const fn make_crc32_table() -> [u32; 256] {
-    let mut table = [0u32; 256];
+const fn make_crc32_tables() -> [[u32; 256]; 4] {
+    let mut tables = [[0u32; 256]; 4];
     let mut i = 0usize;
     while i < 256 {
         let mut c = i as u32;
@@ -510,18 +548,38 @@ const fn make_crc32_table() -> [u32; 256] {
             };
             k += 1;
         }
-        table[i] = c;
+        tables[0][i] = c;
         i += 1;
     }
-    table
+    let mut i = 0usize;
+    while i < 256 {
+        let mut c = tables[0][i];
+        let mut t = 1usize;
+        while t < 4 {
+            c = (c >> 8) ^ tables[0][(c & 0xff) as usize];
+            tables[t][i] = c;
+            t += 1;
+        }
+        i += 1;
+    }
+    tables
 }
 
-static CRC32_TABLE: [u32; 256] = make_crc32_table();
+static CRC32_TABLES: [[u32; 256]; 4] = make_crc32_tables();
 
 fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
     crc = !crc;
-    for &b in data {
-        crc = CRC32_TABLE[((crc ^ (b as u32)) & 0xff) as usize] ^ (crc >> 8);
+    let chunks = data.chunks_exact(4);
+    let rem = chunks.remainder();
+    for chunk in chunks {
+        let v = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) ^ crc;
+        crc = CRC32_TABLES[3][(v & 0xff) as usize]
+            ^ CRC32_TABLES[2][((v >> 8) & 0xff) as usize]
+            ^ CRC32_TABLES[1][((v >> 16) & 0xff) as usize]
+            ^ CRC32_TABLES[0][(v >> 24) as usize];
+    }
+    for &b in rem {
+        crc = CRC32_TABLES[0][((crc ^ (b as u32)) & 0xff) as usize] ^ (crc >> 8);
     }
     !crc
 }
@@ -603,7 +661,7 @@ static FIXED_LIT: [(u16, u8); 286] = make_fixed_lit_table();
 
 struct DeflateBits {
     buf: Vec<u8>,
-    acc: u32,
+    acc: u64,
     bits: u8,
 }
 
@@ -618,12 +676,12 @@ impl DeflateBits {
 
     #[inline]
     fn push(&mut self, val: u32, len: u8) {
-        self.acc |= val << self.bits;
+        self.acc |= (val as u64) << self.bits;
         self.bits += len;
-        while self.bits >= 8 {
-            self.buf.push((self.acc & 0xff) as u8);
-            self.acc >>= 8;
-            self.bits -= 8;
+        while self.bits >= 32 {
+            self.buf.extend_from_slice(&(self.acc as u32).to_le_bytes());
+            self.acc >>= 32;
+            self.bits -= 32;
         }
     }
 
@@ -672,11 +730,120 @@ impl DeflateBits {
         // EOB symbol 256, then BFINAL=0 BTYPE=00 (3 zero bits), pad byte, empty stored header.
         self.push_lit(256);
         self.push(0, 3);
+        while self.bits >= 8 {
+            self.buf.push((self.acc & 0xff) as u8);
+            self.acc >>= 8;
+            self.bits -= 8;
+        }
         if self.bits > 0 {
             self.buf.push((self.acc & 0xff) as u8);
         }
         self.buf.extend_from_slice(&[0x00, 0x00, 0xff, 0xff]);
         self.buf
+    }
+}
+
+#[inline]
+fn copy_rgba_to_rgb_uniform(
+    src: &[u8],
+    dst: &mut [u8],
+    first_px: &mut Option<u32>,
+    uniform: &mut bool,
+) {
+    let mut target = first_px.unwrap_or_else(|| {
+        if src.len() >= 4 {
+            let px = u32::from_ne_bytes([src[0], src[1], src[2], src[3]]);
+            *first_px = Some(px);
+            px
+        } else {
+            0
+        }
+    });
+    if src.len() < 4 {
+        *uniform = false;
+    }
+    for (px_src, px_dst) in src.chunks_exact(4).zip(dst.chunks_exact_mut(3)) {
+        let px = u32::from_ne_bytes([px_src[0], px_src[1], px_src[2], px_src[3]]);
+        if *uniform && px != target {
+            *uniform = false;
+            target = px;
+        }
+        px_dst[0] = px_src[0];
+        px_dst[1] = px_src[1];
+        px_dst[2] = px_src[2];
+    }
+}
+
+fn deflate_scanline(
+    bw: &mut DeflateBits,
+    adler: &mut u32,
+    scanline: &[u8],
+    uniform: bool,
+    width: usize,
+) {
+    const DIST1_REV: u32 = rev_bits(0, 5) as u32;
+    const DIST3_REV: u32 = rev_bits(2, 5) as u32;
+    let stride = 1 + width * 3;
+    *adler = adler32_update(*adler, scanline);
+
+    if uniform && width >= 2 {
+        bw.push_lit(0);
+        bw.push_lit(scanline[1] as usize);
+        bw.push_lit(scanline[2] as usize);
+        bw.push_lit(scanline[3] as usize);
+        let mut rem = (width - 1) * 3;
+        while rem >= 258 {
+            bw.push_match(258, DIST3_REV);
+            rem -= 258;
+        }
+        if rem >= 3 {
+            bw.push_match(rem, DIST3_REV);
+        } else {
+            for j in (stride - rem)..stride {
+                bw.push_lit(scanline[j] as usize);
+            }
+        }
+        return;
+    }
+
+    let mut i = 0usize;
+    while i < stride {
+        if i >= 3 && scanline[i] == scanline[i - 3] && scanline[i + 1..].len() >= 2 {
+            // Check distance-1 run first if all bytes match byte[i-1] (covers solid #ffffff / #000000).
+            if scanline[i] == scanline[i - 1]
+                && scanline[i + 1] == scanline[i]
+                && scanline[i + 2] == scanline[i]
+            {
+                let b = scanline[i];
+                let max_k = (stride - i).min(258);
+                let mut k = 3usize;
+                while k < max_k && scanline[i + k] == b {
+                    k += 1;
+                }
+                bw.push_match(k, DIST1_REV);
+                i += k;
+                continue;
+            }
+            if scanline[i + 1] == scanline[i - 2] && scanline[i + 2] == scanline[i - 1] {
+                let max_k = (stride - i).min(258);
+                let mut k = 3usize;
+                while k + 3 <= max_k
+                    && scanline[i + k] == scanline[i - 3]
+                    && scanline[i + k + 1] == scanline[i - 2]
+                    && scanline[i + k + 2] == scanline[i - 1]
+                {
+                    k += 3;
+                }
+                while k < max_k && scanline[i + k] == scanline[i + k - 3] {
+                    k += 1;
+                }
+                bw.push_match(k, DIST3_REV);
+                i += k;
+                continue;
+            }
+        }
+        bw.push_lit(scanline[i] as usize);
+        i += 1;
     }
 }
 
@@ -694,60 +861,53 @@ fn encode_rgb_strip_deflate(
     // BFINAL=0, BTYPE=01 (fixed Huffman): bit 0 = 0, bits 1..2 = 01 -> 0b010 = 2.
     bw.push(2, 3);
 
-    const DIST1_REV: u32 = rev_bits(0, 5) as u32;
-    const DIST3_REV: u32 = rev_bits(2, 5) as u32;
-
     let mut adler = 1u32;
     for y in row_start..row_end {
         scanline[0] = 0; // PNG filter = None
         let src = &rgba[y * width * 4..(y + 1) * width * 4];
-        let dst = &mut scanline[1..];
-        for (px_src, px_dst) in src.chunks_exact(4).zip(dst.chunks_exact_mut(3)) {
-            px_dst[0] = px_src[0];
-            px_dst[1] = px_src[1];
-            px_dst[2] = px_src[2];
-        }
-        adler = adler32_update(adler, &scanline);
+        let mut first_px = None;
+        let mut uniform = !src.is_empty();
+        copy_rgba_to_rgb_uniform(src, &mut scanline[1..], &mut first_px, &mut uniform);
+        deflate_scanline(&mut bw, &mut adler, &scanline, uniform, width);
+    }
 
-        let mut i = 0usize;
-        while i < stride {
-            if i >= 3 && scanline[i] == scanline[i - 3] && scanline[i + 1..].len() >= 2 {
-                // Check distance-1 run first if all bytes match byte[i-1] (covers solid #ffffff / #000000).
-                if scanline[i] == scanline[i - 1]
-                    && scanline[i + 1] == scanline[i]
-                    && scanline[i + 2] == scanline[i]
-                {
-                    let b = scanline[i];
-                    let max_k = (stride - i).min(258);
-                    let mut k = 3usize;
-                    while k < max_k && scanline[i + k] == b {
-                        k += 1;
-                    }
-                    bw.push_match(k, DIST1_REV);
-                    i += k;
-                    continue;
-                }
-                if scanline[i + 1] == scanline[i - 2] && scanline[i + 2] == scanline[i - 1] {
-                    let max_k = (stride - i).min(258);
-                    let mut k = 3usize;
-                    while k + 3 <= max_k
-                        && scanline[i + k] == scanline[i - 3]
-                        && scanline[i + k + 1] == scanline[i - 2]
-                        && scanline[i + k + 2] == scanline[i - 1]
-                    {
-                        k += 3;
-                    }
-                    while k < max_k && scanline[i + k] == scanline[i + k - 3] {
-                        k += 1;
-                    }
-                    bw.push_match(k, DIST3_REV);
-                    i += k;
-                    continue;
-                }
-            }
-            bw.push_lit(scanline[i] as usize);
-            i += 1;
+    (bw.finish_sync_flush(), adler, uncomp_len)
+}
+
+struct RenderedColumn {
+    pixmap: Pixmap,
+    inner_x: usize,
+    inner_w: usize,
+    dst_x: usize,
+}
+
+fn encode_columns_strip_deflate(
+    cols: &[RenderedColumn],
+    width: usize,
+    row_start: usize,
+    row_end: usize,
+) -> (Vec<u8>, u32, usize) {
+    let stride = 1 + width * 3;
+    let strip_rows = row_end - row_start;
+    let uncomp_len = strip_rows * stride;
+    let mut scanline = vec![0u8; stride];
+    let mut bw = DeflateBits::with_capacity((uncomp_len / 8).max(256));
+    bw.push(2, 3);
+
+    let mut adler = 1u32;
+    for y in row_start..row_end {
+        scanline[0] = 0;
+        let mut first_px = None;
+        let mut uniform = width > 0;
+        for col in cols {
+            let col_w = col.pixmap.width() as usize;
+            let row_off = (y * col_w + col.inner_x) * 4;
+            let src = &col.pixmap.data()[row_off..row_off + col.inner_w * 4];
+            let dst_off = 1 + col.dst_x * 3;
+            let dst = &mut scanline[dst_off..dst_off + col.inner_w * 3];
+            copy_rgba_to_rgb_uniform(src, dst, &mut first_px, &mut uniform);
         }
+        deflate_scanline(&mut bw, &mut adler, &scanline, uniform, width);
     }
 
     (bw.finish_sync_flush(), adler, uncomp_len)
@@ -828,6 +988,8 @@ fn group_safe_for_culled_render(group: &usvg::Group) -> bool {
 fn stroke_zero_area_path(
     path: &usvg::Path,
     cur_tf: Transform,
+    x_min_svg: f32,
+    x_max_svg: f32,
     y_min_svg: f32,
     y_max_svg: f32,
     pixmap: &mut resvg::tiny_skia::PixmapMut,
@@ -836,7 +998,11 @@ fn stroke_zero_area_path(
         return;
     }
     let sbox = path.abs_stroke_bounding_box();
-    if sbox.bottom() < y_min_svg || sbox.top() > y_max_svg {
+    if sbox.right() < x_min_svg
+        || sbox.left() > x_max_svg
+        || sbox.bottom() < y_min_svg
+        || sbox.top() > y_max_svg
+    {
         return;
     }
     let Some(stroke) = path.stroke() else {
@@ -855,6 +1021,8 @@ fn stroke_zero_area_path(
 fn render_group_culled(
     group: &usvg::Group,
     cur_tf: Transform,
+    x_min_svg: f32,
+    x_max_svg: f32,
     y_min_svg: f32,
     y_max_svg: f32,
     pixmap: &mut resvg::tiny_skia::PixmapMut,
@@ -866,29 +1034,42 @@ fn render_group_culled(
                     render_group_culled(
                         g,
                         cur_tf.pre_concat(g.transform()),
+                        x_min_svg,
+                        x_max_svg,
                         y_min_svg,
                         y_max_svg,
                         pixmap,
                     );
                 }
                 usvg::Node::Path(p) => {
-                    stroke_zero_area_path(p, cur_tf, y_min_svg, y_max_svg, pixmap);
+                    stroke_zero_area_path(
+                        p, cur_tf, x_min_svg, x_max_svg, y_min_svg, y_max_svg, pixmap,
+                    );
                 }
                 _ => {}
             }
             continue;
         };
-        if bbox.bottom() < y_min_svg || bbox.top() > y_max_svg {
+        if bbox.right() < x_min_svg
+            || bbox.left() > x_max_svg
+            || bbox.bottom() < y_min_svg
+            || bbox.top() > y_max_svg
+        {
             continue;
         }
         if let usvg::Node::Group(g) = node {
             if !g.should_isolate()
                 && group_has_isolated_descendant(g)
-                && (bbox.top() < y_min_svg || bbox.bottom() > y_max_svg)
+                && (bbox.left() < x_min_svg
+                    || bbox.right() > x_max_svg
+                    || bbox.top() < y_min_svg
+                    || bbox.bottom() > y_max_svg)
             {
                 render_group_culled(
                     g,
                     cur_tf.pre_concat(g.transform()),
+                    x_min_svg,
+                    x_max_svg,
                     y_min_svg,
                     y_max_svg,
                     pixmap,
@@ -945,7 +1126,7 @@ pub fn render_svg_to_png(svg: &str, scale: f32) -> Result<Vec<u8>, String> {
         std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4)
-            .clamp(2, 12)
+            .clamp(2, 8)
             .min(height as usize)
     } else {
         1
@@ -961,8 +1142,82 @@ pub fn render_svg_to_png(svg: &str, scale: f32) -> Result<Vec<u8>, String> {
     }
 
     const HALO_PAD: u32 = 16;
-    let use_culled =
-        group_has_isolated_descendant(tree.root()) && group_safe_for_culled_render(tree.root());
+    let use_culled = group_safe_for_culled_render(tree.root());
+    if (width as u64) * 2 > (height as u64) * 3 && width >= (n_threads as u32) * 32 {
+        let col_results: Vec<Result<RenderedColumn, String>> = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(n_threads);
+            for tid in 0..n_threads {
+                let x0 = ((tid as u64 * width as u64) / n_threads as u64) as u32;
+                let x1 = (((tid + 1) as u64 * width as u64) / n_threads as u64) as u32;
+                let tree_ref = &tree;
+                handles.push(scope.spawn(move || {
+                    let x_start = x0.saturating_sub(HALO_PAD);
+                    let x_end = x1.saturating_add(HALO_PAD).min(width);
+                    let render_w = (x_end - x_start).max(1);
+                    let mut col = Pixmap::new(render_w, height)
+                        .ok_or_else(|| format!("Failed allocating {render_w}x{height} col pixmap"))?;
+                    col.fill(bg);
+                    let col_tf = Transform::from_scale(scale, scale).post_translate(-(x_start as f32), 0.0);
+                    if use_culled {
+                        let pad_svg = 24.0 / scale;
+                        let x_min_svg = (x_start as f32) / scale - pad_svg;
+                        let x_max_svg = (x_end as f32) / scale + pad_svg;
+                        let y_min_svg = -pad_svg;
+                        let y_max_svg = (height as f32) / scale + pad_svg;
+                        render_group_culled(
+                            tree_ref.root(),
+                            col_tf,
+                            x_min_svg,
+                            x_max_svg,
+                            y_min_svg,
+                            y_max_svg,
+                            &mut col.as_mut(),
+                        );
+                    } else {
+                        resvg::render(tree_ref, col_tf, &mut col.as_mut());
+                    }
+                    Ok(RenderedColumn {
+                        pixmap: col,
+                        inner_x: (x0 - x_start) as usize,
+                        inner_w: (x1 - x0) as usize,
+                        dst_x: x0 as usize,
+                    })
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|_| Err("PNG col thread panicked".to_string())))
+                .collect()
+        });
+
+        let mut cols = Vec::with_capacity(n_threads);
+        for r in col_results {
+            cols.push(r?);
+        }
+
+        let strip_results: Vec<Result<(Vec<u8>, u32, usize), String>> = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(n_threads);
+            let cols_ref = &cols;
+            for tid in 0..n_threads {
+                let y0 = ((tid as u64 * height as u64) / n_threads as u64) as usize;
+                let y1 = (((tid + 1) as u64 * height as u64) / n_threads as u64) as usize;
+                handles.push(scope.spawn(move || {
+                    Ok(encode_columns_strip_deflate(cols_ref, width as usize, y0, y1))
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|_| Err("PNG encode thread panicked".to_string())))
+                .collect()
+        });
+
+        let mut strips = Vec::with_capacity(n_threads);
+        for r in strip_results {
+            strips.push(r?);
+        }
+        return Ok(assemble_rgb24_png(width, height, strips));
+    }
+
     let strip_results: Vec<Result<(Vec<u8>, u32, usize), String>> = std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(n_threads);
         for tid in 0..n_threads {
@@ -979,11 +1234,15 @@ pub fn render_svg_to_png(svg: &str, scale: f32) -> Result<Vec<u8>, String> {
                 let strip_tf = Transform::from_scale(scale, scale).post_translate(0.0, -(y_start as f32));
                 if use_culled {
                     let pad_svg = 24.0 / scale;
+                    let x_min_svg = -pad_svg;
+                    let x_max_svg = (width as f32) / scale + pad_svg;
                     let y_min_svg = (y_start as f32) / scale - pad_svg;
                     let y_max_svg = (y_end as f32) / scale + pad_svg;
                     render_group_culled(
                         tree_ref.root(),
                         strip_tf,
+                        x_min_svg,
+                        x_max_svg,
                         y_min_svg,
                         y_max_svg,
                         &mut strip.as_mut(),
@@ -1173,5 +1432,55 @@ mod tests {
             "Unexpected RGB divergence: max_diff={max_diff} at (x={}, y={}, got={:?}, want={:?}), diff_channels={diff_count}",
             max_info.0, max_info.1, max_info.2, max_info.3
         );
+    }
+
+    #[test]
+    fn wide_column_tiled_rgb24_png_matches_single_threaded_resvg_pixels() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg id="wide-0-svg" data-theme="light" viewBox="0 0 1200 400" width="1200" height="400" xmlns="http://www.w3.org/2000/svg">
+<defs>
+  <style>
+    #wide-0-svg { --sc-paper: #f8fafc; --sc-ink: #0f172a; }
+    #wide-0-svg .box { fill: #ffffff; stroke: #2563eb; }
+  </style>
+  <filter id="wide-0-shadow" x="-10%" y="-15%" width="120%" height="130%">
+    <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#000000" flood-opacity="0.16"/>
+  </filter>
+</defs>
+<rect width="100%" height="100%" fill="var(--sc-paper)"/>
+<rect x="40" y="30" width="1120" height="340" rx="12" fill="none" stroke="#64748b" stroke-width="1.5" stroke-dasharray="6,4"/>
+<path d="M 100 200 L 1100 200" fill="none" stroke="#0f172a" stroke-width="2"/>
+<path d="M 450 50 L 450 350" fill="none" stroke="#dc2626" stroke-width="2" stroke-dasharray="5,3"/>
+<g transform="translate(80, 120)">
+  <rect class="box" x="0" y="0" width="240" height="120" rx="8" stroke-width="2" filter="url(#wide-0-shadow)"/>
+</g>
+<g filter="url(#wide-0-shadow)">
+  <rect class="box" x="480" y="120" width="240" height="120" rx="8" stroke-width="2"/>
+  <rect class="box" x="880" y="120" width="220" height="120" rx="8" stroke-width="2"/>
+</g>
+<text x="600" y="185" fill="var(--sc-ink)" font-size="18" text-anchor="middle">Wide Column Seam Parity</text>
+</svg>"##;
+
+        let png_bytes = render_svg_to_png(svg, 1.0).unwrap();
+        let decoded = Pixmap::decode_png(&png_bytes).expect("wide column RGB24 PNG must decode cleanly");
+        assert_eq!(decoded.width(), 1200);
+        assert_eq!(decoded.height(), 400);
+
+        let (resolved_svg, vars, _) = preprocess_svg_for_usvg(svg);
+        let mut opt = usvg::Options::default();
+        load_targeted_fonts(opt.fontdb_mut(), &resolved_svg);
+        let tree = usvg::Tree::from_str(&resolved_svg, &opt).unwrap();
+        let mut ref_pix = Pixmap::new(1200, 400).unwrap();
+        let bg = vars.get("--sc-paper").and_then(|v| parse_css_color(v)).unwrap();
+        ref_pix.fill(bg);
+        resvg::render(&tree, Transform::from_scale(1.0, 1.0), &mut ref_pix.as_mut());
+
+        let mut max_diff = 0u8;
+        for (got, want) in decoded.data().chunks_exact(4).zip(ref_pix.data().chunks_exact(4)) {
+            for c in 0..3 {
+                max_diff = max_diff.max(got[c].abs_diff(want[c]));
+            }
+        }
+        assert!(max_diff <= 1, "Wide column RGB divergence: max_diff={max_diff}");
     }
 }

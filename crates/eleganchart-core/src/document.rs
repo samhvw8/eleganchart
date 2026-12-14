@@ -514,7 +514,9 @@ impl DiagramDocument {
             }
             _ => {}
         }
-        match doc {
+        let _defer_base =
+            (format == OutputFormat::Svg).then(crate::editorial::theme::DeferBaseThemeGuard::enter);
+        let out = match doc {
             DiagramDocument::Section(section) => match format {
                 OutputFormat::Svg => {
                     let slug = if section.id.is_empty() { "eleganchart" } else { &section.id };
@@ -714,6 +716,12 @@ impl DiagramDocument {
                 OutputFormat::Html => render_treemap_funnel_html(d, opts),
                 _ => unreachable!(),
             },
+        }?;
+        drop(_defer_base);
+        if format == OutputFormat::Svg {
+            Ok(crate::svg_util::compact_svg(out))
+        } else {
+            Ok(out)
         }
     }
 

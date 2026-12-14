@@ -3008,9 +3008,17 @@ fn render_event_model_svg_inner(
         out.push("</g>".to_string());
     }
 
-    // Nodes (sticky-note style cards with lane hue)
+    // Nodes (sticky-note style cards with lane hue, or focal coral on Events in focus mode)
+    let is_focus = resolved
+        .profile
+        .as_ref()
+        .is_some_and(|p| p.focus_mode || p.name == "editorial-focus");
     for n in &layout.nodes {
-        let pal = phase_palette(n.raw.lane.phase_color());
+        let pal = if is_focus && n.raw.lane == EventModelLaneKind::Events {
+            tone_palette(EditorialTone::Focal)
+        } else {
+            phase_palette(n.raw.lane.phase_color())
+        };
         let r = n.rect;
         let cx = r.x + r.w * 0.5;
         let cy = r.y + r.h * 0.5;
@@ -6286,5 +6294,29 @@ serviceBlueprint
 
         let ex = render_service_blueprint_excalidraw(&doc, None, None).unwrap();
         assert_valid_excalidraw(&ex);
+    }
+
+    #[test]
+    fn deployment_editorial_focus_promotes_primary_node_to_focal() {
+        let src = r#"
+deployment LR
+  title Multi-Region
+  zone "VPC" {
+    artifact gw "Gateway"
+    api[Orders]
+    pg[(Ledger)]
+  }
+  gw --> api : gRPC
+  api --> pg : SQL
+"#;
+        let doc = parse_mermaid_deployment(src, None).expect("deployment should parse");
+        let opts = RenderOptions {
+            preset: Some("editorial-focus".to_string()),
+            ..Default::default()
+        };
+        let built = render_deployment_svg(&doc, Some(&opts), None).unwrap();
+        assert_valid_svg(&built.svg);
+        let body = built.svg.split("</style>").nth(1).unwrap_or("");
+        assert!(body.contains("--sc-tone-focal"));
     }
 }

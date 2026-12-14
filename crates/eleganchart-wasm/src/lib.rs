@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
 use eleganchart_core::{
-    builtin_presets, builtin_profile_names, parse_from_format, parse_json_input, parse_mermaid_any,
-    parse_output_format, render_resilient, render_resilient_with_doc, resolve_presentation_target,
-    DiagramDocument, Diagnostic, MermaidParseOptions, OutputFormat, PresentationTarget,
-    RenderOptions, ResilientRenderResult,
+    builtin_presets, builtin_profile_names, parse_auto_document, parse_from_format,
+    parse_json_input, parse_mermaid_any, parse_output_format, render_resilient,
+    render_resilient_with_doc, resolve_presentation_target, DiagramDocument, Diagnostic,
+    MermaidParseOptions, OutputFormat, PresentationTarget, RenderOptions, ResilientRenderResult,
 };
 use wasm_bindgen::prelude::*;
 
@@ -137,6 +137,14 @@ pub fn render_compare_json_html(input: &str, target: &str) -> Result<String, JsV
     parse_json_input(input)
         .map_err(js_err)?
         .render_compare_html(t, None, None)
+        .map_err(js_err)
+}
+
+#[wasm_bindgen]
+pub fn render_auto_svg(input: &str) -> Result<String, JsValue> {
+    parse_auto_document(input, MermaidParseOptions::default())
+        .map_err(js_err)?
+        .render(OutputFormat::Svg, None, None)
         .map_err(js_err)
 }
 

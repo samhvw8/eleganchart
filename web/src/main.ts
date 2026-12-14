@@ -63,6 +63,14 @@ const el = {
   exampleSelect: document.getElementById("example-select") as HTMLSelectElement,
   fromSelect: document.getElementById("from-select") as HTMLSelectElement,
   presetSelect: document.getElementById("preset-select") as HTMLSelectElement,
+  presetSwatchStrip: document.getElementById("preset-swatch-strip") as HTMLElement,
+  galleryBtn: document.getElementById("gallery-btn") as HTMLButtonElement,
+  galleryModal: document.getElementById("plate-gallery-modal") as HTMLElement,
+  galleryCount: document.getElementById("gallery-count") as HTMLElement,
+  galleryCloseBtn: document.getElementById("gallery-close-btn") as HTMLButtonElement,
+  gallerySearch: document.getElementById("gallery-search") as HTMLInputElement,
+  galleryGroupPills: document.getElementById("gallery-group-pills") as HTMLElement,
+  galleryGrid: document.getElementById("gallery-grid") as HTMLElement,
   layoutSelect: document.getElementById("layout-select") as HTMLSelectElement,
   edgeSelect: document.getElementById("edge-select") as HTMLSelectElement,
   motionSelect: document.getElementById("motion-select") as HTMLSelectElement,
@@ -101,6 +109,7 @@ const el = {
   htmlIframe: document.getElementById("html-iframe") as HTMLIFrameElement,
   htmlSourceCode: document.getElementById("html-source-code") as HTMLElement,
   downloadSvgBtn: document.getElementById("download-svg-btn") as HTMLButtonElement,
+  downloadPngBtn: document.getElementById("download-png-btn") as HTMLButtonElement,
   downloadHtmlBtn: document.getElementById("download-html-btn") as HTMLButtonElement,
   copyOutputBtn: document.getElementById("copy-output-btn") as HTMLButtonElement,
   dragSvgChip: document.getElementById("drag-svg-chip") as HTMLElement,
@@ -391,6 +400,244 @@ function getExportSvg(): string {
   return svgController.serializeSvgWithOverrides(lastValidSvg);
 }
 
+const PRESET_SWATCHES: Array<{
+  name: string;
+  short: string;
+  label: string;
+  colors: [string, string, string];
+}> = [
+  { name: "c4", short: "C4", label: "C4 Architectural", colors: ["#f7f9fc", "#102a43", "#b45309"] },
+  { name: "report", short: "Rep", label: "Report Editorial", colors: ["#f5f5f5", "#2d3142", "#bf4520"] },
+  { name: "terminal", short: "Term", label: "Terminal Dark", colors: ["#0a0a0a", "#f5f5f5", "#ff5a36"] },
+  { name: "graphite", short: "Grph", label: "Graphite Mono", colors: ["#1c1b1a", "#f3efe8", "#e38b62"] },
+  { name: "editorial-cool", short: "Cool", label: "Editorial Cool", colors: ["#f5f5f5", "#2d3142", "#0f766e"] },
+  { name: "editorial-focus", short: "Foc", label: "Editorial Focus", colors: ["#f5f5f5", "#2d3142", "#dc2626"] },
+  { name: "circuit", short: "Circ", label: "Circuit Blueprint", colors: ["#081426", "#e2edf8", "#60a5fa"] },
+  { name: "live", short: "Live", label: "Live Trace", colors: ["#f8fafc", "#0f172a", "#dc2626"] },
+  { name: "pattern", short: "Pat", label: "Pattern Atlas", colors: ["#f8fafc", "#0f172a", "#b45309"] },
+  { name: "slides", short: "Sld", label: "Nord Slides", colors: ["#242933", "#eceff4", "#ebcb8b"] },
+];
+
+function ensurePresetSwatchStrip(): void {
+  if (el.presetSwatchStrip.childElementCount > 0) return;
+  for (const sw of PRESET_SWATCHES) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "swatch-chip";
+    btn.dataset.preset = sw.name;
+    btn.title = `${sw.label} (${sw.name})`;
+    btn.innerHTML = `<span class="swatch-dots" aria-hidden="true">${sw.colors
+      .map((c) => `<span class="swatch-dot" style="background:${c}"></span>`)
+      .join("")}</span><span>${sw.short}</span>`;
+    btn.addEventListener("click", () => {
+      state.preset = sw.name;
+      el.presetSelect.value = sw.name;
+      syncPresetSwatchStrip();
+      scheduleRender(true);
+    });
+    el.presetSwatchStrip.appendChild(btn);
+  }
+}
+
+function syncPresetSwatchStrip(): void {
+  ensurePresetSwatchStrip();
+  for (const node of el.presetSwatchStrip.querySelectorAll<HTMLButtonElement>(".swatch-chip")) {
+    const active = node.dataset.preset === state.preset;
+    node.classList.toggle("is-active", active);
+    node.setAttribute("aria-pressed", String(active));
+  }
+}
+
+let gallerySelectedGroup = "ALL";
+let galleryFilteredIds: string[] = [];
+let galleryActiveIndex = 0;
+
+function fuzzyMatchScore(query: string, hay: string): number {
+  const q = query.trim().toLowerCase();
+  if (!q) return 1;
+  const h = hay.toLowerCase();
+  const subIdx = h.indexOf(q);
+  if (subIdx >= 0) return 1000 - subIdx;
+  let qi = 0;
+  let score = 0;
+  let streak = 0;
+  for (let i = 0; i < h.length && qi < q.length; i++) {
+    if (h[i] === q[qi]) {
+      qi += 1;
+      streak += 1;
+      score += 10 + streak * 4;
+    } else {
+      streak = 0;
+    }
+  }
+  return qi === q.length ? score : -1;
+}
+
+function renderGalleryGroupPills(): void {
+  const groups: Array<[string, string]> = [["ALL", `All (${EXAMPLES.length})`]];
+  for (const [grp, items] of getGroupedExamples()) {
+    const meta = RAIL_META[grp]?.short ?? grp.slice(0, 6).toUpperCase();
+    groups.push([grp, `${meta} (${items.length})`]);
+  }
+  el.galleryGroupPills.innerHTML = "";
+  for (const [key, label] of groups) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `gallery-group-pill${gallerySelectedGroup === key ? " is-active" : ""}`;
+    btn.textContent = label;
+    btn.addEventListener("click", () => {
+      gallerySelectedGroup = key;
+      galleryActiveIndex = 0;
+      renderGalleryGroupPills();
+      renderGalleryGrid();
+    });
+    el.galleryGroupPills.appendChild(btn);
+  }
+}
+
+function renderGalleryGrid(): void {
+  const q = el.gallerySearch.value;
+  const scored: Array<{ ex: (typeof EXAMPLES)[number]; index: number; score: number }> = [];
+  for (let i = 0; i < EXAMPLES.length; i++) {
+    const ex = EXAMPLES[i];
+    if (gallerySelectedGroup !== "ALL" && ex.group !== gallerySelectedGroup) continue;
+    const hay = `${ex.label} ${ex.id} ${ex.group} ${ex.from} ${ex.preset} ${ex.layout}`;
+    const score = fuzzyMatchScore(q, hay);
+    if (score > 0) scored.push({ ex, index: i, score });
+  }
+  if (q.trim()) {
+    scored.sort((a, b) => b.score - a.score || a.index - b.index);
+  }
+  galleryFilteredIds = scored.map((s) => s.ex.id);
+  if (galleryActiveIndex >= galleryFilteredIds.length) {
+    galleryActiveIndex = Math.max(0, galleryFilteredIds.length - 1);
+  }
+  el.galleryCount.textContent = `${scored.length} / ${EXAMPLES.length} plates`;
+  el.galleryGrid.innerHTML = "";
+  if (scored.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "gallery-empty";
+    empty.textContent = `No plates match "${q}". Clear the filter or choose All.`;
+    el.galleryGrid.appendChild(empty);
+    return;
+  }
+  for (let pos = 0; pos < scored.length; pos++) {
+    const { ex, index } = scored[pos];
+    const num = String(index + 1).padStart(2, "0");
+    const isCurrent = ex.id === state.exampleId;
+    const isSelected = pos === galleryActiveIndex;
+    const card = document.createElement("button");
+    card.type = "button";
+    card.role = "option";
+    card.setAttribute("aria-selected", String(isSelected));
+    card.className = `gallery-card${isCurrent ? " is-current" : ""}${isSelected ? " is-selected" : ""}`;
+    card.innerHTML = `<div class="gallery-card-top"><span class="gallery-card-num">PLATE ${num}</span><span class="gallery-card-meta">${ex.from} · ${ex.preset || "default"}</span></div><div class="gallery-card-title"></div><div class="gallery-card-group"></div>`;
+    (card.querySelector(".gallery-card-title") as HTMLElement).textContent = ex.label;
+    (card.querySelector(".gallery-card-group") as HTMLElement).textContent = ex.group;
+    card.addEventListener("mouseenter", () => {
+      galleryActiveIndex = pos;
+      for (const [k, node] of el.galleryGrid.querySelectorAll<HTMLButtonElement>(".gallery-card").entries()) {
+        node.classList.toggle("is-selected", k === pos);
+      }
+    });
+    card.addEventListener("click", () => {
+      closeGallery();
+      selectExampleById(ex.id);
+    });
+    el.galleryGrid.appendChild(card);
+  }
+  const activeCard = el.galleryGrid.querySelector<HTMLElement>(".gallery-card.is-selected");
+  activeCard?.scrollIntoView({ block: "nearest" });
+}
+
+function openGallery(): void {
+  el.galleryModal.hidden = false;
+  gallerySelectedGroup = "ALL";
+  const curPos = EXAMPLES.findIndex((ex) => ex.id === state.exampleId);
+  galleryActiveIndex = curPos >= 0 ? curPos : 0;
+  el.gallerySearch.value = "";
+  renderGalleryGroupPills();
+  renderGalleryGrid();
+  window.requestAnimationFrame(() => el.gallerySearch.focus());
+}
+
+function closeGallery(): void {
+  el.galleryModal.hidden = true;
+}
+
+async function exportSvgAsPng(): Promise<void> {
+  const rawSvg = getExportSvg();
+  if (!rawSvg) return;
+
+  const doc = new DOMParser().parseFromString(rawSvg, "image/svg+xml");
+  const svgEl = doc.documentElement as unknown as SVGSVGElement;
+  if (!svgEl || svgEl.tagName.toLowerCase() !== "svg") return;
+
+  const liveSvg = el.svgViewport.querySelector("svg");
+  const cs = liveSvg ? getComputedStyle(liveSvg) : null;
+  const varMatches = rawSvg.match(/--sc-[a-z0-9-]+/gi) ?? [];
+  const varNames = new Set<string>(["--sc-paper", "--sc-ink", ...varMatches]);
+  let resolvedPaper = state.studio === "dark" ? "#1b1917" : "#fcf9f2";
+  if (cs) {
+    for (const name of varNames) {
+      const val = cs.getPropertyValue(name).trim();
+      if (val) {
+        svgEl.style.setProperty(name, val);
+        if (name === "--sc-paper") resolvedPaper = val;
+      }
+    }
+  }
+
+  let w = parseFloat(svgEl.getAttribute("width") || "0");
+  let h = parseFloat(svgEl.getAttribute("height") || "0");
+  const vbAttr = svgEl.getAttribute("viewBox");
+  if ((!w || !h) && vbAttr) {
+    const parts = vbAttr.trim().split(/[\s,]+/).map(Number);
+    if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+      w = parts[2];
+      h = parts[3];
+    }
+  }
+  w = Math.max(1, Math.round(w || 1200));
+  h = Math.max(1, Math.round(h || 800));
+  svgEl.setAttribute("width", String(w));
+  svgEl.setAttribute("height", String(h));
+  svgEl.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+
+  const serialized = new XMLSerializer().serializeToString(svgEl);
+  const svgBlob = new Blob([serialized], { type: "image/svg+xml;charset=utf-8" });
+  const svgUrl = URL.createObjectURL(svgBlob);
+  try {
+    const img = new Image();
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error("Failed decoding SVG image"));
+      img.src = svgUrl;
+    });
+    const scale = 2;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.min(16384, w * scale);
+    canvas.height = Math.min(16384, h * scale);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.fillStyle = resolvedPaper;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const pngBlob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), "image/png")
+    );
+    if (!pngBlob) return;
+    const pngUrl = URL.createObjectURL(pngBlob);
+    const a = document.createElement("a");
+    a.href = pngUrl;
+    a.download = `${state.exampleId || "diagram"}.png`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(pngUrl), 1000);
+  } finally {
+    URL.revokeObjectURL(svgUrl);
+  }
+}
+
 async function renderHtmlForExport(): Promise<string> {
   if (state.activeTab === "html" && lastValidHtml) {
     return svgController.bakeOverridesIntoHtml(lastValidHtml);
@@ -549,6 +796,7 @@ function syncControlsFromState(): void {
   el.themeSelect.value = state.theme;
   document.body.dataset.studio = state.studio;
   el.studioBtn.textContent = state.studio === "dark" ? "Studio: Night" : "Studio: Alabaster";
+  syncPresetSwatchStrip();
   updateLexiconChrome();
   updatePlateCaption(null);
   updateGutter();
@@ -610,6 +858,7 @@ function bindEvents(): void {
   };
   bindSelect(el.fromSelect, "from");
   bindSelect(el.presetSelect, "preset");
+  el.presetSelect.addEventListener("change", () => syncPresetSwatchStrip());
   bindSelect(el.layoutSelect, "layout");
   bindSelect(el.edgeSelect, "edgeStyle");
   bindSelect(el.motionSelect, "motion");
@@ -650,6 +899,58 @@ function bindEvents(): void {
   el.downloadSvgBtn.addEventListener("click", () => {
     const svg = getExportSvg();
     if (svg) downloadBlob(`${state.exampleId || "diagram"}.svg`, "image/svg+xml", svg);
+  });
+
+  el.downloadPngBtn.addEventListener("click", async () => {
+    el.downloadPngBtn.disabled = true;
+    el.downloadPngBtn.textContent = "Rendering…";
+    try {
+      await exportSvgAsPng();
+    } finally {
+      el.downloadPngBtn.disabled = false;
+      el.downloadPngBtn.textContent = "Download PNG";
+    }
+  });
+
+  el.galleryBtn.addEventListener("click", () => openGallery());
+  el.galleryCloseBtn.addEventListener("click", () => closeGallery());
+  el.galleryModal.addEventListener("click", (ev) => {
+    if (ev.target === el.galleryModal) closeGallery();
+  });
+  el.gallerySearch.addEventListener("input", () => {
+    galleryActiveIndex = 0;
+    renderGalleryGrid();
+  });
+  el.galleryModal.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      closeGallery();
+      return;
+    }
+    if (galleryFilteredIds.length === 0) return;
+    if (ev.key === "ArrowDown" || ev.key === "ArrowRight") {
+      ev.preventDefault();
+      galleryActiveIndex = (galleryActiveIndex + 1) % galleryFilteredIds.length;
+      renderGalleryGrid();
+    } else if (ev.key === "ArrowUp" || ev.key === "ArrowLeft") {
+      ev.preventDefault();
+      galleryActiveIndex = (galleryActiveIndex - 1 + galleryFilteredIds.length) % galleryFilteredIds.length;
+      renderGalleryGrid();
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      const targetId = galleryFilteredIds[galleryActiveIndex];
+      if (targetId) {
+        closeGallery();
+        selectExampleById(targetId);
+      }
+    }
+  });
+  window.addEventListener("keydown", (ev) => {
+    if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
+      ev.preventDefault();
+      if (el.galleryModal.hidden) openGallery();
+      else closeGallery();
+    }
   });
 
   el.downloadHtmlBtn.addEventListener("click", async () => {
