@@ -451,6 +451,7 @@ function syncPresetSwatchStrip(): void {
 let gallerySelectedGroup = "ALL";
 let galleryFilteredIds: string[] = [];
 let galleryActiveIndex = 0;
+let galleryPrevFocus: HTMLElement | null = null;
 
 function fuzzyMatchScore(query: string, hay: string): number {
   const q = query.trim().toLowerCase();
@@ -551,6 +552,7 @@ function renderGalleryGrid(): void {
 }
 
 function openGallery(): void {
+  galleryPrevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   el.galleryModal.hidden = false;
   gallerySelectedGroup = "ALL";
   const curPos = EXAMPLES.findIndex((ex) => ex.id === state.exampleId);
@@ -563,6 +565,10 @@ function openGallery(): void {
 
 function closeGallery(): void {
   el.galleryModal.hidden = true;
+  if (galleryPrevFocus && galleryPrevFocus.isConnected) {
+    galleryPrevFocus.focus();
+  }
+  galleryPrevFocus = null;
 }
 
 async function exportSvgAsPng(): Promise<void> {
@@ -950,6 +956,28 @@ function bindEvents(): void {
       ev.preventDefault();
       if (el.galleryModal.hidden) openGallery();
       else closeGallery();
+      return;
+    }
+    if (!el.galleryModal.hidden || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    const target = ev.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.tagName === "SELECT" ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+    if (ev.key === "0") {
+      ev.preventDefault();
+      svgController.fit();
+    } else if (ev.key === "+" || ev.key === "=") {
+      ev.preventDefault();
+      svgController.zoomIn();
+    } else if (ev.key === "-" || ev.key === "_") {
+      ev.preventDefault();
+      svgController.zoomOut();
     }
   });
 

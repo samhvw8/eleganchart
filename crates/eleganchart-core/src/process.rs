@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
+use std::fmt::Write;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,7 +19,7 @@ use crate::parse_util::{
 };
 use crate::profiles::{resolve_render_options, LayoutDensity, RenderOptions};
 use crate::svg_util::{
-    next_svg_seq, push_dot_grid_pattern, push_svg_preamble, SvgHeaderSpec, SVG_PAPER_RECT,
+    next_svg_seq, write_dot_grid_pattern, write_svg_preamble, SvgHeaderSpec, SVG_PAPER_RECT,
 };
 
 const PHASE_ORDER: [EditorialPhaseColor; 7] = [
@@ -247,29 +248,31 @@ fn parse_id_and_label(raw: &str) -> (Option<String>, String) {
     (None, strip_quotes(trimmed))
 }
 
-fn push_svg_header_text(
-    out: &mut Vec<String>,
+fn write_svg_header_text(
+    out: &mut String,
     title: Option<&str>,
     subtitle: Option<&str>,
     pad_x: f64,
 ) -> f64 {
     let mut y = 20.0;
     if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
-        out.push(format!(
+        let _ = writeln!(
+            out,
             "<text x=\"{}\" y=\"{}\" fill=\"var(--sc-ink)\" font-size=\"17\" font-weight=\"700\" font-family=\"{FONT_SANS}\" letter-spacing=\"-0.015em\">{}</text>",
             fmt_num(pad_x),
             fmt_num(y + 12.0),
             esc_xml(t)
-        ));
+        );
         y += 24.0;
     }
     if let Some(s) = subtitle.filter(|s| !s.trim().is_empty()) {
-        out.push(format!(
+        let _ = writeln!(
+            out,
             "<text x=\"{}\" y=\"{}\" fill=\"var(--sc-muted)\" font-size=\"11.5\" font-family=\"{FONT_SANS}\">{}</text>",
             fmt_num(pad_x),
             fmt_num(y + 10.0),
             esc_xml(s)
-        ));
+        );
         y += 18.0;
     }
     if title.is_some() || subtitle.is_some() {
@@ -1144,8 +1147,8 @@ fn render_fishbone_svg_inner(
     let prefix = format!("{root_id}-");
     let base_css = svg_theme_style(&root_id, resolved.profile.as_ref());
 
-    let mut out: Vec<String> = Vec::new();
-    push_svg_preamble(
+    let mut out = String::with_capacity(4096 + layout.categories.len() * 640);
+    write_svg_preamble(
         &mut out,
         &SvgHeaderSpec {
             xml_decl: false,
@@ -1164,17 +1167,20 @@ fn render_fishbone_svg_inner(
             css: &base_css,
         },
     );
-    push_dot_grid_pattern(&mut out, &prefix, "0.4");
-    out.push(format!(
+    write_dot_grid_pattern(&mut out, &prefix, "0.4");
+    let _ = writeln!(
+        out,
         "  <marker id=\"{arrow_id}\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"8\" markerHeight=\"8\" orient=\"auto-start-reverse\"><path d=\"M 0 1 L 10 5 L 0 9 z\" fill=\"var(--sc-tone-focal-stroke)\"/></marker>"
-    ));
-    out.push("</defs>".to_string());
-    out.push(SVG_PAPER_RECT.to_string());
-    out.push(format!(
+    );
+    out.push_str("</defs>\n");
+    out.push_str(SVG_PAPER_RECT);
+    out.push('\n');
+    let _ = writeln!(
+        out,
         "<rect class=\"svg-grid\" width=\"100%\" height=\"100%\" fill=\"url(#{prefix}grid)\"/>"
-    ));
+    );
 
-    push_svg_header_text(
+    write_svg_header_text(
         &mut out,
         layout.title.as_deref(),
         layout.subtitle.as_deref(),
@@ -1182,36 +1188,40 @@ fn render_fishbone_svg_inner(
     );
 
     // Central horizontal spine arrow
-    out.push(format!(
+    let _ = writeln!(
+        out,
         "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"var(--sc-tone-focal-stroke)\" stroke-width=\"3.2\" stroke-linecap=\"round\" marker-end=\"url(#{arrow_id})\"/>",
         fmt_num(layout.spine_start_x),
         fmt_num(layout.spine_y),
         fmt_num(layout.spine_end_x - 2.0),
         fmt_num(layout.spine_y),
-    ));
+    );
 
     // Category ribs and cause twigs
     for cat in &layout.categories {
         let pal = phase_palette(cat.color);
-        out.push(format!("<g class=\"fishbone-category\" data-cat=\"{}\">", cat.cat_idx));
-        out.push(format!(
+        let _ = writeln!(out, "<g class=\"fishbone-category\" data-cat=\"{}\">", cat.cat_idx);
+        let _ = writeln!(
+            out,
             "  <line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"2.2\" stroke-linecap=\"round\"/>",
             fmt_num(cat.tip_x),
             fmt_num(cat.tip_y),
             fmt_num(cat.attach_x),
             fmt_num(cat.attach_y),
             pal.stroke
-        ));
-        out.push(format!(
+        );
+        let _ = writeln!(
+            out,
             "  <circle cx=\"{}\" cy=\"{}\" r=\"3.5\" fill=\"{}\"/>",
             fmt_num(cat.attach_x),
             fmt_num(cat.attach_y),
             pal.stroke
-        ));
+        );
 
         // Category header pill
         let hr = cat.header_rect;
-        out.push(format!(
+        let _ = writeln!(
+            out,
             "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"7\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.5\"/>",
             fmt_num(hr.x),
             fmt_num(hr.y),
@@ -1219,69 +1229,76 @@ fn render_fishbone_svg_inner(
             fmt_num(hr.h),
             pal.fill,
             pal.stroke
-        ));
+        );
         let h_start_y = hr.y + hr.h * 0.5 - ((cat.header_lines.len() as f64 - 1.0) * 14.0) * 0.5;
         for (li, line) in cat.header_lines.iter().enumerate() {
-            out.push(format!(
+            let _ = writeln!(
+                out,
                 "  <text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"12\" font-weight=\"700\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
                 fmt_num(hr.x + hr.w * 0.5),
                 fmt_num(h_start_y + (li as f64) * 14.0),
                 pal.text,
                 esc_xml(line)
-            ));
+            );
         }
 
         for cause in &cat.causes {
-            out.push(format!(
+            let _ = writeln!(
+                out,
                 "  <line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"1.3\" stroke-linecap=\"round\"/>",
                 fmt_num(cause.twig_x1),
                 fmt_num(cause.twig_y),
                 fmt_num(cause.twig_x2),
                 fmt_num(cause.twig_y),
                 pal.stroke
-            ));
-            out.push(format!(
+            );
+            let _ = writeln!(
+                out,
                 "  <circle cx=\"{}\" cy=\"{}\" r=\"2.3\" fill=\"{}\"/>",
                 fmt_num(cause.twig_x1),
                 fmt_num(cause.twig_y),
                 pal.stroke
-            ));
+            );
             let br = cause.box_rect;
-            out.push(format!(
+            let _ = writeln!(
+                out,
                 "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"5\" fill=\"var(--sc-pill-bg)\" stroke=\"var(--sc-pill-border)\" stroke-width=\"1\"/>",
                 fmt_num(br.x),
                 fmt_num(br.y),
                 fmt_num(br.w),
                 fmt_num(br.h)
-            ));
+            );
             let mut ty = br.y + 11.0;
             for line in &cause.label_lines {
-                out.push(format!(
+                let _ = writeln!(
+                    out,
                     "  <text x=\"{}\" y=\"{}\" fill=\"var(--sc-ink)\" font-size=\"11\" font-weight=\"500\" font-family=\"{FONT_SANS}\" text-anchor=\"end\" dominant-baseline=\"central\">{}</text>",
                     fmt_num(br.x + br.w - 8.0),
                     fmt_num(ty),
                     esc_xml(line)
-                ));
+                );
                 ty += 14.0;
             }
             for sline in &cause.sub_lines {
-                out.push(format!(
+                let _ = writeln!(
+                    out,
                     "  <text x=\"{}\" y=\"{}\" fill=\"var(--sc-muted)\" font-size=\"9.5\" font-family=\"{FONT_SANS}\" text-anchor=\"end\" dominant-baseline=\"central\">{}</text>",
                     fmt_num(br.x + br.w - 8.0),
                     fmt_num(ty),
                     esc_xml(sline)
-                ));
+                );
                 ty += 12.0;
             }
         }
-        out.push("</g>".to_string());
+        out.push_str("</g>\n");
     }
 
     // Focal effect head box
     let fp = tone_palette(EditorialTone::Focal);
     let hr = layout.head_rect;
-    out.push("<g class=\"fishbone-effect\">".to_string());
-    out.push(format!(
+    out.push_str("<g class=\"fishbone-effect\">\n");
+    let _ = writeln!(
+        out,
         "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"9\" fill=\"{}\" stroke=\"{}\" stroke-width=\"2\"/>",
         fmt_num(hr.x),
         fmt_num(hr.y),
@@ -1289,32 +1306,34 @@ fn render_fishbone_svg_inner(
         fmt_num(hr.h),
         fp.fill,
         fp.stroke
-    ));
-    out.push(format!(
+    );
+    let _ = writeln!(
+        out,
         "  <text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"9\" font-weight=\"700\" font-family=\"{FONT_MONO}\" letter-spacing=\"0.08em\" text-anchor=\"middle\">EFFECT</text>",
         fmt_num(hr.x + hr.w * 0.5),
         fmt_num(hr.y + 15.0),
         fp.sub_text
-    ));
+    );
     let head_start_y = hr.y
         + 24.0
         + (hr.h - 24.0) * 0.5
         - ((layout.head_lines.len() as f64 - 1.0) * 17.0) * 0.5;
     for (li, line) in layout.head_lines.iter().enumerate() {
-        out.push(format!(
+        let _ = writeln!(
+            out,
             "  <text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"13\" font-weight=\"700\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
             fmt_num(hr.x + hr.w * 0.5),
             fmt_num(head_start_y + (li as f64) * 17.0),
             fp.text,
             esc_xml(line)
-        ));
+        );
     }
-    out.push("</g>".to_string());
+    out.push_str("</g>\n");
 
-    out.push("</svg>".to_string());
+    out.push_str("</svg>");
     Ok((
         BuiltSvg {
-            svg: out.join("\n"),
+            svg: out,
             width: layout.svg_w,
             height: layout.svg_h,
         },
@@ -2501,8 +2520,8 @@ fn render_traceability_svg_inner(
     let prefix = format!("{root_id}-");
     let base_css = svg_theme_style(&root_id, resolved.profile.as_ref());
 
-    let mut out: Vec<String> = Vec::new();
-    push_svg_preamble(
+    let mut out = String::with_capacity(4096 + (layout.items.len() + layout.edges.len()) * 384);
+    write_svg_preamble(
         &mut out,
         &SvgHeaderSpec {
             xml_decl: false,
@@ -2521,17 +2540,20 @@ fn render_traceability_svg_inner(
             css: &base_css,
         },
     );
-    push_dot_grid_pattern(&mut out, &prefix, "0.4");
-    out.push(format!(
+    write_dot_grid_pattern(&mut out, &prefix, "0.4");
+    let _ = writeln!(
+        out,
         "  <marker id=\"{arrow_id}\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"6.5\" markerHeight=\"6.5\" orient=\"auto-start-reverse\"><path d=\"M 0 1.5 L 10 5 L 0 8.5 z\" fill=\"var(--sc-edge)\"/></marker>"
-    ));
-    out.push("</defs>".to_string());
-    out.push(SVG_PAPER_RECT.to_string());
-    out.push(format!(
+    );
+    out.push_str("</defs>\n");
+    out.push_str(SVG_PAPER_RECT);
+    out.push('\n');
+    let _ = writeln!(
+        out,
         "<rect class=\"svg-grid\" width=\"100%\" height=\"100%\" fill=\"url(#{prefix}grid)\"/>"
-    ));
+    );
 
-    push_svg_header_text(
+    write_svg_header_text(
         &mut out,
         layout.title.as_deref(),
         layout.subtitle.as_deref(),
@@ -2543,15 +2565,17 @@ fn render_traceability_svg_inner(
         let pal = phase_palette(col.color);
         let br = col.band_rect;
         let hr = col.header_rect;
-        out.push(format!("<g class=\"trace-col\" data-col=\"{ci}\">"));
-        out.push(format!(
+        let _ = writeln!(out, "<g class=\"trace-col\" data-col=\"{ci}\">");
+        let _ = writeln!(
+            out,
             "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"8\" fill=\"var(--sc-zone-fill)\" stroke=\"var(--sc-zone-stroke)\" stroke-width=\"1\"/>",
             fmt_num(br.x),
             fmt_num(br.y),
             fmt_num(br.w),
             fmt_num(br.h)
-        ));
-        out.push(format!(
+        );
+        let _ = writeln!(
+            out,
             "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"8\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.2\"/>",
             fmt_num(hr.x),
             fmt_num(hr.y),
@@ -2559,14 +2583,15 @@ fn render_traceability_svg_inner(
             fmt_num(hr.h),
             pal.fill,
             pal.stroke
-        ));
-        out.push(format!(
+        );
+        let _ = writeln!(
+            out,
             "  <text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"12\" font-weight=\"700\" font-family=\"{FONT_SANS}\" dominant-baseline=\"central\">{}</text>",
             fmt_num(hr.x + 12.0),
             fmt_num(hr.y + hr.h * 0.5),
             pal.text,
             esc_xml(&col.label)
-        ));
+        );
         let count_txt = if col.gap_count > 0 {
             format!("{} · {} gap", col.item_count, col.gap_count)
         } else {
@@ -2583,25 +2608,39 @@ fn render_traceability_svg_inner(
         } else {
             pal.sub_text
         };
-        out.push(format!(
+        let _ = writeln!(
+            out,
             "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"18\" rx=\"9\" fill=\"{pill_fill}\"/>",
             fmt_num(hr.x + hr.w - cw - 10.0),
             fmt_num(hr.y + hr.h * 0.5 - 9.0),
             fmt_num(cw)
-        ));
-        out.push(format!(
+        );
+        let _ = writeln!(
+            out,
             "  <text x=\"{}\" y=\"{}\" fill=\"{pill_text}\" font-size=\"9.5\" font-weight=\"600\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
             fmt_num(hr.x + hr.w - cw * 0.5 - 10.0),
             fmt_num(hr.y + hr.h * 0.5),
             esc_xml(&count_txt)
-        ));
-        out.push("</g>".to_string());
+        );
+        out.push_str("</g>\n");
     }
 
-    // Connectors behind cards? No, connectors between columns sit cleanly in gutters; draw before cards so endpoints touch cleanly
+    // Connectors between columns sit cleanly in gutters; draw before cards so endpoints touch cleanly
     for edge in &layout.edges {
-        let d = if let Some((p0, c1, c2, p1)) = edge.cubic {
-            format!(
+        let dash = if edge.is_skip {
+            " stroke-dasharray=\"5 3\""
+        } else {
+            ""
+        };
+        let _ = write!(
+            out,
+            "<g class=\"edge\" data-from=\"{}\" data-to=\"{}\"><path class=\"edge-stroke\" d=\"",
+            esc_xml(&edge.from_id),
+            esc_xml(&edge.to_id)
+        );
+        if let Some((p0, c1, c2, p1)) = edge.cubic {
+            let _ = write!(
+                out,
                 "M {} {} C {} {}, {} {}, {} {}",
                 fmt_num(p0.x),
                 fmt_num(p0.y),
@@ -2611,24 +2650,17 @@ fn render_traceability_svg_inner(
                 fmt_num(c2.y),
                 fmt_num(p1.x),
                 fmt_num(p1.y),
-            )
+            );
         } else {
-            let mut s = format!("M {} {}", fmt_num(edge.pts[0].x), fmt_num(edge.pts[0].y));
+            let _ = write!(out, "M {} {}", fmt_num(edge.pts[0].x), fmt_num(edge.pts[0].y));
             for p in &edge.pts[1..] {
-                s.push_str(&format!(" L {} {}", fmt_num(p.x), fmt_num(p.y)));
+                let _ = write!(out, " L {} {}", fmt_num(p.x), fmt_num(p.y));
             }
-            s
-        };
-        let dash = if edge.is_skip {
-            " stroke-dasharray=\"5 3\""
-        } else {
-            ""
-        };
-        out.push(format!(
-            "<g class=\"edge\" data-from=\"{}\" data-to=\"{}\"><path class=\"edge-stroke\" d=\"{d}\" fill=\"none\" stroke=\"var(--sc-edge)\" stroke-width=\"1.6\"{dash} marker-end=\"url(#{arrow_id})\"/></g>",
-            esc_xml(&edge.from_id),
-            esc_xml(&edge.to_id)
-        ));
+        }
+        let _ = writeln!(
+            out,
+            "\" fill=\"none\" stroke=\"var(--sc-edge)\" stroke-width=\"1.6\"{dash} marker-end=\"url(#{arrow_id})\"/></g>"
+        );
     }
 
     // Artifact cards
@@ -2648,12 +2680,14 @@ fn render_traceability_svg_inner(
         } else {
             ""
         };
-        out.push(format!(
+        let _ = writeln!(
+            out,
             "<g class=\"trace-item\" data-id=\"{}\" data-gap=\"{}\">",
             esc_xml(&item.raw.id),
             item.raw.gap
-        ));
-        out.push(format!(
+        );
+        let _ = writeln!(
+            out,
             "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"7\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{stroke_w}\"{dash}/>",
             fmt_num(r.x),
             fmt_num(r.y),
@@ -2661,15 +2695,16 @@ fn render_traceability_svg_inner(
             fmt_num(r.h),
             pal.fill,
             pal.stroke
-        ));
+        );
         // ID tag
-        out.push(format!(
+        let _ = writeln!(
+            out,
             "  <text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"9.5\" font-weight=\"700\" font-family=\"{FONT_MONO}\" dominant-baseline=\"central\">{}</text>",
             fmt_num(r.x + 10.0),
             fmt_num(r.y + 13.0),
             pal.sub_text,
             esc_xml(&item.raw.id)
-        ));
+        );
         // GAP / OK pill
         let (badge_txt, badge_bg, badge_fg, badge_stroke) = if item.raw.gap {
             (
@@ -2682,57 +2717,63 @@ fn render_traceability_svg_inner(
             ("OK", pal.pill_fill, pal.sub_text, pal.tag_stroke)
         };
         let bw = if item.raw.gap { 36.0 } else { 28.0 };
-        out.push(format!(
+        let _ = writeln!(
+            out,
             "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"15\" rx=\"4\" fill=\"{badge_bg}\" stroke=\"{badge_stroke}\" stroke-width=\"0.8\"/>",
             fmt_num(r.x + r.w - bw - 8.0),
             fmt_num(r.y + 6.0),
             fmt_num(bw)
-        ));
-        out.push(format!(
+        );
+        let _ = writeln!(
+            out,
             "  <text x=\"{}\" y=\"{}\" fill=\"{badge_fg}\" font-size=\"8.5\" font-weight=\"700\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\">{badge_txt}</text>",
             fmt_num(r.x + r.w - bw * 0.5 - 8.0),
             fmt_num(r.y + 13.5)
-        ));
+        );
 
         let mut ty = r.y + 30.0;
         for line in &item.title_lines {
-            out.push(format!(
+            let _ = writeln!(
+                out,
                 "  <text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"11.5\" font-weight=\"600\" font-family=\"{FONT_SANS}\" dominant-baseline=\"central\">{}</text>",
                 fmt_num(r.x + 10.0),
                 fmt_num(ty),
                 pal.text,
                 esc_xml(line)
-            ));
+            );
             ty += 15.0;
         }
         for sline in &item.sub_lines {
-            out.push(format!(
+            let _ = writeln!(
+                out,
                 "  <text x=\"{}\" y=\"{}\" fill=\"var(--sc-muted)\" font-size=\"9.5\" font-family=\"{FONT_SANS}\" dominant-baseline=\"central\">{}</text>",
                 fmt_num(r.x + 10.0),
                 fmt_num(ty),
                 esc_xml(sline)
-            ));
+            );
             ty += 13.0;
         }
-        out.push("</g>".to_string());
+        out.push_str("</g>\n");
     }
 
     // Edge label pills rendered above cards/connectors
     for edge in &layout.edges {
         if let (Some(pr), Some(lbl)) = (edge.pill_rect, edge.label.as_deref()) {
-            out.push(format!(
+            let _ = writeln!(
+                out,
                 "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"5\" fill=\"var(--sc-pill-bg)\" stroke=\"var(--sc-pill-border)\" stroke-width=\"1\"/>",
                 fmt_num(pr.x),
                 fmt_num(pr.y),
                 fmt_num(pr.w),
                 fmt_num(pr.h)
-            ));
-            out.push(format!(
+            );
+            let _ = writeln!(
+                out,
                 "<text x=\"{}\" y=\"{}\" fill=\"var(--sc-pill-text)\" font-size=\"9.5\" font-weight=\"500\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
                 fmt_num(pr.x + pr.w * 0.5),
                 fmt_num(pr.y + pr.h * 0.5),
                 esc_xml(lbl)
-            ));
+            );
         }
     }
 
@@ -2752,40 +2793,44 @@ fn render_traceability_svg_inner(
     } else {
         tone_palette(EditorialTone::Closed)
     };
-    out.push("<g class=\"trace-footer\">".to_string());
-    out.push(format!(
+    out.push_str("<g class=\"trace-footer\">\n");
+    let _ = writeln!(
+        out,
         "  <line x1=\"14\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"var(--sc-paper-border)\" stroke-width=\"1\"/>",
         fmt_num(fy - 8.0),
         fmt_num(layout.svg_w - 14.0),
         fmt_num(fy - 8.0)
-    ));
-    out.push(format!(
+    );
+    let _ = writeln!(
+        out,
         "  <text x=\"24\" y=\"{}\" fill=\"var(--sc-muted)\" font-size=\"10.5\" font-family=\"{FONT_MONO}\" dominant-baseline=\"central\">{} columns · {total_items} items · {total_links} links</text>",
         fmt_num(fy + 10.0),
         layout.cols.len()
-    ));
+    );
     let gw = ceil4(text_width(&gap_label, 10.0, true, 0.0) + 18.0);
-    out.push(format!(
+    let _ = writeln!(
+        out,
         "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"20\" rx=\"10\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1\"/>",
         fmt_num(layout.svg_w - gw - 20.0),
         fmt_num(fy),
         fmt_num(gw),
         gap_tone.fill,
         gap_tone.stroke
-    ));
-    out.push(format!(
+    );
+    let _ = writeln!(
+        out,
         "  <text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"10\" font-weight=\"700\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
         fmt_num(layout.svg_w - gw * 0.5 - 20.0),
         fmt_num(fy + 10.0),
         gap_tone.text,
         esc_xml(&gap_label)
-    ));
-    out.push("</g>".to_string());
+    );
+    out.push_str("</g>\n");
 
-    out.push("</svg>".to_string());
+    out.push_str("</svg>");
     Ok((
         BuiltSvg {
-            svg: out.join("\n"),
+            svg: out,
             width: layout.svg_w,
             height: layout.svg_h,
         },
@@ -3534,8 +3579,8 @@ fn render_security_matrix_svg_inner(
     let desc_id = format!("{root_id}-desc");
     let base_css = svg_theme_style(&root_id, resolved.profile.as_ref());
 
-    let mut out: Vec<String> = Vec::new();
-    push_svg_preamble(
+    let mut out = String::with_capacity(4096 + layout.rows.len() * (192 + diagram.roles.len() * 96));
+    write_svg_preamble(
         &mut out,
         &SvgHeaderSpec {
             xml_decl: false,
@@ -3554,10 +3599,11 @@ fn render_security_matrix_svg_inner(
             css: &base_css,
         },
     );
-    out.push("</defs>".to_string());
-    out.push(SVG_PAPER_RECT.to_string());
+    out.push_str("</defs>\n");
+    out.push_str(SVG_PAPER_RECT);
+    out.push('\n');
 
-    push_svg_header_text(
+    write_svg_header_text(
         &mut out,
         layout.title.as_deref(),
         layout.subtitle.as_deref(),
@@ -3565,59 +3611,66 @@ fn render_security_matrix_svg_inner(
     );
 
     // Table container & header
-    out.push(format!(
+    let _ = writeln!(
+        out,
         "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"8\" fill=\"var(--sc-tone-default-fill)\" stroke=\"var(--sc-paper-border)\" stroke-width=\"1.2\"/>",
         fmt_num(layout.table_x),
         fmt_num(layout.table_y),
         fmt_num(layout.table_w),
         fmt_num(layout.table_h)
-    ));
-    out.push(format!(
+    );
+    let _ = writeln!(
+        out,
         "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"8\" fill=\"var(--sc-zone-fill)\"/>",
         fmt_num(layout.table_x),
         fmt_num(layout.table_y),
         fmt_num(layout.table_w),
         fmt_num(layout.hdr_h)
-    ));
-    out.push(format!(
+    );
+    let _ = writeln!(
+        out,
         "<text x=\"{}\" y=\"{}\" fill=\"var(--sc-muted)\" font-size=\"10.5\" font-weight=\"700\" font-family=\"{FONT_MONO}\" letter-spacing=\"0.05em\" dominant-baseline=\"central\">COMPONENT / RESOURCE</text>",
         fmt_num(layout.table_x + 14.0),
         fmt_num(layout.table_y + layout.hdr_h * 0.5)
-    ));
+    );
     for (ci, role) in diagram.roles.iter().enumerate() {
         let cx = layout.table_x + layout.label_col_w + (ci as f64 + 0.5) * layout.role_col_w;
-        out.push(format!(
+        let _ = writeln!(
+            out,
             "<text x=\"{}\" y=\"{}\" fill=\"var(--sc-ink)\" font-size=\"11\" font-weight=\"700\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
             fmt_num(cx),
             fmt_num(layout.table_y + layout.hdr_h * 0.5),
             esc_xml(role)
-        ));
+        );
     }
 
     // Visual rows
     for vr in &layout.rows {
         match vr {
             MatrixVisualRow::Group { label, y, h } => {
-                out.push(format!(
+                let _ = writeln!(
+                    out,
                     "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"var(--sc-pill-zone-bg)\"/>",
                     fmt_num(layout.table_x + 1.0),
                     fmt_num(*y),
                     fmt_num(layout.table_w - 2.0),
                     fmt_num(*h)
-                ));
-                out.push(format!(
+                );
+                let _ = writeln!(
+                    out,
                     "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"var(--sc-paper-border)\" stroke-width=\"1\"/>",
                     fmt_num(layout.table_x),
                     fmt_num(*y),
                     fmt_num(layout.table_x + layout.table_w),
                     fmt_num(*y)
-                ));
-                out.push(format!(
+                );
+                let _ = writeln!(
+                    out,
                     "<text x=\"{}\" y=\"{}\" fill=\"var(--sc-muted)\" font-size=\"9.5\" font-weight=\"700\" font-family=\"{FONT_MONO}\" letter-spacing=\"0.06em\" dominant-baseline=\"central\">{}</text>",
                     fmt_num(layout.table_x + 14.0),
                     fmt_num(*y + *h * 0.5),
                     esc_xml(&label.to_ascii_uppercase())
-                ));
+                );
             }
             MatrixVisualRow::Data {
                 row_idx,
@@ -3627,27 +3680,30 @@ fn render_security_matrix_svg_inner(
             } => {
                 let row = &diagram.rows[*row_idx];
                 if *zebra {
-                    out.push(format!(
+                    let _ = writeln!(
+                        out,
                         "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"var(--sc-tone-muted-fill)\" fill-opacity=\"0.75\"/>",
                         fmt_num(layout.table_x + 1.0),
                         fmt_num(*y),
                         fmt_num(layout.table_w - 2.0),
                         fmt_num(*h)
-                    ));
+                    );
                 }
-                out.push(format!(
+                let _ = writeln!(
+                    out,
                     "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"var(--sc-paper-border)\" stroke-width=\"1\"/>",
                     fmt_num(layout.table_x),
                     fmt_num(*y),
                     fmt_num(layout.table_x + layout.table_w),
                     fmt_num(*y)
-                ));
-                out.push(format!(
+                );
+                let _ = writeln!(
+                    out,
                     "<text x=\"{}\" y=\"{}\" fill=\"var(--sc-ink)\" font-size=\"11.5\" font-weight=\"600\" font-family=\"{FONT_SANS}\" dominant-baseline=\"central\">{}</text>",
                     fmt_num(layout.table_x + 14.0),
                     fmt_num(*y + *h * 0.5),
                     esc_xml(&row.label)
-                ));
+                );
                 for (ci, perm) in row.cells.iter().take(diagram.roles.len()).enumerate() {
                     let cx = layout.table_x
                         + layout.label_col_w
@@ -3658,7 +3714,8 @@ fn render_security_matrix_svg_inner(
                         let pw = ceil4(text_width(&label, 9.5, true, 0.0) + 16.0)
                             .clamp(38.0, layout.role_col_w - 12.0);
                         let ph = 22.0;
-                        out.push(format!(
+                        let _ = writeln!(
+                            out,
                             "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"5\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.1\"/>",
                             fmt_num(cx - pw * 0.5),
                             fmt_num(cy - ph * 0.5),
@@ -3666,20 +3723,22 @@ fn render_security_matrix_svg_inner(
                             fmt_num(ph),
                             pal.fill,
                             pal.stroke
-                        ));
-                        out.push(format!(
+                        );
+                        let _ = writeln!(
+                            out,
                             "<text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"9.5\" font-weight=\"700\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
                             fmt_num(cx),
                             fmt_num(cy),
                             pal.text,
                             esc_xml(&label)
-                        ));
+                        );
                     } else {
-                        out.push(format!(
+                        let _ = writeln!(
+                            out,
                             "<text x=\"{}\" y=\"{}\" fill=\"var(--sc-soft)\" font-size=\"12\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\">—</text>",
                             fmt_num(cx),
                             fmt_num(cy)
-                        ));
+                        );
                     }
                 }
             }
@@ -3689,23 +3748,25 @@ fn render_security_matrix_svg_inner(
     // Vertical column divider hairlines
     for ci in 0..diagram.roles.len() {
         let vx = layout.table_x + layout.label_col_w + (ci as f64) * layout.role_col_w;
-        out.push(format!(
+        let _ = writeln!(
+            out,
             "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"var(--sc-paper-border)\" stroke-width=\"1\"/>",
             fmt_num(vx),
             fmt_num(layout.table_y),
             fmt_num(vx),
             fmt_num(layout.table_y + layout.table_h)
-        ));
+        );
     }
 
     // Outer table crisp border
-    out.push(format!(
+    let _ = writeln!(
+        out,
         "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"8\" fill=\"none\" stroke=\"var(--sc-paper-border)\" stroke-width=\"1.2\"/>",
         fmt_num(layout.table_x),
         fmt_num(layout.table_y),
         fmt_num(layout.table_w),
         fmt_num(layout.table_h)
-    ));
+    );
 
     // Accessible legend strip
     let legend_items = [
@@ -3721,30 +3782,32 @@ fn render_security_matrix_svg_inner(
         if let Some(ref p) = perm_opt {
             if let Some(pal) = permission_svg_style(p) {
                 let lw = ceil4(text_width(lbl, 9.0, true, 0.0) + 14.0).max(30.0);
-                out.push(format!(
+                let _ = writeln!(
+                    out,
                     "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"18\" rx=\"4\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1\"/>",
                     fmt_num(lx),
                     fmt_num(layout.legend_y),
                     fmt_num(lw),
                     pal.fill,
                     pal.stroke
-                ));
-                out.push(format!(
+                );
+                let _ = writeln!(
+                    out,
                     "<text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"9\" font-weight=\"700\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
                     fmt_num(lx + lw * 0.5),
                     fmt_num(layout.legend_y + 9.0),
                     pal.text,
                     esc_xml(lbl)
-                ));
+                );
                 lx += lw + 8.0;
             }
         }
     }
 
-    out.push("</svg>".to_string());
+    out.push_str("</svg>");
     Ok((
         BuiltSvg {
-            svg: out.join("\n"),
+            svg: out,
             width: layout.svg_w,
             height: layout.svg_h,
         },
@@ -4819,8 +4882,8 @@ fn render_kanban_svg_inner(
     let desc_id = format!("{root_id}-desc");
     let base_css = svg_theme_style(&root_id, resolved.profile.as_ref());
 
-    let mut out: Vec<String> = Vec::new();
-    push_svg_preamble(
+    let mut out = String::with_capacity(4096 + (layout.cols.len() + layout.cards.len()) * 384);
+    write_svg_preamble(
         &mut out,
         &SvgHeaderSpec {
             xml_decl: false,
@@ -4839,10 +4902,11 @@ fn render_kanban_svg_inner(
             css: &base_css,
         },
     );
-    out.push("</defs>".to_string());
-    out.push(SVG_PAPER_RECT.to_string());
+    out.push_str("</defs>\n");
+    out.push_str(SVG_PAPER_RECT);
+    out.push('\n');
 
-    push_svg_header_text(
+    write_svg_header_text(
         &mut out,
         layout.title.as_deref(),
         layout.subtitle.as_deref(),
@@ -4854,20 +4918,22 @@ fn render_kanban_svg_inner(
         let pal = phase_palette(col.color);
         let br = col.band_rect;
         let hr = col.header_rect;
-        out.push(format!("<g class=\"kanban-col\" data-col=\"{}\">", col.col_idx));
-        out.push(format!(
+        let _ = writeln!(out, "<g class=\"kanban-col\" data-col=\"{}\">", col.col_idx);
+        let _ = writeln!(
+            out,
             "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"9\" fill=\"var(--sc-zone-fill)\" stroke=\"var(--sc-zone-stroke)\" stroke-width=\"1\"/>",
             fmt_num(br.x),
             fmt_num(br.y),
             fmt_num(br.w),
             fmt_num(br.h)
-        ));
+        );
         let hdr_pal = if col.over_wip {
             tone_palette(EditorialTone::Focal)
         } else {
             pal
         };
-        out.push(format!(
+        let _ = writeln!(
+            out,
             "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"9\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.3\"/>",
             fmt_num(hr.x),
             fmt_num(hr.y),
@@ -4875,14 +4941,15 @@ fn render_kanban_svg_inner(
             fmt_num(hr.h),
             hdr_pal.fill,
             hdr_pal.stroke
-        ));
-        out.push(format!(
+        );
+        let _ = writeln!(
+            out,
             "  <text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"12.5\" font-weight=\"700\" font-family=\"{FONT_SANS}\" dominant-baseline=\"central\">{}</text>",
             fmt_num(hr.x + 12.0),
             fmt_num(hr.y + hr.h * 0.5),
             hdr_pal.text,
             esc_xml(&col.title)
-        ));
+        );
 
         let wip_txt = match col.wip_limit {
             Some(lim) if col.over_wip => format!("WIP: {}/{} !", col.card_count, lim),
@@ -4899,19 +4966,21 @@ fn render_kanban_svg_inner(
         } else {
             (hdr_pal.pill_fill, hdr_pal.tag_stroke, hdr_pal.sub_text)
         };
-        out.push(format!(
+        let _ = writeln!(
+            out,
             "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"20\" rx=\"10\" fill=\"{pfill}\" stroke=\"{pstroke}\" stroke-width=\"0.9\"/>",
             fmt_num(hr.x + hr.w - pw - 10.0),
             fmt_num(hr.y + hr.h * 0.5 - 10.0),
             fmt_num(pw)
-        ));
-        out.push(format!(
+        );
+        let _ = writeln!(
+            out,
             "  <text x=\"{}\" y=\"{}\" fill=\"{ptext}\" font-size=\"9.5\" font-weight=\"700\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
             fmt_num(hr.x + hr.w - pw * 0.5 - 10.0),
             fmt_num(hr.y + hr.h * 0.5),
             esc_xml(&wip_txt)
-        ));
-        out.push("</g>".to_string());
+        );
+        out.push_str("</g>\n");
     }
 
     // Release cut lines spanning across columns
@@ -4924,27 +4993,30 @@ fn render_kanban_svg_inner(
             format!("Release: {}", cut.label)
         };
         let lw = ceil4(text_width(&lbl, 9.5, true, 0.0) + 18.0);
-        out.push("<g class=\"kanban-release-cut\">".to_string());
-        out.push(format!(
+        out.push_str("<g class=\"kanban-release-cut\">\n");
+        let _ = writeln!(
+            out,
             "  <line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"var(--sc-tone-link-stroke)\" stroke-width=\"1.4\" stroke-dasharray=\"6 4\"/>",
             fmt_num(x1),
             fmt_num(cut.y),
             fmt_num(x2),
             fmt_num(cut.y)
-        ));
-        out.push(format!(
+        );
+        let _ = writeln!(
+            out,
             "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"18\" rx=\"9\" fill=\"var(--sc-tone-link-fill)\" stroke=\"var(--sc-tone-link-stroke)\" stroke-width=\"1\"/>",
             fmt_num(28.0),
             fmt_num(cut.y - 9.0),
             fmt_num(lw)
-        ));
-        out.push(format!(
+        );
+        let _ = writeln!(
+            out,
             "  <text x=\"{}\" y=\"{}\" fill=\"var(--sc-tone-link-text)\" font-size=\"9.5\" font-weight=\"700\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
             fmt_num(28.0 + lw * 0.5),
             fmt_num(cut.y),
             esc_xml(&lbl)
-        ));
-        out.push("</g>".to_string());
+        );
+        out.push_str("</g>\n");
     }
 
     // Cards
@@ -4958,12 +5030,14 @@ fn render_kanban_svg_inner(
             tone_palette(EditorialTone::Default)
         };
         let stroke_w = if card.raw.blocked { "1.6" } else { "1.1" };
-        out.push(format!(
+        let _ = writeln!(
+            out,
             "<g class=\"kanban-card\" data-id=\"{}\" data-blocked=\"{}\">",
             esc_xml(&card.raw.id),
             card.raw.blocked
-        ));
-        out.push(format!(
+        );
+        let _ = writeln!(
+            out,
             "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"7\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{stroke_w}\"/>",
             fmt_num(r.x),
             fmt_num(r.y),
@@ -4971,36 +5045,40 @@ fn render_kanban_svg_inner(
             fmt_num(r.h),
             pal.fill,
             pal.stroke
-        ));
-        out.push(format!(
+        );
+        let _ = writeln!(
+            out,
             "  <text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"9\" font-weight=\"600\" font-family=\"{FONT_MONO}\" dominant-baseline=\"central\">{}</text>",
             fmt_num(r.x + 10.0),
             fmt_num(r.y + 12.0),
             pal.sub_text,
             esc_xml(&card.raw.id)
-        ));
+        );
         if card.raw.blocked {
-            out.push(format!(
+            let _ = writeln!(
+                out,
                 "  <rect x=\"{}\" y=\"{}\" width=\"54\" height=\"14\" rx=\"4\" fill=\"var(--sc-badge-fill)\" stroke=\"var(--sc-badge-stroke)\" stroke-width=\"0.8\"/>",
                 fmt_num(r.x + r.w - 62.0),
                 fmt_num(r.y + 5.0)
-            ));
-            out.push(format!(
+            );
+            let _ = writeln!(
+                out,
                 "  <text x=\"{}\" y=\"{}\" fill=\"var(--sc-badge-text)\" font-size=\"8\" font-weight=\"700\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\">BLOCKED</text>",
                 fmt_num(r.x + r.w - 35.0),
                 fmt_num(r.y + 12.0)
-            ));
+            );
         }
 
         let mut ty = r.y + 27.0;
         for line in &card.title_lines {
-            out.push(format!(
+            let _ = writeln!(
+                out,
                 "  <text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"11.5\" font-weight=\"600\" font-family=\"{FONT_SANS}\" dominant-baseline=\"central\">{}</text>",
                 fmt_num(r.x + 10.0),
                 fmt_num(ty),
                 pal.text,
                 esc_xml(line)
-            ));
+            );
             ty += 15.0;
         }
 
@@ -5018,36 +5096,38 @@ fn render_kanban_svg_inner(
             if px + tw > r.x + r.w - 10.0 - owner_reserve {
                 break;
             }
-            out.push(format!(
+            let _ = writeln!(
+                out,
                 "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"14\" rx=\"4\" fill=\"var(--sc-pill-zone-bg)\" stroke=\"var(--sc-pill-border)\" stroke-width=\"0.7\"/>",
                 fmt_num(px),
                 fmt_num(py),
                 fmt_num(tw)
-            ));
-            out.push(format!(
+            );
+            let _ = writeln!(
+                out,
                 "  <text x=\"{}\" y=\"{}\" fill=\"var(--sc-pill-text)\" font-size=\"8.5\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
                 fmt_num(px + tw * 0.5),
                 fmt_num(py + 7.0),
                 esc_xml(tag)
-            ));
+            );
             px += tw + 5.0;
         }
         if let Some(ref owner) = card.raw.owner {
-            let olbl = format!("@{owner}");
-            out.push(format!(
-                "  <text x=\"{}\" y=\"{}\" fill=\"var(--sc-muted)\" font-size=\"9\" font-family=\"{FONT_MONO}\" text-anchor=\"end\" dominant-baseline=\"central\">{}</text>",
+            let _ = writeln!(
+                out,
+                "  <text x=\"{}\" y=\"{}\" fill=\"var(--sc-muted)\" font-size=\"9\" font-family=\"{FONT_MONO}\" text-anchor=\"end\" dominant-baseline=\"central\">@{}</text>",
                 fmt_num(r.x + r.w - 10.0),
                 fmt_num(py + 7.0),
-                esc_xml(&olbl)
-            ));
+                esc_xml(owner)
+            );
         }
-        out.push("</g>".to_string());
+        out.push_str("</g>\n");
     }
 
-    out.push("</svg>".to_string());
+    out.push_str("</svg>");
     Ok((
         BuiltSvg {
-            svg: out.join("\n"),
+            svg: out,
             width: layout.svg_w,
             height: layout.svg_h,
         },
@@ -6104,8 +6184,8 @@ fn render_loop_svg_inner(
     let prefix = format!("{root_id}-");
     let base_css = svg_theme_style(&root_id, resolved.profile.as_ref());
 
-    let mut out: Vec<String> = Vec::new();
-    push_svg_preamble(
+    let mut out = String::with_capacity(4096 + (layout.steps.len() + layout.arcs.len()) * 384);
+    write_svg_preamble(
         &mut out,
         &SvgHeaderSpec {
             xml_decl: false,
@@ -6124,17 +6204,20 @@ fn render_loop_svg_inner(
             css: &base_css,
         },
     );
-    push_dot_grid_pattern(&mut out, &prefix, "0.4");
-    out.push(format!(
+    write_dot_grid_pattern(&mut out, &prefix, "0.4");
+    let _ = writeln!(
+        out,
         "  <marker id=\"{arrow_id}\" viewBox=\"0 0 10 10\" refX=\"8.5\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M 0 1.2 L 10 5 L 0 8.8 z\" fill=\"var(--sc-arrow)\"/></marker>"
-    ));
-    out.push("</defs>".to_string());
-    out.push(SVG_PAPER_RECT.to_string());
-    out.push(format!(
+    );
+    out.push_str("</defs>\n");
+    out.push_str(SVG_PAPER_RECT);
+    out.push('\n');
+    let _ = writeln!(
+        out,
         "<rect class=\"svg-grid\" width=\"100%\" height=\"100%\" fill=\"url(#{prefix}grid)\"/>"
-    ));
+    );
 
-    push_svg_header_text(
+    write_svg_header_text(
         &mut out,
         layout.title.as_deref(),
         layout.subtitle.as_deref(),
@@ -6142,60 +6225,66 @@ fn render_loop_svg_inner(
     );
 
     // Subtle orbit guide ring
-    out.push(format!(
+    let _ = writeln!(
+        out,
         "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"none\" stroke=\"var(--sc-zone-stroke)\" stroke-width=\"1.2\" stroke-dasharray=\"5 5\"/>",
         fmt_num(layout.cx),
         fmt_num(layout.cy),
         fmt_num(layout.ring_r)
-    ));
+    );
 
     // Central hub circle
     if diagram.hub.is_some() {
         let hp = tone_palette(EditorialTone::Link);
-        out.push("<g class=\"loop-hub\">".to_string());
-        out.push(format!(
+        out.push_str("<g class=\"loop-hub\">\n");
+        let _ = writeln!(
+            out,
             "  <circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"none\" stroke=\"{}\" stroke-opacity=\"0.22\" stroke-width=\"6\"/>",
             fmt_num(layout.cx),
             fmt_num(layout.cy),
             fmt_num(layout.hub_r + 5.0),
             hp.stroke
-        ));
-        out.push(format!(
+        );
+        let _ = writeln!(
+            out,
             "  <circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.8\"/>",
             fmt_num(layout.cx),
             fmt_num(layout.cy),
             fmt_num(layout.hub_r),
             hp.fill,
             hp.stroke
-        ));
+        );
         let total_lines = layout.hub_title_lines.len() + layout.hub_sub_lines.len();
         let start_y = layout.cy - ((total_lines as f64 - 1.0) * 14.0) * 0.5;
         let mut line_y = start_y;
         for line in &layout.hub_title_lines {
-            out.push(format!(
+            let _ = writeln!(
+                out,
                 "  <text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"12.5\" font-weight=\"700\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
                 fmt_num(layout.cx),
                 fmt_num(line_y),
                 hp.text,
                 esc_xml(line)
-            ));
+            );
             line_y += 15.0;
         }
         for sline in &layout.hub_sub_lines {
-            out.push(format!(
+            let _ = writeln!(
+                out,
                 "  <text x=\"{}\" y=\"{}\" fill=\"var(--sc-muted)\" font-size=\"10\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
                 fmt_num(layout.cx),
                 fmt_num(line_y),
                 esc_xml(sline)
-            ));
+            );
             line_y += 13.0;
         }
-        out.push("</g>".to_string());
+        out.push_str("</g>\n");
     }
 
     // Directional arc arrows
     for arc in &layout.arcs {
-        out.push(format!(
+        let _ = writeln!(
+            out,
             "<g class=\"edge\" data-from=\"{}\" data-to=\"{}\"><path class=\"edge-stroke\" d=\"M {} {} Q {} {}, {} {}\" fill=\"none\" stroke=\"var(--sc-arrow)\" stroke-width=\"2\" marker-end=\"url(#{arrow_id})\"/></g>",
             arc.from_idx,
             arc.to_idx,
@@ -6205,114 +6294,123 @@ fn render_loop_svg_inner(
             fmt_num(arc.ctrl.y),
             fmt_num(arc.end.x),
             fmt_num(arc.end.y),
-        ));
+        );
     }
 
     // Step cards
+    const SERIES_VARS: [&str; 5] = [
+        "var(--sc-series-1)",
+        "var(--sc-series-2)",
+        "var(--sc-series-3)",
+        "var(--sc-series-4)",
+        "var(--sc-series-5)",
+    ];
     let is_focus = resolved
         .profile
         .as_ref()
         .is_some_and(|p| p.focus_mode || p.name == "editorial-focus");
     for step in &layout.steps {
-        let (card_fill, card_stroke, badge_fill, card_text): (String, String, String, String) =
+        let (card_fill, card_stroke, badge_fill, card_text) =
             if is_focus && step.raw.tone.is_none() {
                 if step.idx == 0 {
                     (
-                        "var(--sc-accent-tint)".to_string(),
-                        "var(--sc-accent)".to_string(),
-                        "var(--sc-accent-tint)".to_string(),
-                        "var(--sc-ink)".to_string(),
+                        "var(--sc-accent-tint)",
+                        "var(--sc-accent)",
+                        "var(--sc-accent-tint)",
+                        "var(--sc-ink)",
                     )
                 } else {
-                    let slot = ((step.idx - 1) % 5) + 1;
                     (
-                        "var(--sc-pill-bg)".to_string(),
-                        format!("var(--sc-series-{slot})"),
-                        "var(--sc-paper)".to_string(),
-                        "var(--sc-ink)".to_string(),
+                        "var(--sc-pill-bg)",
+                        SERIES_VARS[(step.idx - 1) % 5],
+                        "var(--sc-paper)",
+                        "var(--sc-ink)",
                     )
                 }
             } else {
                 let pal = resolve_svg_palette(step.raw.tone, Some(step.color));
-                (
-                    pal.fill.to_string(),
-                    pal.stroke.to_string(),
-                    pal.pill_fill.to_string(),
-                    pal.text.to_string(),
-                )
+                (pal.fill, pal.stroke, pal.pill_fill, pal.text)
             };
         let r = step.rect;
-        out.push(format!(
+        let _ = writeln!(
+            out,
             "<g class=\"loop-step\" data-id=\"{}\">",
             esc_xml(&step.raw.id)
-        ));
-        out.push(format!(
+        );
+        let _ = writeln!(
+            out,
             "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"9\" fill=\"{card_fill}\" stroke=\"{card_stroke}\" stroke-width=\"1.6\"/>",
             fmt_num(r.x),
             fmt_num(r.y),
             fmt_num(r.w),
             fmt_num(r.h),
-        ));
+        );
         // Step index badge at top-left corner
-        out.push(format!(
+        let _ = writeln!(
+            out,
             "  <circle cx=\"{}\" cy=\"{}\" r=\"9.5\" fill=\"{badge_fill}\" stroke=\"{card_stroke}\" stroke-width=\"1\"/>",
             fmt_num(r.x + 14.0),
             fmt_num(r.y),
-        ));
-        out.push(format!(
+        );
+        let _ = writeln!(
+            out,
             "  <text x=\"{}\" y=\"{}\" fill=\"{card_text}\" font-size=\"9.5\" font-weight=\"700\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
             fmt_num(r.x + 14.0),
             fmt_num(r.y),
             step.idx + 1
-        ));
+        );
 
         let total_h = (step.title_lines.len() as f64) * 15.0
             + (step.sub_lines.len() as f64) * 12.5;
         let mut ty = r.y + r.h * 0.5 - total_h * 0.5 + 8.0;
         for line in &step.title_lines {
-            out.push(format!(
+            let _ = writeln!(
+                out,
                 "  <text x=\"{}\" y=\"{}\" fill=\"{card_text}\" font-size=\"12\" font-weight=\"700\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
                 fmt_num(r.x + r.w * 0.5),
                 fmt_num(ty),
                 esc_xml(line)
-            ));
+            );
             ty += 15.0;
         }
         for sline in &step.sub_lines {
-            out.push(format!(
+            let _ = writeln!(
+                out,
                 "  <text x=\"{}\" y=\"{}\" fill=\"var(--sc-muted)\" font-size=\"9.5\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
                 fmt_num(r.x + r.w * 0.5),
                 fmt_num(ty),
                 esc_xml(sline)
-            ));
+            );
             ty += 12.5;
         }
-        out.push("</g>".to_string());
+        out.push_str("</g>\n");
     }
 
     // Arc label pills rendered last so they sit crisply above arrows
     for arc in &layout.arcs {
         if let (Some(pr), Some(lbl)) = (arc.pill_rect, arc.label.as_deref()) {
-            out.push(format!(
+            let _ = writeln!(
+                out,
                 "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"9\" fill=\"var(--sc-pill-bg)\" stroke=\"var(--sc-pill-border)\" stroke-width=\"1.1\"/>",
                 fmt_num(pr.x),
                 fmt_num(pr.y),
                 fmt_num(pr.w),
                 fmt_num(pr.h)
-            ));
-            out.push(format!(
+            );
+            let _ = writeln!(
+                out,
                 "<text x=\"{}\" y=\"{}\" fill=\"var(--sc-pill-text)\" font-size=\"9.5\" font-weight=\"600\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
                 fmt_num(pr.x + pr.w * 0.5),
                 fmt_num(pr.y + pr.h * 0.5),
                 esc_xml(lbl)
-            ));
+            );
         }
     }
 
-    out.push("</svg>".to_string());
+    out.push_str("</svg>");
     Ok((
         BuiltSvg {
-            svg: out.join("\n"),
+            svg: out,
             width: layout.svg_w,
             height: layout.svg_h,
         },

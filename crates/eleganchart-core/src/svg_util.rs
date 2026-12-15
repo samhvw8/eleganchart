@@ -22,6 +22,13 @@ pub(crate) fn push_dot_grid_pattern(out: &mut Vec<String>, prefix: &str, opacity
     ));
 }
 
+pub(crate) fn write_dot_grid_pattern(out: &mut String, prefix: &str, opacity: &str) {
+    let _ = writeln!(
+        out,
+        "  <pattern id=\"{prefix}grid\" width=\"20\" height=\"20\" patternUnits=\"userSpaceOnUse\"><circle cx=\"1\" cy=\"1\" r=\"0.85\" fill=\"var(--sc-grid)\" opacity=\"{opacity}\"/></pattern>"
+    );
+}
+
 pub(crate) struct SvgHeaderSpec<'a> {
     pub xml_decl: bool,
     pub root_id: &'a str,
@@ -36,26 +43,30 @@ pub(crate) struct SvgHeaderSpec<'a> {
     pub css: &'a str,
 }
 
-fn format_svg_open_tag(spec: &SvgHeaderSpec<'_>) -> String {
+fn write_svg_open_tag(out: &mut String, spec: &SvgHeaderSpec<'_>) {
     let w_s = fmt_num(spec.width);
     let h_s = fmt_num(spec.height);
     let theme_attr = spec.theme.data_theme_attr();
-    let mut s = String::with_capacity(192);
     let _ = write!(
-        s,
+        out,
         "<svg id=\"{}\"{theme_attr} viewBox=\"0 0 {w_s} {h_s}\" width=\"{w_s}\" height=\"{h_s}\" style=\"min-width:min(100%,{w_s}px)",
         esc_xml(spec.root_id)
     );
     if let Some(extra) = spec.extra_style {
-        s.push(';');
-        s.push_str(extra);
+        out.push(';');
+        out.push_str(extra);
     }
     let _ = write!(
-        s,
+        out,
         "\" xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" aria-labelledby=\"{} {}\">",
         esc_xml(spec.title_id),
         esc_xml(spec.desc_id),
     );
+}
+
+fn format_svg_open_tag(spec: &SvgHeaderSpec<'_>) -> String {
+    let mut s = String::with_capacity(192);
+    write_svg_open_tag(&mut s, spec);
     s
 }
 
@@ -63,7 +74,7 @@ pub(crate) fn write_svg_preamble(out: &mut String, spec: &SvgHeaderSpec<'_>) {
     if spec.xml_decl {
         out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     }
-    out.push_str(&format_svg_open_tag(spec));
+    write_svg_open_tag(out, spec);
     let _ = writeln!(
         out,
         "\n<title id=\"{}\">{}</title>",
@@ -366,45 +377,67 @@ fn push_compacted_path_d(out: &mut String, d: &str) {
         while i < end && !bytes[i].is_ascii_whitespace() {
             i += 1;
         }
-        out.push_str(&d[seg_start..i]);
-        prev = bytes[i - 1];
+        let mut tok = &d[seg_start..i];
+        if tok.ends_with(".0") && tok.len() >= 3 {
+            let prefix = &tok.as_bytes()[..tok.len() - 2];
+            let num_body = prefix.strip_prefix(b"-").unwrap_or(prefix);
+            if !num_body.is_empty() && num_body.iter().all(u8::is_ascii_digit) {
+                tok = &tok[..tok.len() - 2];
+            }
+        }
+        out.push_str(tok);
+        prev = tok.as_bytes()[tok.len() - 1];
     }
 }
 
-const C_SANS: u32 = 1 << 0;
-const C_FM: u32 = 1 << 1;
-const C_TC: u32 = 1 << 2;
-const C_TM: u32 = 1 << 3;
-const C_BC: u32 = 1 << 4;
-const C_CI: u32 = 1 << 5;
-const C_CM: u32 = 1 << 6;
-const C_CP: u32 = 1 << 7;
-const C_W5: u32 = 1 << 8;
-const C_W6: u32 = 1 << 9;
-const C_W7: u32 = 1 << 10;
-const C_S9: u32 = 1 << 11;
-const C_S10: u32 = 1 << 12;
-const C_S11: u32 = 1 << 13;
-const C_S12: u32 = 1 << 14;
-const C_FN: u32 = 1 << 15;
-const C_SR: u32 = 1 << 16;
-const C_SW1: u32 = 1 << 17;
-const C_SB: u32 = 1 << 18;
-const C_SZ: u32 = 1 << 19;
-const C_SP: u32 = 1 << 20;
-const C_SW2: u32 = 1 << 21;
-const C_SW5: u32 = 1 << 22;
-const C_S100: u32 = 1 << 23;
-const C_S13: u32 = 1 << 24;
-const C_TE: u32 = 1 << 25;
-const C_SW9: u32 = 1 << 26;
-const C_SW4: u32 = 1 << 27;
-const C_S115: u32 = 1 << 28;
-const C_SG: u32 = 1 << 29;
-const C_SPB: u32 = 1 << 30;
-const C_FPB: u32 = 1 << 31;
+const C_SANS: u64 = 1 << 0;
+const C_FM: u64 = 1 << 1;
+const C_TC: u64 = 1 << 2;
+const C_TM: u64 = 1 << 3;
+const C_BC: u64 = 1 << 4;
+const C_CI: u64 = 1 << 5;
+const C_CM: u64 = 1 << 6;
+const C_CP: u64 = 1 << 7;
+const C_W5: u64 = 1 << 8;
+const C_W6: u64 = 1 << 9;
+const C_W7: u64 = 1 << 10;
+const C_S9: u64 = 1 << 11;
+const C_S10: u64 = 1 << 12;
+const C_S11: u64 = 1 << 13;
+const C_S12: u64 = 1 << 14;
+const C_FN: u64 = 1 << 15;
+const C_SR: u64 = 1 << 16;
+const C_SW1: u64 = 1 << 17;
+const C_SB: u64 = 1 << 18;
+const C_SZ: u64 = 1 << 19;
+const C_SP: u64 = 1 << 20;
+const C_SW2: u64 = 1 << 21;
+const C_SW5: u64 = 1 << 22;
+const C_S100: u64 = 1 << 23;
+const C_S13: u64 = 1 << 24;
+const C_TE: u64 = 1 << 25;
+const C_SW9: u64 = 1 << 26;
+const C_SW4: u64 = 1 << 27;
+const C_S115: u64 = 1 << 28;
+const C_SG: u64 = 1 << 29;
+const C_SPB: u64 = 1 << 30;
+const C_FPB: u64 = 1 << 31;
+const C_SE: u64 = 1 << 32;
+const C_SW3: u64 = 1 << 33;
+const C_SW6: u64 = 1 << 34;
+const C_ZF: u64 = 1 << 35;
+const C_DF: u64 = 1 << 36;
+const C_DS: u64 = 1 << 37;
+const C_BF: u64 = 1 << 38;
+const C_BS: u64 = 1 << 39;
+const C_TF: u64 = 1 << 40;
+const C_TS: u64 = 1 << 41;
+const C_PF: u64 = 1 << 42;
+const C_PS: u64 = 1 << 43;
+const C_OF: u64 = 1 << 44;
+const C_OS: u64 = 1 << 45;
 
-fn append_class_names(out: &mut String, mask: u32, existing: Option<&str>) {
+fn append_class_names(out: &mut String, mask: u64, existing: Option<&str>) {
     let bits = mask & !C_SANS;
     if bits == 0 && existing.is_none() {
         return;
@@ -417,7 +450,7 @@ fn append_class_names(out: &mut String, mask: u32, existing: Option<&str>) {
             first = false;
         }
     }
-    const MAP: &[(u32, &str)] = &[
+    const MAP: &[(u64, &str)] = &[
         (C_FM, "fm"),
         (C_TC, "tc"),
         (C_TM, "tm"),
@@ -438,17 +471,31 @@ fn append_class_names(out: &mut String, mask: u32, existing: Option<&str>) {
         (C_S13, "s13"),
         (C_FN, "fn"),
         (C_FPB, "fpb"),
+        (C_ZF, "zf"),
+        (C_DF, "df"),
+        (C_BF, "bf"),
+        (C_TF, "tf"),
+        (C_PF, "pf"),
+        (C_OF, "of"),
         (C_SR, "sr"),
         (C_SW9, "sw9"),
         (C_SW1, "sw1"),
         (C_SW2, "sw2"),
+        (C_SW3, "sw3"),
         (C_SW4, "sw4"),
         (C_SW5, "sw5"),
+        (C_SW6, "sw6"),
         (C_SB, "sb"),
         (C_SZ, "sz"),
         (C_SP, "sp"),
         (C_SG, "sg"),
         (C_SPB, "spb"),
+        (C_SE, "se"),
+        (C_DS, "ds"),
+        (C_BS, "bs"),
+        (C_TS, "ts"),
+        (C_PS, "ps"),
+        (C_OS, "os"),
     ];
     for &(bit, name) in MAP {
         if (bits & bit) != 0 {
@@ -569,11 +616,11 @@ fn compact_body_single_pass<'a>(
     live_vars: &mut LiveVars<'a>,
     used_ids: &mut Vec<&'a str>,
     rewrite: Option<(&str, &str, &str)>,
-) -> (String, u32, bool) {
+) -> (String, u64, bool) {
     let &(font_sans, font_mono) = font_consts();
-    let mut all_mask = 0u32;
+    let mut all_mask = 0u64;
     let mut has_edge_class = false;
-    let mut out = String::with_capacity(body.len());
+    let mut out = String::with_capacity((body.len() * 3) / 4 + 64);
     let bytes = body.as_bytes();
     let mut pos = 0usize;
 
@@ -592,6 +639,12 @@ fn compact_body_single_pass<'a>(
         let gt = lt + rel_gt;
         let tag = &body[lt..gt];
         let tb = tag.as_bytes();
+        if tb.len() >= 2 && tb[1] == b'/' {
+            out.push_str(tag);
+            out.push('>');
+            pos = gt + 1;
+            continue;
+        }
         let (kind, name_len) = classify_tag(&tb[1..]);
 
         if kind == ElemKind::Other {
@@ -652,7 +705,7 @@ fn compact_body_single_pass<'a>(
         }
 
         out.push_str(&tag[..k]);
-        let mut tag_mask = 0u32;
+        let mut tag_mask = 0u64;
         let mut existing_cls: Option<&'a str> = None;
         let mut saw_ta_mid = false;
         let mut saw_db_cen = false;
@@ -693,6 +746,45 @@ fn compact_body_single_pass<'a>(
             let val = &tag[val_start..val_end];
             let vbytes = val.as_bytes();
             let v0 = vbytes.first().copied().unwrap_or(0);
+
+            if matches!(
+                name,
+                "x" | "y" | "r" | "cx" | "cy" | "x1" | "y1" | "x2" | "y2" | "width" | "height"
+                    | "dx" | "dy" | "points" | "transform"
+            ) || name.starts_with("data-")
+            {
+                out.push(' ');
+                out.push_str(name);
+                out.push('=');
+                out.push(q as char);
+                out.push_str(val);
+                out.push(q as char);
+                continue;
+            }
+            if kind == ElemKind::Shape && (name == "rx" || name == "ry") {
+                if val == "0" {
+                    continue;
+                }
+                out.push(' ');
+                out.push_str(name);
+                out.push('=');
+                out.push(q as char);
+                out.push_str(val);
+                out.push(q as char);
+                continue;
+            }
+            if matches!(name, "opacity" | "fill-opacity" | "stroke-opacity") {
+                if val == "1" {
+                    continue;
+                }
+                out.push(' ');
+                out.push_str(name);
+                out.push('=');
+                out.push(q as char);
+                out.push_str(val);
+                out.push(q as char);
+                continue;
+            }
 
             if v0 == b'u' && val.starts_with("url(#") && val.ends_with(')') {
                 let id_ref = &val[5..val.len() - 1];
@@ -833,6 +925,36 @@ fn compact_body_single_pass<'a>(
                             live_vars.insert("--sc-pill-bg");
                             continue;
                         }
+                        "var(--sc-zone-fill)" => {
+                            tag_mask |= C_ZF;
+                            live_vars.insert("--sc-zone-fill");
+                            continue;
+                        }
+                        "var(--sc-tone-default-fill)" => {
+                            tag_mask |= C_DF;
+                            live_vars.insert("--sc-tone-default-fill");
+                            continue;
+                        }
+                        "var(--sc-phase-blue-fill)" => {
+                            tag_mask |= C_BF;
+                            live_vars.insert("--sc-phase-blue-fill");
+                            continue;
+                        }
+                        "var(--sc-phase-teal-fill)" => {
+                            tag_mask |= C_TF;
+                            live_vars.insert("--sc-phase-teal-fill");
+                            continue;
+                        }
+                        "var(--sc-phase-purple-fill)" => {
+                            tag_mask |= C_PF;
+                            live_vars.insert("--sc-phase-purple-fill");
+                            continue;
+                        }
+                        "var(--sc-phase-orange-fill)" => {
+                            tag_mask |= C_OF;
+                            live_vars.insert("--sc-phase-orange-fill");
+                            continue;
+                        }
                         _ => {}
                     },
                     "stroke-linecap" if val == "round" => {
@@ -852,12 +974,20 @@ fn compact_body_single_pass<'a>(
                             tag_mask |= C_SW2;
                             continue;
                         }
+                        "1.3" => {
+                            tag_mask |= C_SW3;
+                            continue;
+                        }
                         "1.4" => {
                             tag_mask |= C_SW4;
                             continue;
                         }
                         "1.5" => {
                             tag_mask |= C_SW5;
+                            continue;
+                        }
+                        "1.6" => {
+                            tag_mask |= C_SW6;
                             continue;
                         }
                         _ => {}
@@ -886,6 +1016,36 @@ fn compact_body_single_pass<'a>(
                         "var(--sc-pill-border)" => {
                             tag_mask |= C_SPB;
                             live_vars.insert("--sc-pill-border");
+                            continue;
+                        }
+                        "var(--sc-edge)" => {
+                            tag_mask |= C_SE;
+                            live_vars.insert("--sc-edge");
+                            continue;
+                        }
+                        "var(--sc-tone-default-stroke)" => {
+                            tag_mask |= C_DS;
+                            live_vars.insert("--sc-tone-default-stroke");
+                            continue;
+                        }
+                        "var(--sc-phase-blue-stroke)" => {
+                            tag_mask |= C_BS;
+                            live_vars.insert("--sc-phase-blue-stroke");
+                            continue;
+                        }
+                        "var(--sc-phase-teal-stroke)" => {
+                            tag_mask |= C_TS;
+                            live_vars.insert("--sc-phase-teal-stroke");
+                            continue;
+                        }
+                        "var(--sc-phase-purple-stroke)" => {
+                            tag_mask |= C_PS;
+                            live_vars.insert("--sc-phase-purple-stroke");
+                            continue;
+                        }
+                        "var(--sc-phase-orange-stroke)" => {
+                            tag_mask |= C_OS;
+                            live_vars.insert("--sc-phase-orange-stroke");
                             continue;
                         }
                         _ => {}
@@ -1345,7 +1505,7 @@ pub(crate) fn compact_svg(svg: String) -> String {
     };
 
     let mut sel_buf = String::with_capacity(128);
-    if !css_tail.is_empty() {
+    if css_tail.contains("--sc-") {
         collect_css_live_vars(css_tail, root_id, theme, &mut live_vars, &mut sel_buf, 0);
         for _ in 0..3 {
             let before = live_vars.total_len();
@@ -1394,7 +1554,7 @@ pub(crate) fn compact_svg(svg: String) -> String {
     if (class_mask & C_SANS) != 0 {
         let _ = write!(out, "#{active_id} text{{font-family:{font_sans}}}");
     }
-    const CLASS_CSS: &[(u32, &str, &str)] = &[
+    const CLASS_CSS: &[(u64, &str, &str)] = &[
         (C_TC, "tc", "text-anchor:middle;dominant-baseline:central"),
         (C_TM, "tm", "text-anchor:middle"),
         (C_TE, "te", "text-anchor:end"),
@@ -1414,17 +1574,31 @@ pub(crate) fn compact_svg(svg: String) -> String {
         (C_S13, "s13", "font-size:13px"),
         (C_FN, "fn", "fill:none"),
         (C_FPB, "fpb", "fill:var(--sc-pill-bg)"),
+        (C_ZF, "zf", "fill:var(--sc-zone-fill)"),
+        (C_DF, "df", "fill:var(--sc-tone-default-fill)"),
+        (C_BF, "bf", "fill:var(--sc-phase-blue-fill)"),
+        (C_TF, "tf", "fill:var(--sc-phase-teal-fill)"),
+        (C_PF, "pf", "fill:var(--sc-phase-purple-fill)"),
+        (C_OF, "of", "fill:var(--sc-phase-orange-fill)"),
         (C_SR, "sr", "stroke-linecap:round"),
         (C_SW9, "sw9", "stroke-width:.9"),
         (C_SW1, "sw1", "stroke-width:1"),
         (C_SW2, "sw2", "stroke-width:1.2"),
+        (C_SW3, "sw3", "stroke-width:1.3"),
         (C_SW4, "sw4", "stroke-width:1.4"),
         (C_SW5, "sw5", "stroke-width:1.5"),
+        (C_SW6, "sw6", "stroke-width:1.6"),
         (C_SB, "sb", "stroke:var(--sc-paper-border)"),
         (C_SZ, "sz", "stroke:var(--sc-zone-stroke)"),
         (C_SP, "sp", "stroke:var(--sc-paper)"),
         (C_SG, "sg", "stroke:var(--sc-grid)"),
         (C_SPB, "spb", "stroke:var(--sc-pill-border)"),
+        (C_SE, "se", "stroke:var(--sc-edge)"),
+        (C_DS, "ds", "stroke:var(--sc-tone-default-stroke)"),
+        (C_BS, "bs", "stroke:var(--sc-phase-blue-stroke)"),
+        (C_TS, "ts", "stroke:var(--sc-phase-teal-stroke)"),
+        (C_PS, "ps", "stroke:var(--sc-phase-purple-stroke)"),
+        (C_OS, "os", "stroke:var(--sc-phase-orange-stroke)"),
     ];
     if (class_mask & C_FM) != 0 {
         let _ = write!(out, "#{active_id} .fm{{font-family:{font_mono}}}");

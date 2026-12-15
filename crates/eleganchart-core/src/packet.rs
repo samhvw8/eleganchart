@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -12,7 +14,7 @@ use crate::excalidraw::{resolve_hex_palette, ExcalidrawDoc};
 use crate::frontends::MermaidParseOptions;
 use crate::parse_util::{slugify, strip_inline_comment, strip_quotes};
 use crate::profiles::{resolve_render_options, LayoutDensity, RenderOptions};
-use crate::svg_util::{next_svg_seq, push_svg_preamble, SvgHeaderSpec, SVG_PAPER_RECT};
+use crate::svg_util::{next_svg_seq, write_svg_preamble, SvgHeaderSpec, SVG_PAPER_RECT};
 
 const PACKET_PHASES: [EditorialPhaseColor; 7] = [
     EditorialPhaseColor::Blue,
@@ -597,8 +599,8 @@ fn render_packet_svg_inner(
     let desc_id = format!("{root_id}-desc");
 
     let base_css = svg_theme_style(&root_id, resolved.profile.as_ref());
-    let mut out: Vec<String> = Vec::new();
-    push_svg_preamble(
+    let mut out = String::with_capacity(4096 + layout.cells.len() * 384);
+    write_svg_preamble(
         &mut out,
         &SvgHeaderSpec {
             xml_decl: false,
@@ -617,23 +619,25 @@ fn render_packet_svg_inner(
             css: &base_css,
         },
     );
-    out.push("</defs>".to_string());
-
-    out.push(SVG_PAPER_RECT.to_string());
+    out.push_str("</defs>\n");
+    out.push_str(SVG_PAPER_RECT);
+    out.push('\n');
 
     if let Some(ref t) = layout.title {
-        out.push(format!(
+        let _ = writeln!(
+            out,
             "<text x=\"24\" y=\"28\" fill=\"var(--sc-ink)\" font-size=\"16\" font-weight=\"700\" font-family=\"{FONT_SANS}\" letter-spacing=\"-0.01em\">{}</text>",
             esc_xml(t)
-        ));
+        );
     }
     if let Some(ref s) = layout.subtitle {
         let sy = if layout.title.is_some() { 46.0 } else { 26.0 };
-        out.push(format!(
+        let _ = writeln!(
+            out,
             "<text x=\"24\" y=\"{}\" fill=\"var(--sc-muted)\" font-size=\"11.5\" font-family=\"{FONT_SANS}\">{}</text>",
             fmt_num(sy),
             esc_xml(s)
-        ));
+        );
     }
 
     // Top bit ruler (0..row_bits-1)
@@ -644,10 +648,10 @@ fn render_packet_svg_inner(
     } else {
         8
     };
-    out.push("<g class=\"packet-ruler\">".to_string());
-    let mut major_d = String::new();
-    let mut minor_d = String::new();
-    let mut ruler_texts = Vec::new();
+    out.push_str("<g class=\"packet-ruler\">\n");
+    let mut major_d = String::with_capacity(512);
+    let mut minor_d = String::with_capacity(512);
+    let mut ruler_texts = String::with_capacity(1024);
     let gy = fmt_num(layout.grid_y);
     let ruler_y = fmt_num(layout.grid_y - 11.0);
     for bit in 0..=layout.row_bits {
@@ -655,7 +659,6 @@ fn render_packet_svg_inner(
         let major = bit % 8 == 0 || bit == layout.row_bits;
         let tick_h = if major { 9.0 } else { 5.0 };
         let path_target = if major { &mut major_d } else { &mut minor_d };
-        use std::fmt::Write as _;
         let _ = write!(
             path_target,
             "M{} {}V{}",
@@ -665,39 +668,44 @@ fn render_packet_svg_inner(
         );
         if bit < layout.row_bits && (bit % ruler_label_step == 0 || bit == layout.row_bits - 1) {
             let weight = if bit % 8 == 0 { " font-weight=\"700\"" } else { "" };
-            ruler_texts.push(format!(
+            let _ = writeln!(
+                ruler_texts,
                 "  <text x=\"{}\" y=\"{ruler_y}\"{weight}>{bit}</text>",
                 fmt_num(bx + layout.bit_w * 0.5)
-            ));
+            );
         }
     }
     if !major_d.is_empty() {
-        out.push(format!("  <path d=\"{major_d}\" fill=\"none\" stroke=\"var(--sc-muted)\" stroke-width=\"1.3\"/>"));
+        let _ = writeln!(out, "  <path d=\"{major_d}\" fill=\"none\" stroke=\"var(--sc-muted)\" stroke-width=\"1.3\"/>");
     }
     if !minor_d.is_empty() {
-        out.push(format!("  <path d=\"{minor_d}\" fill=\"none\" stroke=\"var(--sc-muted)\" stroke-width=\"0.8\"/>"));
+        let _ = writeln!(out, "  <path d=\"{minor_d}\" fill=\"none\" stroke=\"var(--sc-muted)\" stroke-width=\"0.8\"/>");
     }
     if !ruler_texts.is_empty() {
-        out.push(format!(
+        let _ = writeln!(
+            out,
             "  <g fill=\"var(--sc-muted)\" font-size=\"9.5\" font-weight=\"500\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\">"
-        ));
-        out.extend(ruler_texts);
-        out.push("  </g>".to_string());
+        );
+        out.push_str(&ruler_texts);
+        out.push_str("  </g>\n");
     }
-    out.push("</g>".to_string());
+    out.push_str("</g>\n");
 
     // Row offset gutter labels (+0, +32, +64...)
     for row in 0..layout.row_count {
         let ry = layout.grid_y + (row as f64) * layout.row_h;
         let bit_offset = row * layout.row_bits;
-        out.push(format!(
+        let _ = writeln!(
+            out,
             "<text x=\"{}\" y=\"{}\" fill=\"var(--sc-muted)\" font-size=\"10\" font-weight=\"600\" font-family=\"{FONT_MONO}\" text-anchor=\"end\" dominant-baseline=\"central\">+{bit_offset}</text>",
             fmt_num(layout.grid_x - 10.0),
             fmt_num(ry + layout.row_h * 0.5)
-        ));
+        );
     }
 
     // Cells
+    let mut tick_d = String::with_capacity(256);
+    let mut meta = String::with_capacity(32);
     for cell in &layout.cells {
         let pal = phase_palette(cell.color);
         let fill = if cell.is_padding {
@@ -722,33 +730,35 @@ fn render_packet_svg_inner(
         };
         let bit_span = cell.col_end - cell.col_start + 1;
 
-        out.push(format!(
+        let _ = writeln!(
+            out,
             "<g class=\"packet-field\" data-bits=\"{}-{}\">",
             cell.abs_start, cell.abs_end
-        ));
-        out.push(format!(
+        );
+        let _ = writeln!(
+            out,
             "  <title>{} (bits {}-{}, {} bits)</title>",
             esc_xml(&cell.label),
             cell.abs_start,
             cell.abs_end,
             bit_span
-        ));
-        out.push(format!(
+        );
+        let _ = writeln!(
+            out,
             "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"3\" fill=\"{fill}\" stroke=\"{stroke}\" stroke-width=\"1.2\"{dash}/>",
             fmt_num(cell.x),
             fmt_num(cell.y),
             fmt_num(cell.w),
             fmt_num(cell.h)
-        ));
+        );
 
         // Internal subtle bit boundary ticks along bottom edge of multi-bit cells
         if cell.col_end > cell.col_start {
-            let mut tick_d = String::new();
+            tick_d.clear();
             let yb = fmt_num(cell.y + cell.h);
             for b in (cell.col_start + 1)..=cell.col_end {
                 let tx = round4(layout.grid_x + (b as f64) * layout.bit_w);
                 let tick_h = if b % 8 == 0 { 7.0 } else { 3.5 };
-                use std::fmt::Write as _;
                 let _ = write!(
                     tick_d,
                     "M{} {}V{}",
@@ -757,9 +767,10 @@ fn render_packet_svg_inner(
                     yb
                 );
             }
-            out.push(format!(
+            let _ = writeln!(
+                out,
                 "  <path d=\"{tick_d}\" fill=\"none\" stroke=\"{stroke}\" stroke-opacity=\"0.45\" stroke-width=\"0.9\"/>"
-            ));
+            );
         }
 
         // Field label & bit count badge
@@ -768,22 +779,28 @@ fn render_packet_svg_inner(
         let max_chars = ((cell.w - 10.0) / 6.2).floor().max(2.0) as usize;
 
         if cell.w < 34.0 {
-            let short = if cell.label.chars().count() > max_chars {
-                format!("{}…", cell.label.chars().take(max_chars.saturating_sub(1).max(1)).collect::<String>())
-            } else {
-                cell.label.clone()
-            };
-            out.push(format!(
-                "  <text x=\"{}\" y=\"{}\" fill=\"{text_col}\" font-size=\"9.5\" font-weight=\"600\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
+            let truncated = cell.label.chars().count() > max_chars;
+            let keep = max_chars.saturating_sub(1).max(1);
+            let _ = write!(
+                out,
+                "  <text x=\"{}\" y=\"{}\" fill=\"{text_col}\" font-size=\"9.5\" font-weight=\"600\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">",
                 fmt_num(cx),
                 fmt_num(cy - 6.0),
-                esc_xml(&short)
-            ));
-            out.push(format!(
+            );
+            if truncated {
+                let end_byte = cell.label.char_indices().nth(keep).map_or(cell.label.len(), |(b, _)| b);
+                out.push_str(&esc_xml(&cell.label[..end_byte]));
+                out.push('…');
+            } else {
+                out.push_str(&esc_xml(&cell.label));
+            }
+            out.push_str("</text>\n");
+            let _ = writeln!(
+                out,
                 "  <text x=\"{}\" y=\"{}\" fill=\"var(--sc-muted)\" font-size=\"8\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\">{bit_span}b</text>",
                 fmt_num(cx),
                 fmt_num(cy + 8.0)
-            ));
+            );
         } else {
             let lines = wrap_text(&cell.label, max_chars, 2);
             let line_h = 13.5;
@@ -791,42 +808,46 @@ fn render_packet_svg_inner(
             let total_h = (lines.len() as f64) * line_h + if show_sub { 12.0 } else { 0.0 };
             let mut ty = cy - total_h * 0.5 + line_h * 0.5;
             for line in &lines {
-                out.push(format!(
+                let _ = writeln!(
+                    out,
                     "  <text x=\"{}\" y=\"{}\" fill=\"{text_col}\" font-size=\"11\" font-weight=\"600\" font-family=\"{FONT_SANS}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
                     fmt_num(cx),
                     fmt_num(ty),
                     esc_xml(line)
-                ));
+                );
                 ty += line_h;
             }
             if show_sub {
-                let meta = format!("{}b ({}-{})", bit_span, cell.abs_start, cell.abs_end);
+                meta.clear();
+                let _ = write!(meta, "{bit_span}b ({}-{})", cell.abs_start, cell.abs_end);
                 if text_width(&meta, 8.5, true, 0.0) <= cell.w - 10.0 {
-                    out.push(format!(
+                    let _ = writeln!(
+                        out,
                         "  <text x=\"{}\" y=\"{}\" fill=\"{}\" font-size=\"8.5\" font-family=\"{FONT_MONO}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
                         fmt_num(cx),
                         fmt_num(ty + 2.0),
                         pal.sub_text,
                         esc_xml(&meta)
-                    ));
+                    );
                 }
             }
         }
-        out.push("</g>".to_string());
+        out.push_str("</g>\n");
     }
 
     // Crisp outer grid border
-    out.push(format!(
+    let _ = writeln!(
+        out,
         "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"3\" fill=\"none\" stroke=\"var(--sc-ink)\" stroke-opacity=\"0.35\" stroke-width=\"1.2\"/>",
         fmt_num(layout.grid_x),
         fmt_num(layout.grid_y),
         fmt_num(layout.grid_w),
         fmt_num((layout.row_count as f64) * layout.row_h)
-    ));
+    );
 
-    out.push("</svg>".to_string());
+    out.push_str("</svg>");
     let built = BuiltSvg {
-        svg: out.join("\n"),
+        svg: out,
         width: layout.svg_w,
         height: layout.svg_h,
     };

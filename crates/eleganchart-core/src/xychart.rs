@@ -401,10 +401,10 @@ pub fn parse_mermaid_xychart(
             if max_len > 1 {
                 let step = (hi - lo) / ((max_len - 1) as f64);
                 for i in 0..max_len {
-                    x_categories.push(fmt_num(lo + (i as f64) * step));
+                    x_categories.push(fmt_num(lo + (i as f64) * step).to_string());
                 }
             } else if max_len == 1 {
-                x_categories.push(fmt_num(lo));
+                x_categories.push(fmt_num(lo).to_string());
             }
         } else {
             for i in 1..=max_len {
@@ -727,7 +727,7 @@ fn layout_xychart(diagram: &XyChartDiagram, density: LayoutDensity) -> XyLayout 
 
     let max_ytick_w = y_ticks
         .iter()
-        .map(|&v| text_width(&fmt_num(v), 10.5, true, 0.0))
+        .map(|&v| text_width(&fmt_num(v).to_string(), 10.5, true, 0.0))
         .fold(28.0_f64, f64::max);
     let has_y_label = diagram.y_axis_label.as_deref().is_some_and(|s| !s.trim().is_empty());
     let has_x_label = diagram.x_axis_label.as_deref().is_some_and(|s| !s.trim().is_empty());
@@ -1089,7 +1089,7 @@ pub fn render_xychart_html(
                 row.push(
                     s.values
                         .get(ci)
-                        .map(|&v| fmt_num(v))
+                        .map(|&v| fmt_num(v).to_string())
                         .unwrap_or_else(|| "—".to_string()),
                 );
             }
@@ -1161,7 +1161,7 @@ pub(crate) fn build_xychart_excalidraw_doc(
             gy - 8.0,
             layout.plot_x - 16.0,
             16.0,
-            fmt_num(tick),
+            fmt_num(tick).to_string(),
             10.0,
             3,
             "right",
@@ -1583,7 +1583,7 @@ pub fn render_pie_html(
     let rows: Vec<Vec<String>> = layout
         .wedges
         .iter()
-        .map(|w| vec![w.label.clone(), fmt_num(w.value), format!("{:.1}%", w.pct)])
+        .map(|w| vec![w.label.clone(), fmt_num(w.value).to_string(), format!("{:.1}%", w.pct)])
         .collect();
 
     render_single_diagram_html(

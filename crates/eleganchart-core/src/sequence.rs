@@ -606,7 +606,7 @@ pub fn parse_json_sequence(val: &Value) -> Result<SequenceDiagram, String> {
 // ---------------------------------------------------------------------------
 
 fn fmt_coord(n: f64) -> String {
-    fmt_num(if n.is_finite() { n } else { 0.0 })
+    fmt_num(if n.is_finite() { n } else { 0.0 }).to_string()
 }
 
 fn palette_of(p: &SequenceParticipant) -> PaletteEntry {

@@ -1847,7 +1847,7 @@ pub fn render_radar_html(
         .map(|(ai, ax)| {
             let mut row = vec![ax.clone()];
             for s in &diagram.series {
-                row.push(s.values.get(ai).map(|&v| fmt_num(v)).unwrap_or_else(|| "—".to_string()));
+                row.push(s.values.get(ai).map(|&v| fmt_num(v).to_string()).unwrap_or_else(|| "—".to_string()));
             }
             row
         })
@@ -2940,7 +2940,7 @@ pub fn render_heatmap_html(
             .map(|b| {
                 vec![
                     b.label.clone(),
-                    fmt_num(b.raw_value),
+                    fmt_num(b.raw_value).to_string(),
                     format!("{:.1}%", b.pct),
                     format!("{} / 100", b.cells),
                 ]
@@ -2990,7 +2990,7 @@ pub fn render_heatmap_html(
         .map(|r| {
             let mut row = vec![r.label.clone()];
             for ci in 0..diagram.x_labels.len() {
-                row.push(r.values.get(ci).map(|&v| fmt_num(v)).unwrap_or_else(|| "—".to_string()));
+                row.push(r.values.get(ci).map(|&v| fmt_num(v).to_string()).unwrap_or_else(|| "—".to_string()));
             }
             row
         })

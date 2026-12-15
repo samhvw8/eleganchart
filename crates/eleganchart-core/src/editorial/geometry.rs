@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
@@ -20,39 +21,66 @@ pub fn round4(n: f64) -> f64 {
     ((n / 4.0) + 0.5).floor() * 4.0
 }
 
+#[derive(Copy, Clone, Debug)]
+pub struct FmtNum(pub f64);
+
+impl std::fmt::Display for FmtNum {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let n = self.0;
+        if n.abs() < 1e-9 {
+            return f.write_str("0");
+        }
+        let r = n.round();
+        if (n - r).abs() < 1e-9 {
+            return write!(f, "{}", r as i64);
+        }
+        if n.is_finite() && n.abs() < 9.0e11 {
+            let scaled = (n * 10000.0).round() as i64;
+            if scaled == 0 {
+                return f.write_str("0");
+            }
+            if scaled < 0 {
+                f.write_str("-")?;
+            }
+            let abs = scaled.unsigned_abs();
+            let int_part = abs / 10000;
+            let frac = (abs % 10000) as u32;
+            if frac == 0 {
+                return write!(f, "{int_part}");
+            }
+            let mut buf = [b'0'; 4];
+            buf[0] = b'0' + (frac / 1000) as u8;
+            buf[1] = b'0' + ((frac / 100) % 10) as u8;
+            buf[2] = b'0' + ((frac / 10) % 10) as u8;
+            buf[3] = b'0' + (frac % 10) as u8;
+            let mut end = 4usize;
+            while end > 0 && buf[end - 1] == b'0' {
+                end -= 1;
+            }
+            let frac_str = std::str::from_utf8(&buf[..end]).unwrap_or("");
+            return write!(f, "{int_part}.{frac_str}");
+        }
+        let rounded = (n * 10000.0).round() / 10000.0;
+        let s = format!("{rounded:.4}");
+        f.write_str(s.trim_end_matches('0').trim_end_matches('.'))
+    }
+}
+
 pub fn push_num(out: &mut String, n: f64) {
-    if n.abs() < 1e-9 {
-        out.push('0');
-        return;
-    }
-    let r = n.round();
-    if (n - r).abs() < 1e-9 {
-        let _ = write!(out, "{}", r as i64);
-        return;
-    }
-    let rounded = (n * 10000.0).round() / 10000.0;
-    let start = out.len();
-    let _ = write!(out, "{rounded:.4}");
-    let trimmed_len = out[start..]
-        .trim_end_matches('0')
-        .trim_end_matches('.')
-        .len();
-    out.truncate(start + trimmed_len);
+    let _ = write!(out, "{}", FmtNum(n));
 }
 
-pub fn fmt_num(n: f64) -> String {
-    let mut s = String::with_capacity(12);
-    push_num(&mut s, n);
-    s
+pub fn fmt_num(n: f64) -> FmtNum {
+    FmtNum(n)
 }
 
-pub fn esc_xml(s: &str) -> String {
+pub fn esc_xml(s: &str) -> Cow<'_, str> {
     if !s
         .as_bytes()
         .iter()
         .any(|&b| matches!(b, b'&' | b'<' | b'>' | b'"' | b'\''))
     {
-        return s.to_string();
+        return Cow::Borrowed(s);
     }
     let mut out = String::with_capacity(s.len() + 8);
     for ch in s.chars() {
@@ -65,9 +93,10 @@ pub fn esc_xml(s: &str) -> String {
             c => out.push(c),
         }
     }
-    out
+    Cow::Owned(out)
 }
 
+#[inline]
 fn char_advance(ch: char, mono: bool) -> f64 {
     let cp = ch as u32;
     if cp >= 0x1100
@@ -82,13 +111,12 @@ fn char_advance(ch: char, mono: bool) -> f64 {
     if mono {
         return 0.62;
     }
-    if "ilIjtfr.,:;!|'\" ".contains(ch) {
-        return 0.36;
+    match ch {
+        'i' | 'l' | 'I' | 'j' | 't' | 'f' | 'r' | '.' | ',' | ':' | ';' | '!' | '|' | '\''
+        | '"' | ' ' => 0.36,
+        'm' | 'w' | 'M' | 'W' | 'G' | 'O' | 'Q' | '@' | '#' | '%' | '&' => 0.78,
+        _ => 0.56,
     }
-    if "mwMWGOQ@#%&".contains(ch) {
-        return 0.78;
-    }
-    0.56
 }
 
 pub fn text_width(text: &str, font_size: f64, mono: bool, letter_spacing_em: f64) -> f64 {

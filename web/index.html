@@ -51,7 +51,6 @@
               <option value="">default</option>
             </select>
           </label>
-          <div id="preset-swatch-strip" class="preset-swatch-strip" role="group" aria-label="Quick preset swatches"></div>
           <label class="ctrl">
             <span class="ctrl-lbl">Layout</span>
             <select id="layout-select" aria-label="Layout algorithm">
@@ -94,6 +93,12 @@
           <button id="share-btn" class="btn btn-ink-outline" type="button">Share URL</button>
         </div>
       </header>
+
+      <div class="swatch-ribbon" aria-label="Preset swatches">
+        <span class="swatch-ribbon-label">Swatches</span>
+        <div id="preset-swatch-strip" class="preset-swatch-strip" role="group" aria-label="Quick preset swatches"></div>
+        <span class="swatch-ribbon-hint">⌘K Index · 0 Fit · ± Zoom</span>
+      </div>
 
       <main class="workspace" id="workspace" data-mobile-view="plate">
         <section class="pane editor-pane" id="editor-pane" aria-label="Diagram source editor">
