@@ -81,7 +81,7 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
           registry-url: "https://registry.npmjs.org"
       - name: Install wasm-pack and upgrade npm for OIDC provenance
         run: |
@@ -94,8 +94,6 @@ jobs:
           npm run build:wasm
           node --test js/test.mjs
       - name: Publish npm package
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish --provenance --access public
 
   pypi-wheels:

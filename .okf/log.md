@@ -1,6 +1,10 @@
 # Update Log
 
+## 2026-12-17
+* 16:11 **Update**: Release v0.2.0 across GitHub Releases, npm (OIDC), PyPI (OIDC), and crates.io; bundle skills/eleganchart
+
 ## 2026-12-15
+* 22:48 **Update**: Configure release.yml npm job for Node 24 OIDC Trusted Publishing
 * 10:00 **Update**: Fix SVG previewer node dragging so edge-origin dots, mid-highway chevrons, straight edge lines, and off-center labels track moved nodes cleanly
 * 08:43 **Update**: Round 2 UI & perf pass: cut 28-format SVG size to 228KB via u64 CLASS_CSS factoring and zero-alloc FmtNum/Cow esc_xml + single-buffer packet/systems/process emitters, shrink WASM binary and sweep latency, and polish Web Playground with dedicated swatch ribbon, single-row header/export bar, and 0/+- canvas shortcuts
 

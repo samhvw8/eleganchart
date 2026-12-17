@@ -1,6 +1,6 @@
 {
   "name": "eleganchart",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": false,
   "type": "module",
   "license": "MIT",
@@ -29,7 +29,7 @@
     "node": ">=18"
   },
   "bin": {
-    "eleganchart": "./js/cli.mjs"
+    "eleganchart": "js/cli.mjs"
   },
   "main": "./js/index.mjs",
   "types": "./js/index.d.ts",
