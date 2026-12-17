@@ -12,7 +12,7 @@ use eleganchart_formal::{run_lean_command, run_tla_command, LeanCommandArgs, Tla
 
 mod png;
 
-const VERSION: &str = "0.1.0";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn usage() -> String {
     let preset_names: Vec<&str> = builtin_presets().into_iter().map(|p| p.name).collect();

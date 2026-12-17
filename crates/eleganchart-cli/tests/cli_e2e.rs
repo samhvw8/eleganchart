@@ -22,6 +22,16 @@ fn scratch_dir() -> PathBuf {
 }
 
 #[test]
+fn cli_version_matches_cargo_pkg_version() {
+    let out = Command::new(bin_path())
+        .arg("--version")
+        .output()
+        .expect("Failed running eleganchart --version");
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), env!("CARGO_PKG_VERSION"));
+}
+
+#[test]
 fn cli_presets_json_works() {
     let out = Command::new(bin_path())
         .args(["presets", "--json"])

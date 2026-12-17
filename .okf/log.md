@@ -1,6 +1,7 @@
 # Update Log
 
 ## 2026-12-17
+* 16:34 **Update**: Fix CLI --version to read CARGO_PKG_VERSION and release v0.2.1
 * 16:11 **Update**: Release v0.2.0 across GitHub Releases, npm (OIDC), PyPI (OIDC), and crates.io; bundle skills/eleganchart
 
 ## 2026-12-15
