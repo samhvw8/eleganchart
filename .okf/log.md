@@ -1,6 +1,7 @@
 # Update Log
 
 ## 2026-12-17
+* 19:50 **Update**: Switch crates.io publish to OIDC Trusted Publishing, upgrade GitHub Actions to Node 24 majors, document mise/ccp install in README, clean up v0.2.0
 * 16:34 **Update**: Fix CLI --version to read CARGO_PKG_VERSION and release v0.2.1
 * 16:11 **Update**: Release v0.2.0 across GitHub Releases, npm (OIDC), PyPI (OIDC), and crates.io; bundle skills/eleganchart
 

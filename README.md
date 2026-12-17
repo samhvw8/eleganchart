@@ -44,7 +44,7 @@ Default diagram renderers break down as soon as a real architecture diagram grow
 
 ### 1. Browser Workbench (Zero Install)
 
-Open [**samhvw8.github.io/eleganchart**](https://samhvw8.github.io/eleganchart/) to browse 27 built-in plates (`01 ATLAS` through `25 DSL`), drop `.mmd`, `.json`, `.d2`, `.dot`, `.puml`, or `.excalidraw` files onto the editor, tweak presets/layouts in real time, nudge SVG nodes with the mouse, and export SVG or standalone HTML with Alabaster and Night drafting modes.
+Open [**samhvw8.github.io/eleganchart**](https://samhvw8.github.io/eleganchart/) to browse 43 built-in plates (`01 ATLAS` through `43 DSL`), drop `.mmd`, `.json`, `.d2`, `.dot`, `.puml`, or `.excalidraw` files onto the editor, tweak presets/layouts in real time, drag SVG nodes with live edge tracking, and export SVG, 2× PNG, or standalone HTML with Alabaster and Night drafting modes.
 
 ### 2. JavaScript / TypeScript (`npm`)
 
@@ -92,6 +92,8 @@ print(res.recovered, res.diagnostics)
 ### 4. Native Rust CLI & Formal Tools
 
 ```bash
+mise use -g github:samhvw8/eleganchart
+# or via cargo:
 cargo install eleganchart-cli
 cargo add eleganchart-core
 ```
@@ -114,6 +116,12 @@ eleganchart tla examples/formal/TrafficLight.tla \
 eleganchart lean examples/formal/lean-demo/ComplexProof.lean \
   EleganchartComplex.list_rev_roundtrip \
   --tactics --profile blueprint --theme dark --out lean-proof
+```
+
+### 5. Agent Skill (Claude Code, Codex, AGY, omp, opencode, pi)
+
+```bash
+ccp install samhvw8/eleganchart skills/eleganchart --link .
 ```
 
 ---
